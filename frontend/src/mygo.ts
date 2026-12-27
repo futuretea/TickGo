@@ -94,6 +94,20 @@ export type Phase = "focus" | "short_break" | "long_break";
 /** Priority represents the four task priority levels, mapped directly to Eisenhower quadrants. */
 export type Priority = 0 | 1 | 2 | 3;
 
+/**
+ * QuickAddContextInput carries raw quick-add text plus optional active-view defaults
+ * applied whenever the user did not specify an overriding inline token.
+ */
+export interface QuickAddContextInput {
+  rawText: string;
+  timezone: string;
+  defaultListId?: string;
+  defaultPriority: Priority;
+  defaultDueAtMs?: number;
+  defaultDueAllDay: boolean;
+  defaultTagIds?: string[];
+}
+
 /** SidebarCounts provides live badge counts for smart views, custom lists, and tags. */
 export interface SidebarCounts {
   inbox: number;
@@ -328,6 +342,11 @@ export const TaskService = {
   query: bind<[TaskFilter], TaskView[]>("TaskService.Query", (filter: TaskFilter) => [filter]),
   /** QuickAdd parses inline quick-add syntax (!高/#标签/今天/明天), persists the task, and broadcasts updates. */
   quickAdd: bind<[string, string], Task>("TaskService.QuickAdd", (rawText: string, timezone: string) => [rawText, timezone]),
+  /**
+   * QuickAddInContext parses inline quick-add syntax while inheriting active view defaults
+   * (list, priority, due date, tags) when not overridden by inline tokens.
+   */
+  quickAddInContext: bind<[QuickAddContextInput], Task>("TaskService.QuickAddInContext", (in_: QuickAddContextInput) => [in_]),
   /** SetTags reconciles a task's assigned tag IDs. */
   setTags: bind<[string, string[]], void>("TaskService.SetTags", (taskID: string, tagIDs: string[]) => [taskID, tagIDs]),
   /** SidebarCounts returns active counts for smart views, lists, and tags. */
@@ -374,7 +393,10 @@ export const PomodoroService = {
   resume: bind<[], Snapshot>("PomodoroService.Resume", () => []),
   /** StartBreak starts a short or long break countdown. */
   startBreak: bind<[boolean], Snapshot>("PomodoroService.StartBreak", (longBreak: boolean) => [longBreak]),
-  /** StartFocus starts a focus countdown, resolving taskTitle automatically when taskID is given. */
+  /**
+   * StartFocus starts a focus countdown, resolving taskTitle automatically when taskID is given.
+   * If taskID refers to a deleted, missing, or non-todo task, it falls back to free focus without attaching a stale ID.
+   */
   startFocus: bind<[string, number], Snapshot>("PomodoroService.StartFocus", (taskID: string, durationMin: number) => [taskID, durationMin]),
   /** State returns the current Pomodoro snapshot. */
   state: bind<[], Snapshot>("PomodoroService.State", () => []),

@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/futuretea/tickgo/internal/client/pomodoro"
 	"github.com/futuretea/tickgo/internal/client/store"
+	"github.com/futuretea/tickgo/internal/domain"
 )
 
 // PomodoroTick streams Pomodoro countdown snapshots to all open windows.
@@ -28,14 +29,16 @@ func (p *PomodoroService) State() pomodoro.Snapshot {
 }
 
 // StartFocus starts a focus countdown, resolving taskTitle automatically when taskID is given.
+// If taskID refers to a deleted, missing, or non-todo task, it falls back to free focus without attaching a stale ID.
 func (p *PomodoroService) StartFocus(ctx context.Context, taskID string, durationMin int) pomodoro.Snapshot {
-	var title string
+	var resolvedID, title string
 	if taskID != "" {
-		if detail, err := p.store.GetTaskDetail(ctx, taskID); err == nil {
+		if detail, err := p.store.GetTaskDetail(ctx, taskID); err == nil && detail.Status == domain.StatusTodo {
+			resolvedID = detail.ID
 			title = detail.Title
 		}
 	}
-	return p.engine.StartFocus(taskID, title, durationMin)
+	return p.engine.StartFocus(resolvedID, title, durationMin)
 }
 
 // StartBreak starts a short or long break countdown.

@@ -47,14 +47,14 @@ func (m *MobileShell) HapticSelection() {
 	mygo.Haptics.Selection()
 }
 
-// RunBackgroundTask requests an OS background execution window (iOS background task / Android foreground service)
-// so an in-flight sync flush finishes cleanly when the user leaves the app.
+// RunBackgroundTask acquires an OS background execution window synchronously while the app
+// is still transitioning from foreground, then runs fn asynchronously and releases it on return.
 func (m *MobileShell) RunBackgroundTask(reason string, fn func()) {
 	if fn == nil {
 		return
 	}
+	release := mygo.Power.KeepRunning(reason)
 	go func() {
-		release := mygo.Power.KeepRunning(reason)
 		defer release()
 		fn()
 	}()

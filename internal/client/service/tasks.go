@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -19,7 +21,7 @@ type DataChangedEvent struct {
 	AtMs  int64  `json:"atMs"`
 }
 
-// OnLocalMutation is an optional hook invoked whenever local SQLite data is mutated by the user.
+// MutationNotifier is an optional hook invoked whenever local SQLite data is mutated by the user.
 type MutationNotifier func()
 
 func emitDataChanged(scope string, onMutate MutationNotifier) {
@@ -92,9 +94,73 @@ func (s *TaskService) ToggleComplete(ctx context.Context, id, timezone string) (
 	return res, nil
 }
 
+// QuickAddContextInput carries raw quick-add text plus optional active-view defaults
+// applied whenever the user did not specify an overriding inline token.
+type QuickAddContextInput struct {
+	RawText          string          `json:"rawText"`
+	Timezone         string          `json:"timezone"`
+	DefaultListID    *string         `json:"defaultListId,omitempty"`
+	DefaultPriority  domain.Priority `json:"defaultPriority"`
+	DefaultDueAtMs   *int64          `json:"defaultDueAtMs,omitempty"`
+	DefaultDueAllDay bool            `json:"defaultDueAllDay"`
+	DefaultTagIDs    []string        `json:"defaultTagIds,omitempty"`
+}
+
 // QuickAdd parses inline quick-add syntax (!高/#标签/今天/明天), persists the task, and broadcasts updates.
 func (s *TaskService) QuickAdd(ctx context.Context, rawText, timezone string) (domain.Task, error) {
-	task, err := s.store.QuickAddTask(ctx, rawText, time.Now().UnixMilli(), timezone)
+	return s.QuickAddInContext(ctx, QuickAddContextInput{
+		RawText:  rawText,
+		Timezone: timezone,
+	})
+}
+
+// QuickAddInContext parses inline quick-add syntax while inheriting active view defaults
+// (list, priority, due date, tags) when not overridden by inline tokens.
+func (s *TaskService) QuickAddInContext(ctx context.Context, in QuickAddContextInput) (domain.Task, error) {
+	parsed := domain.ParseQuickAdd(in.RawText, time.Now().UnixMilli(), in.Timezone)
+	if _, err := domain.ValidateTaskTitle(parsed.Title); err != nil {
+		return domain.Task{}, err
+	}
+
+	tagIDs := make([]string, 0, len(in.DefaultTagIDs)+len(parsed.TagNames))
+	seenTagID := make(map[string]bool, len(in.DefaultTagIDs)+len(parsed.TagNames))
+	for _, id := range in.DefaultTagIDs {
+		if id != "" && !seenTagID[id] {
+			seenTagID[id] = true
+			tagIDs = append(tagIDs, id)
+		}
+	}
+	for _, name := range parsed.TagNames {
+		tag, err := s.store.CreateTag(ctx, store.TagInput{Name: name})
+		if err != nil {
+			return domain.Task{}, err
+		}
+		if !seenTagID[tag.ID] {
+			seenTagID[tag.ID] = true
+			tagIDs = append(tagIDs, tag.ID)
+		}
+	}
+
+	priority := parsed.Priority
+	if priority == domain.PriorityNone && in.DefaultPriority != domain.PriorityNone {
+		priority = in.DefaultPriority
+	}
+	dueAtMs := parsed.DueAtMs
+	dueAllDay := parsed.DueAllDay
+	if dueAtMs == nil && in.DefaultDueAtMs != nil {
+		dueAtMs = in.DefaultDueAtMs
+		dueAllDay = in.DefaultDueAllDay
+	}
+
+	task, err := s.store.CreateTaskWithInput(ctx, store.TaskCreateInput{
+		ListID:    in.DefaultListID,
+		Title:     parsed.Title,
+		Priority:  priority,
+		DueAtMs:   dueAtMs,
+		DueAllDay: dueAllDay,
+		DueTZ:     in.Timezone,
+		TagIDs:    tagIDs,
+	})
 	if err != nil {
 		return domain.Task{}, err
 	}
@@ -245,6 +311,9 @@ func (s *TagService) Create(ctx context.Context, in store.TagInput) (domain.Tag,
 func (s *TagService) Update(ctx context.Context, id string, in store.TagInput) (domain.Tag, error) {
 	tag, err := s.store.UpdateTag(ctx, id, in)
 	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return domain.Tag{}, errors.New("标签名称已存在")
+		}
 		return domain.Tag{}, err
 	}
 	emitDataChanged("tags", s.onMutate)

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,6 +38,9 @@ func TestQuadrantPriorityMapping(t *testing.T) {
 	}
 
 	for _, tc := range cases {
+		if !tc.priority.Valid() {
+			t.Errorf("Priority(%d).Valid() = false, want true", tc.priority)
+		}
 		if got := tc.priority.Quadrant(); got != tc.quadrant {
 			t.Errorf("Priority(%d).Quadrant() = %d, want %d", tc.priority, got, tc.quadrant)
 		}
@@ -46,11 +50,13 @@ func TestQuadrantPriorityMapping(t *testing.T) {
 		}
 	}
 
-	if _, err := PriorityFromQuadrant(0); err == nil {
-		t.Error("expected error for quadrant 0")
+	if Priority(-1).Valid() || Priority(4).Valid() {
+		t.Error("expected out-of-range priorities to be invalid")
 	}
-	if _, err := PriorityFromQuadrant(5); err == nil {
-		t.Error("expected error for quadrant 5")
+	for _, bad := range []int{0, 5} {
+		if _, err := PriorityFromQuadrant(bad); err == nil || !strings.Contains(err.Error(), "between 1 and 4") {
+			t.Errorf("PriorityFromQuadrant(%d) err = %v, want range error", bad, err)
+		}
 	}
 }
 
@@ -67,7 +73,48 @@ func TestCompareVersionAndMonotonicMs(t *testing.T) {
 	if got := NextMonotonicMs(100, 150); got != 151 {
 		t.Errorf("NextMonotonicMs(100, 150) = %d, want 151", got)
 	}
+	if got := NextMonotonicMs(150, 150); got != 151 {
+		t.Errorf("NextMonotonicMs(150, 150) = %d, want 151", got)
+	}
 	if got := NextMonotonicMs(200, 150); got != 200 {
 		t.Errorf("NextMonotonicMs(200, 150) = %d, want 200", got)
+	}
+}
+
+func TestValidationHelpersAndStatus(t *testing.T) {
+	if !StatusTodo.Valid() || !StatusDone.Valid() || !StatusWontDo.Valid() || TaskStatus("archived").Valid() {
+		t.Error("TaskStatus.Valid returned unexpected result")
+	}
+	if got, err := ValidateTaskTitle("  Buy milk  "); err != nil || got != "Buy milk" {
+		t.Errorf("ValidateTaskTitle = (%q, %v)", got, err)
+	}
+	if _, err := ValidateTaskTitle("   "); err == nil {
+		t.Error("expected empty task title error")
+	}
+	if got, err := ValidateListName("  Work  "); err != nil || got != "Work" {
+		t.Errorf("ValidateListName = (%q, %v)", got, err)
+	}
+	if _, err := ValidateListName(""); err == nil {
+		t.Error("expected empty list name error")
+	}
+	display, norm, err := ValidateTagName("  #Deep   Work ")
+	if err != nil || display != "Deep Work" || norm != "deep work" {
+		t.Errorf("ValidateTagName = (%q, %q, %v)", display, norm, err)
+	}
+	if _, _, err := ValidateTagName("#   "); err == nil {
+		t.Error("expected empty tag name error")
+	}
+	if got, err := ValidateSubtaskTitle("  Step 1 "); err != nil || got != "Step 1" {
+		t.Errorf("ValidateSubtaskTitle = (%q, %v)", got, err)
+	}
+	if _, err := ValidateSubtaskTitle(" "); err == nil {
+		t.Error("expected empty subtask title error")
+	}
+
+	now := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
+	gotEnd := time.UnixMilli(EndOfDayMs(now, "UTC", 0)).UTC()
+	wantEnd := time.Date(2026, 6, 15, 23, 59, 59, 999_000_000, time.UTC)
+	if !gotEnd.Equal(wantEnd) {
+		t.Errorf("EndOfDayMs = %v, want %v", gotEnd, wantEnd)
 	}
 }

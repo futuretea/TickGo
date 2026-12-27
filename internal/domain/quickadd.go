@@ -39,9 +39,11 @@ func ParseQuickAdd(raw string, nowMs int64, tzName string) QuickAddParsed {
 		}
 		if strings.HasPrefix(tok, "#") && len(tok) > 1 {
 			display, norm, err := ValidateTagName(tok)
-			if err == nil && !seenTags[norm] {
-				seenTags[norm] = true
-				tags = append(tags, display)
+			if err == nil {
+				if !seenTags[norm] {
+					seenTags[norm] = true
+					tags = append(tags, display)
+				}
 				continue
 			}
 		}

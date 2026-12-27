@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -90,7 +91,7 @@ func (a *AppService) CheckServerHealth(ctx context.Context, rawURL string) (sync
 	defer resp.Body.Close()
 
 	var health syncproto.HealthResponse
-	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&health); err != nil {
 		return syncproto.HealthResponse{}, fmt.Errorf("decode health response (HTTP %d): %w", resp.StatusCode, err)
 	}
 	if resp.StatusCode != http.StatusOK {

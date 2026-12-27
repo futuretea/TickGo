@@ -237,13 +237,14 @@ func (d *DesktopShell) Notify(id, title, body string) {
 func (d *DesktopShell) HapticSuccess()   {}
 func (d *DesktopShell) HapticSelection() {}
 
-// RunBackgroundTask runs fn asynchronously while holding a short power assertion.
+// RunBackgroundTask acquires a short power assertion synchronously while active,
+// then executes fn asynchronously and releases the assertion when done.
 func (d *DesktopShell) RunBackgroundTask(reason string, fn func()) {
 	if fn == nil {
 		return
 	}
+	release := mygo.Power.KeepRunning(reason)
 	go func() {
-		release := mygo.Power.KeepRunning(reason)
 		defer release()
 		fn()
 	}()
