@@ -1,0 +1,101 @@
+import { describe, expect, test } from "bun:test";
+import {
+  checkInsecureRemoteHTTP,
+  dateInputToMs,
+  encodeRecurrenceRule,
+  endOfDayMs,
+  formatClock,
+  formatDueBadge,
+  formatFocusMinutes,
+  formatRecurrenceLabel,
+  formatSyncTimestamp,
+  msToDateInput,
+  parseRecurrenceRule,
+  PRIORITY_LIST,
+  priorityMeta,
+} from "./format";
+
+describe("format helpers", () => {
+  test("priority metadata covers all 4 Eisenhower quadrants deterministically", () => {
+    expect(PRIORITY_LIST.map((p) => p.value)).toEqual([3, 2, 1, 0]);
+    expect(priorityMeta(3).quadrantLabel).toContain("重要且紧急");
+    expect(priorityMeta(0).quadrantLabel).toContain("不重要不紧急");
+  });
+
+  test("formatDueBadge handles today, tomorrow, yesterday, overdue, and cross-year dates", () => {
+    const now = new Date(2026, 5, 15, 10, 0, 0, 0); // 2026-06-15 local
+    expect(formatDueBadge(undefined, false, now)).toBeNull();
+
+    const today = endOfDayMs(0, now);
+    expect(formatDueBadge(today, false, now)).toEqual({ text: "今天", overdue: false });
+
+    const tomorrow = endOfDayMs(1, now);
+    expect(formatDueBadge(tomorrow, false, now)).toEqual({ text: "明天", overdue: false });
+
+    const yesterday = endOfDayMs(-1, now);
+    expect(formatDueBadge(yesterday, false, now)).toEqual({ text: "昨天", overdue: true });
+    expect(formatDueBadge(yesterday, true, now)).toEqual({ text: "昨天", overdue: false });
+
+    const past = endOfDayMs(-5, now);
+    const pastBadge = formatDueBadge(past, false, now);
+    expect(pastBadge?.overdue).toBe(true);
+    expect(pastBadge?.text).toContain("已过期");
+
+    const nextYear = new Date(2027, 0, 10, 23, 59, 59, 999).getTime();
+    const nextYearBadge = formatDueBadge(nextYear, false, now);
+    expect(nextYearBadge?.overdue).toBe(false);
+    expect(nextYearBadge?.text).toContain("2027");
+  });
+
+  test("dateInputToMs and msToDateInput round-trip local calendar dates", () => {
+    const ms = dateInputToMs("2026-08-21");
+    expect(ms).toBeDefined();
+    expect(msToDateInput(ms)).toBe("2026-08-21");
+    expect(dateInputToMs("")).toBeUndefined();
+  });
+
+  test("recurrence parse/encode/format clamps interval and preserves weekdays and untilMs", () => {
+    expect(parseRecurrenceRule("")).toBeNull();
+    expect(parseRecurrenceRule("{invalid")).toBeNull();
+    expect(formatRecurrenceLabel(`{"freq":"daily","interval":1}`)).toBe("每天");
+    expect(formatRecurrenceLabel(`{"freq":"weekly","interval":2}`)).toBe("每 2 周");
+
+    const encoded = encodeRecurrenceRule({
+      freq: "weekly",
+      interval: 500,
+      weekdays: [1, 3, 5],
+      untilMs: 1_800_000_000_000,
+    });
+    const reparsed = parseRecurrenceRule(encoded);
+    expect(reparsed).toEqual({
+      freq: "weekly",
+      interval: 365,
+      weekdays: [1, 3, 5],
+      untilMs: 1_800_000_000_000,
+    });
+  });
+
+  test("formatClock, formatFocusMinutes, and formatSyncTimestamp handle edge cases", () => {
+    expect(formatClock(0)).toBe("00:00");
+    expect(formatClock(-10)).toBe("00:00");
+    expect(formatClock(1500)).toBe("25:00");
+    expect(formatFocusMinutes(0)).toBe("0 分钟");
+    expect(formatFocusMinutes(1500)).toBe("25 分钟");
+    expect(formatFocusMinutes(3600)).toBe("1 小时");
+    expect(formatFocusMinutes(5400)).toBe("1 小时 30 分钟");
+
+    const now = new Date(2026, 5, 15, 14, 30, 0, 0);
+    const prevDay = new Date(2026, 5, 14, 9, 15, 0, 0).getTime();
+    expect(formatSyncTimestamp(prevDay, now)).toContain("14");
+  });
+
+  test("checkInsecureRemoteHTTP flags remote HTTP and permits loopback or HTTPS", () => {
+    expect(checkInsecureRemoteHTTP("http://sync.example.com")).toBe(true);
+    expect(checkInsecureRemoteHTTP("http://192.168.1.20:8080")).toBe(true);
+    expect(checkInsecureRemoteHTTP("http://localhost:8080")).toBe(false);
+    expect(checkInsecureRemoteHTTP("http://127.0.0.1:8080")).toBe(false);
+    expect(checkInsecureRemoteHTTP("http://[::1]:8080")).toBe(false);
+    expect(checkInsecureRemoteHTTP("https://sync.example.com")).toBe(false);
+    expect(checkInsecureRemoteHTTP("not-a-url")).toBe(false);
+  });
+});

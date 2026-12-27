@@ -1,0 +1,381 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Repeatable headless Chromium verification across desktop (1280x800),
+# floating quick-add (560x160), and mobile (390x844) viewports using agent-browser.
+# Usage: TICKGO_URL="http://localhost:53065" SHOT_DIR="/path/to/shots" [VERIFY_MUTATIONS=1] bash frontend/scripts/verify-browser.sh
+
+URL="${TICKGO_URL:-http://localhost:53065}"
+SHOT_DIR="${SHOT_DIR:-}"
+VERIFY_MUTATIONS="${VERIFY_MUTATIONS:-0}"
+SESSION="tickgo-verify-$(uuidgen | tr '[:upper:]' '[:lower:]' | cut -c1-8)"
+
+cleanup() {
+  agent-browser --session "$SESSION" close >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+capture() {
+  local name="$1"
+  if [[ -n "$SHOT_DIR" ]]; then
+    mkdir -p "$SHOT_DIR"
+    agent-browser --session "$SESSION" screenshot "$SHOT_DIR/$name"
+  fi
+}
+
+echo "SESSION=$SESSION TARGET=$URL VERIFY_MUTATIONS=$VERIFY_MUTATIONS"
+
+echo "=== 1. DESKTOP 1280x800 AUDIT ==="
+agent-browser --session "$SESSION" set viewport 1280 800
+agent-browser --session "$SESSION" open "$URL/"
+agent-browser --session "$SESSION" wait --load networkidle
+agent-browser --session "$SESSION" wait 350
+capture "desktop-tasks.png"
+
+DESKTOP_AUDIT="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const docEl = document.documentElement;
+  const overflowX = docEl.scrollWidth - docEl.clientWidth;
+  const visibleButtons = Array.from(document.querySelectorAll('button')).filter(b => {
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  });
+  const unnamedButtons = visibleButtons
+    .filter(b => !(b.innerText || '').trim() && !b.getAttribute('aria-label') && !b.getAttribute('aria-labelledby'))
+    .map(b => ({ title: b.getAttribute('title'), cls: b.className.slice(0, 60) }));
+  const inputs = Array.from(document.querySelectorAll('input, textarea, select')).filter(i => {
+    const r = i.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  });
+  const unlabeledInputs = inputs
+    .filter(i => !i.getAttribute('aria-label') && !i.getAttribute('aria-labelledby') && !(i.id && document.querySelector(`label[for="${CSS.escape(i.id)}"]`)) && !i.closest('label'))
+    .map(i => ({ tag: i.tagName, placeholder: i.getAttribute('placeholder') }));
+  const nestedInteractive = document.querySelectorAll('[role="button"] button, button button').length;
+  const bareOutlineNone = Array.from(document.querySelectorAll('button, input, textarea, select'))
+    .filter(el => {
+      const cls = typeof el.className === 'string' ? el.className : '';
+      return cls.includes('outline-none') && !cls.includes('focus-visible:ring') && !cls.includes('focus:ring') && !el.closest('[class*="focus-within:ring"]');
+    }).length;
+  return JSON.stringify({ overflowX, unnamedButtons, unlabeledInputs, nestedInteractive, bareOutlineNone });
+})()
+EOF
+)"
+echo "DESKTOP_AUDIT=$DESKTOP_AUDIT"
+
+agent-browser --session "$SESSION" find role button click --name "四象限"
+agent-browser --session "$SESSION" wait 250
+capture "desktop-quadrant.png"
+DESKTOP_QUAD="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ view: "desktop-quadrant", overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, hasEmptyDetailPlaceholder: document.body.innerText.includes("选择一个任务查看或编辑详情") })')"
+echo "DESKTOP_QUAD=$DESKTOP_QUAD"
+
+agent-browser --session "$SESSION" find role button click --name "番茄专注"
+agent-browser --session "$SESSION" wait 250
+capture "desktop-pomodoro.png"
+DESKTOP_POMO="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ view: "desktop-pomodoro", overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth })')"
+echo "DESKTOP_POMO=$DESKTOP_POMO"
+
+echo "=== 2. DESKTOP SYNC MODAL DIALOG + ESCAPE ==="
+agent-browser --session "$SESSION" find text "登录云同步" click
+agent-browser --session "$SESSION" wait 250
+capture "desktop-sync-modal.png"
+SYNC_OPEN="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ hasDialog: !!document.querySelector("[role=dialog]"), ariaModal: document.querySelector("[role=dialog]")?.getAttribute("aria-modal") })')"
+echo "SYNC_OPEN=$SYNC_OPEN"
+agent-browser --session "$SESSION" press Escape
+agent-browser --session "$SESSION" wait 200
+SYNC_AFTER_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
+echo "SYNC_AFTER_ESC=$SYNC_AFTER_ESC"
+
+echo "=== 3. DESKTOP #quickadd SAME-DOC HASH + FRESH LOAD ==="
+agent-browser --session "$SESSION" set viewport 560 160
+agent-browser --session "$SESSION" open "$URL/#quickadd"
+agent-browser --session "$SESSION" wait 300
+capture "desktop-quickadd.png"
+QUICKADD_AUDIT="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ hasQuickAddInput: !!document.querySelector("input[name=desktopQuickAdd]"), overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, overflowY: document.documentElement.scrollHeight - document.documentElement.clientHeight })')"
+echo "QUICKADD_AUDIT=$QUICKADD_AUDIT"
+
+echo "=== 4. MOBILE 390x844 AUDIT ==="
+agent-browser --session "$SESSION" set viewport 390 844
+agent-browser --session "$SESSION" open "$URL/"
+agent-browser --session "$SESSION" wait --load networkidle
+agent-browser --session "$SESSION" wait 350
+capture "mobile-tasks.png"
+
+MOBILE_AUDIT="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  const visibleButtons = Array.from(document.querySelectorAll('button')).filter(b => {
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  });
+  const smallTargets = visibleButtons
+    .map(b => {
+      const r = b.getBoundingClientRect();
+      return { label: (b.getAttribute('aria-label') || b.innerText || '').trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) };
+    })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({ overflowX, visibleButtons: visibleButtons.length, smallTargetsUnder40px: smallTargets });
+})()
+EOF
+)"
+echo "MOBILE_AUDIT=$MOBILE_AUDIT"
+
+echo "=== 5. MOBILE QUICKADD SHEET DIALOG + ESCAPE ==="
+agent-browser --session "$SESSION" find role button click --name "快速添加任务"
+agent-browser --session "$SESSION" wait 250
+capture "mobile-quickadd.png"
+SHEET_OPEN="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ hasDialog: !!document.querySelector("[role=dialog]"), ariaModal: document.querySelector("[role=dialog]")?.getAttribute("aria-modal"), padBottom: getComputedStyle(document.querySelector("[role=dialog]")).paddingBottom })')"
+echo "SHEET_OPEN=$SHEET_OPEN"
+agent-browser --session "$SESSION" press Escape
+agent-browser --session "$SESSION" wait 200
+SHEET_AFTER_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
+echo "SHEET_AFTER_ESC=$SHEET_AFTER_ESC"
+
+echo "=== 6. MOBILE DRAWER OPAQUE + DIALOG + ESCAPE + COMPLETED FAB ==="
+agent-browser --session "$SESSION" find role button click --name "打开侧边栏"
+agent-browser --session "$SESSION" wait 250
+capture "mobile-drawer.png"
+DRAWER_OPEN="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ hasDialog: !!document.querySelector("[role=dialog]"), ariaModal: document.querySelector("[role=dialog]")?.getAttribute("aria-modal"), bg: getComputedStyle(document.querySelector("[role=dialog]")).backgroundColor })')"
+echo "DRAWER_OPEN=$DRAWER_OPEN"
+agent-browser --session "$SESSION" find role button click --name "已完成" --exact
+agent-browser --session "$SESSION" wait 200
+MOBILE_COMPLETED="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ fabPresent: !!document.querySelector("button[aria-label=\"快速添加任务\"]") })')"
+echo "MOBILE_COMPLETED=$MOBILE_COMPLETED"
+agent-browser --session "$SESSION" find role button click --name "今天" --exact
+agent-browser --session "$SESSION" wait 200
+agent-browser --session "$SESSION" find role button click --name "打开侧边栏"
+agent-browser --session "$SESSION" wait 200
+agent-browser --session "$SESSION" press Escape
+agent-browser --session "$SESSION" wait 200
+DRAWER_AFTER_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
+echo "DRAWER_AFTER_ESC=$DRAWER_AFTER_ESC"
+
+echo "=== 7. MOBILE QUADRANT & POMODORO ==="
+agent-browser --session "$SESSION" find role button click --name "四象限"
+agent-browser --session "$SESSION" wait 250
+capture "mobile-quadrant.png"
+MOBILE_QUAD="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ view: "mobile-quadrant", overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, headerButtons: Array.from(document.querySelectorAll("header button")).map(b => b.getAttribute("aria-label") || b.innerText.trim()), fabPresent: !!document.querySelector("button[aria-label=\"快速添加任务\"]") })')"
+echo "MOBILE_QUAD=$MOBILE_QUAD"
+
+agent-browser --session "$SESSION" find role button click --name "番茄专注"
+agent-browser --session "$SESSION" wait 250
+capture "mobile-pomodoro.png"
+MOBILE_POMO="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ view: "mobile-pomodoro", overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, headerButtons: Array.from(document.querySelectorAll("header button")).map(b => b.getAttribute("aria-label") || b.innerText.trim()) })')"
+echo "MOBILE_POMO=$MOBILE_POMO"
+
+echo "=== 8. CONSOLE ERRORS ==="
+ERRORS="$(agent-browser --session "$SESSION" errors 2>&1 || true)"
+echo "PAGE_ERRORS=$ERRORS"
+
+python3 - "$DESKTOP_AUDIT" "$DESKTOP_QUAD" "$DESKTOP_POMO" "$SYNC_OPEN" "$SYNC_AFTER_ESC" "$QUICKADD_AUDIT" "$MOBILE_AUDIT" "$SHEET_OPEN" "$SHEET_AFTER_ESC" "$DRAWER_OPEN" "$MOBILE_COMPLETED" "$DRAWER_AFTER_ESC" "$MOBILE_QUAD" "$MOBILE_POMO" "$ERRORS" <<'PY'
+import json, sys
+
+def parse(raw):
+    s = raw.strip()
+    v = json.loads(s)
+    if isinstance(v, str):
+        v = json.loads(v)
+    return v
+
+(
+    desktop, desktop_quad, desktop_pomo, sync_open, sync_esc, quickadd,
+    mobile, sheet_open, sheet_esc, drawer_open, mobile_completed, drawer_esc,
+    mobile_quad, mobile_pomo,
+) = [parse(a) for a in sys.argv[1:15]]
+errors = sys.argv[15].strip()
+
+assert desktop["overflowX"] == 0, f"Desktop overflowX={desktop['overflowX']}"
+assert desktop["unnamedButtons"] == [], f"Unnamed buttons: {desktop['unnamedButtons']}"
+assert desktop["unlabeledInputs"] == [], f"Unlabeled inputs: {desktop['unlabeledInputs']}"
+assert desktop["nestedInteractive"] == 0, f"Nested interactive: {desktop['nestedInteractive']}"
+assert desktop["bareOutlineNone"] == 0, f"Bare outline-none: {desktop['bareOutlineNone']}"
+
+assert desktop_quad["overflowX"] == 0, f"Desktop quadrant overflow: {desktop_quad}"
+assert not desktop_quad["hasEmptyDetailPlaceholder"], f"Empty detail pane should not reserve space in Quadrant: {desktop_quad}"
+assert desktop_pomo["overflowX"] == 0, f"Desktop pomodoro overflow: {desktop_pomo}"
+
+assert sync_open["hasDialog"] and sync_open["ariaModal"] == "true", f"SyncModal ARIA failed: {sync_open}"
+assert not sync_esc["dialogStillOpen"], f"SyncModal did not close on Escape: {sync_esc}"
+
+assert quickadd["hasQuickAddInput"], f"#quickadd hash routing failed: {quickadd}"
+assert quickadd["overflowX"] == 0 and quickadd["overflowY"] == 0, f"#quickadd overflow: {quickadd}"
+
+assert mobile["overflowX"] == 0, f"Mobile overflowX={mobile['overflowX']}"
+assert mobile["smallTargetsUnder40px"] == [], f"Mobile small targets (<40px): {mobile['smallTargetsUnder40px']}"
+
+assert sheet_open["hasDialog"] and sheet_open["ariaModal"] == "true", f"Sheet ARIA failed: {sheet_open}"
+assert sheet_open["padBottom"] != "0px", f"Sheet bottom padding collapsed to 0px: {sheet_open}"
+assert not sheet_esc["dialogStillOpen"], f"Sheet did not close on Escape: {sheet_esc}"
+
+assert drawer_open["hasDialog"] and drawer_open["ariaModal"] == "true", f"Drawer ARIA failed: {drawer_open}"
+assert drawer_open["bg"] not in ("", "rgba(0, 0, 0, 0)", "transparent"), f"Drawer bg not opaque: {drawer_open}"
+assert not mobile_completed["fabPresent"], f"FAB should be hidden in Completed view: {mobile_completed}"
+assert not drawer_esc["dialogStillOpen"], f"Drawer did not close on Escape: {drawer_esc}"
+
+assert mobile_quad["overflowX"] == 0 and not mobile_quad["fabPresent"], f"Mobile quadrant failed: {mobile_quad}"
+assert "打开同步设置" in mobile_quad["headerButtons"], f"Mobile quadrant missing sync button: {mobile_quad}"
+assert mobile_pomo["overflowX"] == 0 and "打开同步设置" in mobile_pomo["headerButtons"], f"Mobile pomodoro failed: {mobile_pomo}"
+assert errors == "", f"Console/page errors detected: {errors}"
+
+print("ALL BROWSER ASSERTIONS PASSED!")
+PY
+
+if [[ "$VERIFY_MUTATIONS" != "1" ]]; then
+  exit 0
+fi
+
+echo "=== 9. INTERACTIVE E2E: POPULATED QUADRANT, CROSS-VIEW SEARCH, STACKED ESCAPE & OVERLAY ALERT ==="
+agent-browser --session "$SESSION" set viewport 1280 800
+agent-browser --session "$SESSION" open "$URL/"
+agent-browser --session "$SESSION" wait --load networkidle
+agent-browser --session "$SESSION" wait 350
+
+LONG_TITLE="验证超长连续文本不会横向溢出_$(printf 'A%.0s' {1..160}) !高 #工作"
+agent-browser --session "$SESSION" fill 'input[name="quickTaskTitle"]' "$LONG_TITLE"
+agent-browser --session "$SESSION" press Enter
+agent-browser --session "$SESSION" wait 350
+capture "desktop-task-detail.png"
+
+agent-browser --session "$SESSION" fill 'input[name="quickTaskTitle"]' "准备架构评审材料 !中"
+agent-browser --session "$SESSION" press Enter
+agent-browser --session "$SESSION" wait 350
+
+# Check populated Quadrant layout across 1200x780, 1024x768, 1280x800, and 390x844
+agent-browser --session "$SESSION" find role button click --name "四象限"
+agent-browser --session "$SESSION" wait 300
+agent-browser --session "$SESSION" find role button click --name "关闭详情" || true
+agent-browser --session "$SESSION" wait 200
+
+QUAD_CHECK_JS='(() => {
+  const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  const rows = Array.from(document.querySelectorAll("select[aria-label^=\"调整\"]")).map(sel => {
+    const row = sel.parentElement;
+    const card = sel.closest("div.rounded-2xl");
+    const titleBtn = row.querySelectorAll("button")[1];
+    const tr = titleBtn.getBoundingClientRect();
+    const sr = sel.getBoundingClientRect();
+    const cr = card.getBoundingClientRect();
+    return { titleW: Math.round(tr.width), selectW: Math.round(sr.width), selectClipsRight: sr.right > cr.right + 1 };
+  });
+  return JSON.stringify({ w: window.innerWidth, overflowX, rows });
+})()'
+
+agent-browser --session "$SESSION" set viewport 1200 780
+agent-browser --session "$SESSION" wait 250
+capture "desktop-quadrant-populated-1200.png"
+QUAD_1200="$(agent-browser --session "$SESSION" eval "$QUAD_CHECK_JS")"
+echo "QUAD_1200=$QUAD_1200"
+
+agent-browser --session "$SESSION" set viewport 1024 768
+agent-browser --session "$SESSION" wait 250
+capture "desktop-quadrant-populated-1024.png"
+QUAD_1024="$(agent-browser --session "$SESSION" eval "$QUAD_CHECK_JS")"
+echo "QUAD_1024=$QUAD_1024"
+
+# Open a task detail in Quadrant at 1024px too -> container query switches cleanly to 1-col with wide cards!
+agent-browser --session "$SESSION" find text "准备架构评审材料" click
+agent-browser --session "$SESSION" wait 250
+QUAD_1024_DETAIL="$(agent-browser --session "$SESSION" eval "$QUAD_CHECK_JS")"
+echo "QUAD_1024_DETAIL=$QUAD_1024_DETAIL"
+
+# Cross-view search from Quadrant preserves query and displays matching results
+agent-browser --session "$SESSION" set viewport 1280 800
+agent-browser --session "$SESSION" wait 200
+agent-browser --session "$SESSION" fill 'input[name="search"]' "架构评审"
+agent-browser --session "$SESSION" press Enter
+agent-browser --session "$SESSION" wait 350
+CROSS_SEARCH="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ searchVal: document.querySelector("input[name=search]")?.value, heading: document.querySelector("h1")?.innerText, hasMatch: document.body.innerText.includes("准备架构评审材料") })')"
+echo "CROSS_SEARCH=$CROSS_SEARCH"
+agent-browser --session "$SESSION" find role button click --name "清除搜索"
+agent-browser --session "$SESSION" wait 250
+
+# Confirm delete modal capture on desktop
+agent-browser --session "$SESSION" find role button click --name "今天"
+agent-browser --session "$SESSION" wait 250
+agent-browser --session "$SESSION" find text "验证超长连续文本不会横向溢出" click
+agent-browser --session "$SESSION" wait 250
+agent-browser --session "$SESSION" find role button click --name "删除任务" --exact
+agent-browser --session "$SESSION" wait 200
+capture "desktop-confirm-delete.png"
+agent-browser --session "$SESSION" press Escape
+agent-browser --session "$SESSION" wait 150
+
+# Mobile 390x844: long text, populated quadrant, stacked Escape, and error visibility over compact DetailPaneHost
+agent-browser --session "$SESSION" set viewport 390 844
+agent-browser --session "$SESSION" open "$URL/"
+agent-browser --session "$SESSION" wait --load networkidle
+agent-browser --session "$SESSION" wait 350
+capture "mobile-long-text.png"
+MOBILE_LONG="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth })')"
+echo "MOBILE_LONG=$MOBILE_LONG"
+
+# Open full-screen mobile detail dialog -> click Delete (ConfirmDialog opens) -> Escape closes ONLY ConfirmDialog!
+agent-browser --session "$SESSION" find text "准备架构评审材料" click
+agent-browser --session "$SESSION" wait 250
+agent-browser --session "$SESSION" find role button click --name "删除任务" --exact
+agent-browser --session "$SESSION" wait 200
+agent-browser --session "$SESSION" press Escape
+agent-browser --session "$SESSION" wait 200
+STACKED_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogsOpen: document.querySelectorAll("[role=dialog]").length, detailStillOpen: !!document.querySelector("[role=dialog][aria-label=\"任务详情\"]") })')"
+echo "STACKED_ESC=$STACKED_ESC"
+
+# Trigger invalid tag "#" inside compact TaskDetailPane -> verify role="alert" is top-visible (not occluded behind z-30 DetailPaneHost!)
+agent-browser --session "$SESSION" find role button click --name "+ 新建标签"
+agent-browser --session "$SESSION" wait 150
+agent-browser --session "$SESSION" fill 'input[name="inlineNewTag"]' "#"
+agent-browser --session "$SESSION" press Enter
+agent-browser --session "$SESSION" wait 300
+OVERLAY_ALERT="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const alert = document.querySelector('[role="alert"]');
+  if (!alert) return JSON.stringify({ hasAlert: false });
+  const r = alert.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  const topVisible = !!hit && (alert === hit || alert.contains(hit));
+  return JSON.stringify({ hasAlert: true, topVisible, text: alert.innerText.trim().slice(0, 60) });
+})()
+EOF
+)"
+echo "OVERLAY_ALERT=$OVERLAY_ALERT"
+capture "mobile-overlay-alert.png"
+
+agent-browser --session "$SESSION" find role button click --name "关闭错误提示"
+agent-browser --session "$SESSION" wait 150
+agent-browser --session "$SESSION" find role button click --name "关闭详情"
+agent-browser --session "$SESSION" wait 200
+agent-browser --session "$SESSION" find role button click --name "四象限"
+agent-browser --session "$SESSION" wait 250
+capture "mobile-quadrant-populated.png"
+QUAD_MOBILE="$(agent-browser --session "$SESSION" eval "$QUAD_CHECK_JS")"
+echo "QUAD_MOBILE=$QUAD_MOBILE"
+
+E2E_ERRORS="$(agent-browser --session "$SESSION" errors 2>&1 || true)"
+echo "E2E_PAGE_ERRORS=$E2E_ERRORS"
+
+python3 - "$QUAD_1200" "$QUAD_1024" "$QUAD_1024_DETAIL" "$QUAD_MOBILE" "$CROSS_SEARCH" "$MOBILE_LONG" "$STACKED_ESC" "$OVERLAY_ALERT" "$E2E_ERRORS" <<'PY'
+import json, sys
+
+def parse(raw):
+    s = raw.strip()
+    v = json.loads(s)
+    if isinstance(v, str):
+        v = json.loads(v)
+    return v
+
+q1200, q1024, q1024d, qmob, csearch, mlong, sesc, oalert = [parse(a) for a in sys.argv[1:9]]
+e2e_errors = sys.argv[9].strip()
+
+for name, q in [("1200", q1200), ("1024", q1024), ("1024+detail", q1024d), ("mobile390", qmob)]:
+    assert q["overflowX"] == 0, f"Quadrant {name} overflow: {q}"
+    assert len(q["rows"]) >= 2, f"Quadrant {name} missing tasks: {q}"
+    for row in q["rows"]:
+        assert row["titleW"] >= 140, f"Quadrant {name} title too narrow ({row['titleW']}px): {q}"
+        assert not row["selectClipsRight"], f"Quadrant {name} select clipped: {q}"
+
+assert csearch["searchVal"] == "架构评审" and csearch["hasMatch"], f"Cross-view search failed: {csearch}"
+assert mlong["overflowX"] == 0, f"Mobile long text overflow: {mlong}"
+assert sesc["dialogsOpen"] == 1 and sesc["detailStillOpen"], f"Stacked Escape closed underlying detail: {sesc}"
+assert oalert["hasAlert"] and oalert["topVisible"], f"Error alert occluded behind compact detail overlay: {oalert}"
+assert e2e_errors == "", f"E2E page errors: {e2e_errors}"
+
+print("ALL E2E + POPULATED QUADRANT + SEARCH + STACKED ESCAPE + OVERLAY ALERT ASSERTIONS PASSED!")
+PY
