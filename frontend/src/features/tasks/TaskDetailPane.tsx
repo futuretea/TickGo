@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { CheckIcon, CloseIcon, PlusIcon, TrashIcon } from "../../components/Icons";
+import { BellIcon, CheckIcon, CloseIcon, PlusIcon, TimerIcon, TrashIcon } from "../../components/Icons";
 import {
   dateInputToMs,
+  datetimeLocalToMs,
   endOfDayMs,
   localTimezone,
   msToDateInput,
+  msToDatetimeLocal,
   parseRecurrenceRule,
   PRIORITY_LIST,
 } from "../../lib/format";
@@ -18,6 +20,7 @@ interface TaskDetailPaneProps {
   onUpdate: (id: string, patch: TaskUpdateInput) => Promise<void>;
   onToggleComplete: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onStartFocusTask: (taskId: string) => Promise<void>;
   onSetTags: (taskId: string, tagIds: string[]) => Promise<void>;
   onCreateSubtask: (taskId: string, title: string) => Promise<void>;
   onToggleSubtask: (subtaskId: string) => Promise<void>;
@@ -32,6 +35,7 @@ export function TaskDetailPane({
   onUpdate,
   onToggleComplete,
   onDelete,
+  onStartFocusTask,
   onSetTags,
   onCreateSubtask,
   onToggleSubtask,
@@ -121,6 +125,15 @@ export function TaskDetailPane({
         </button>
 
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void onStartFocusTask(detail.id)}
+            title="对此任务开始番茄专注"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/60"
+          >
+            <TimerIcon className="h-3.5 w-3.5" />
+            专注
+          </button>
           <button
             type="button"
             onClick={() => void onDelete(detail.id)}
@@ -245,6 +258,33 @@ export function TaskDetailPane({
                 </button>
               );
             })}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="flex items-center gap-1 text-xs text-slate-400">
+            <BellIcon className="h-3.5 w-3.5" />
+            提醒时间
+          </span>
+          <div className="flex items-center gap-2">
+            <input
+              type="datetime-local"
+              value={msToDatetimeLocal(detail.remindAtMs)}
+              onChange={(e) => {
+                const ms = datetimeLocalToMs(e.target.value);
+                void onUpdate(detail.id, ms ? { remindAtMs: ms } : { clearRemind: true });
+              }}
+              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-transparent px-2.5 py-1.5 text-sm outline-none focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-900"
+            />
+            {detail.remindAtMs && (
+              <button
+                type="button"
+                onClick={() => void onUpdate(detail.id, { clearRemind: true })}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-400 hover:text-rose-500 dark:border-slate-800"
+              >
+                清除
+              </button>
+            )}
           </div>
         </div>
 

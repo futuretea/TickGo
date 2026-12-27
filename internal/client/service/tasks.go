@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/futuretea/tickgo/internal/client/platform"
 	"github.com/futuretea/tickgo/internal/client/store"
 	"github.com/futuretea/tickgo/internal/domain"
 )
@@ -25,14 +26,18 @@ func emitDataChanged(scope string) {
 	})
 }
 
-// TaskService exposes task, subtask, tag-assignment, and sidebar count operations to the WebView.
+// TaskService exposes task, subtask, tag-assignment, quick-add, and sidebar count operations to the WebView.
 type TaskService struct {
 	store *store.Store
+	shell platform.Shell
 }
 
 // NewTaskService constructs a TaskService backed by the local SQLite store.
-func NewTaskService(st *store.Store) *TaskService {
-	return &TaskService{store: st}
+func NewTaskService(st *store.Store, sh platform.Shell) *TaskService {
+	if sh == nil {
+		sh = platform.NoopShell{}
+	}
+	return &TaskService{store: st, shell: sh}
 }
 
 // Query returns hydrated tasks matching the given smart view, list, tag, or search filter.
@@ -71,8 +76,29 @@ func (s *TaskService) ToggleComplete(ctx context.Context, id, timezone string) (
 	if err != nil {
 		return store.ToggleCompleteResult{}, err
 	}
+	if res.Task.Status == domain.StatusDone {
+		s.shell.HapticSuccess()
+	} else {
+		s.shell.HapticSelection()
+	}
 	emitDataChanged("tasks")
 	return res, nil
+}
+
+// QuickAdd parses inline quick-add syntax (!高/#标签/今天/明天), persists the task, and broadcasts updates.
+func (s *TaskService) QuickAdd(ctx context.Context, rawText, timezone string) (domain.Task, error) {
+	task, err := s.store.QuickAddTask(ctx, rawText, time.Now().UnixMilli(), timezone)
+	if err != nil {
+		return domain.Task{}, err
+	}
+	s.shell.HapticSuccess()
+	emitDataChanged("tasks")
+	return task, nil
+}
+
+// HideQuickAdd hides the desktop floating quick-add panel if active.
+func (s *TaskService) HideQuickAdd() {
+	s.shell.HideQuickAdd()
 }
 
 // Delete soft-deletes a task.

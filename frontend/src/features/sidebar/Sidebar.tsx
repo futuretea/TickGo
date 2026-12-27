@@ -2,18 +2,22 @@ import { useState, type FormEvent } from "react";
 import {
   CalendarIcon,
   CheckCircleIcon,
+  GridIcon,
   InboxIcon,
   ListIcon,
   PlusIcon,
   SearchIcon,
   SunIcon,
+  TimerIcon,
   TrashIcon,
 } from "../../components/Icons";
 import { LIST_COLORS } from "../../lib/format";
-import type { List, SidebarCounts, SmartView, Tag } from "../../mygo";
+import type { List, SidebarCounts, SmartView, Snapshot, Tag } from "../../mygo";
+
+export type AppView = SmartView | "quadrant" | "pomodoro";
 
 export interface NavSelection {
-  view: SmartView;
+  view: AppView;
   listId?: string;
   tagId?: string;
 }
@@ -27,6 +31,7 @@ interface SidebarProps {
   tags: Tag[];
   counts: SidebarCounts | null;
   pendingOutbox: number;
+  pomodoro: Snapshot | null;
   onCreateList: (name: string, color: string) => Promise<void>;
   onDeleteList: (id: string) => Promise<void>;
   onCreateTag: (name: string) => Promise<void>;
@@ -42,6 +47,7 @@ export function Sidebar({
   tags,
   counts,
   pendingOutbox,
+  pomodoro,
   onCreateList,
   onDeleteList,
   onCreateTag,
@@ -137,6 +143,46 @@ export function Sidebar({
               </li>
             );
           })}
+        </ul>
+
+        <ul className="space-y-0.5 border-t border-slate-200/70 pt-3 dark:border-slate-800/70">
+          <li>
+            <button
+              type="button"
+              onClick={() => onSelect({ view: "quadrant" })}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm transition ${
+                selection.view === "quadrant" && !searchQuery.trim()
+                  ? "bg-indigo-600/10 font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
+                  : "text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/70"
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <GridIcon className="h-4 w-4 text-rose-500" />
+                四象限
+              </span>
+            </button>
+          </li>
+          <li>
+            <button
+              type="button"
+              onClick={() => onSelect({ view: "pomodoro" })}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm transition ${
+                selection.view === "pomodoro" && !searchQuery.trim()
+                  ? "bg-indigo-600/10 font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
+                  : "text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/70"
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <TimerIcon className="h-4 w-4 text-indigo-500" />
+                番茄专注
+              </span>
+              {pomodoro && pomodoro.state !== "idle" && (
+                <span className="rounded bg-indigo-600 px-1.5 py-0.5 font-mono text-[11px] font-medium text-white tabular-nums">
+                  {pomodoro.trayText}
+                </span>
+              )}
+            </button>
+          </li>
         </ul>
 
         <div>

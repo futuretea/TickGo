@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CalendarIcon, InboxIcon, ListIcon, SunIcon } from "./components/Icons";
+import { GridIcon, ListIcon, SunIcon, TimerIcon } from "./components/Icons";
+import { PomodoroView } from "./features/pomodoro/PomodoroView";
+import { QuadrantView } from "./features/quadrant/QuadrantView";
+import { QuickAddPanel } from "./features/quickadd/QuickAddPanel";
 import { Sidebar, type NavSelection } from "./features/sidebar/Sidebar";
 import { TaskDetailPane } from "./features/tasks/TaskDetailPane";
 import { TaskListPane } from "./features/tasks/TaskListPane";
@@ -8,11 +11,15 @@ import {
   AppService,
   events,
   ListService,
+  PomodoroService,
   TagService,
   TaskService,
+  type FocusStats,
   type List,
   type Priority,
   type SidebarCounts,
+  type SmartView,
+  type Snapshot,
   type Tag,
   type TaskDetail,
   type TaskUpdateInput,
@@ -20,6 +27,13 @@ import {
 } from "./mygo";
 
 export function App() {
+  if (typeof window !== "undefined" && window.location.hash === "#quickadd") {
+    return <QuickAddPanel />;
+  }
+  return <MainWorkspace />;
+}
+
+function MainWorkspace() {
   const [selection, setSelection] = useState<NavSelection>({ view: "today" });
   const [searchQuery, setSearchQuery] = useState("");
   const [includeCompleted, setIncludeCompleted] = useState(false);
@@ -29,6 +43,9 @@ export function App() {
   const [tasks, setTasks] = useState<TaskView[]>([]);
   const [counts, setCounts] = useState<SidebarCounts | null>(null);
   const [pendingOutbox, setPendingOutbox] = useState(0);
+
+  const [pomodoro, setPomodoro] = useState<Snapshot | null>(null);
+  const [focusStats, setFocusStats] = useState<FocusStats | null>(null);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [detail, setDetail] = useState<TaskDetail | null>(null);
@@ -43,26 +60,41 @@ export function App() {
     try {
       const nowMs = Date.now();
       const trimmedSearch = searchQuery.trim();
-      const [nextLists, nextTags, nextCounts, nextTasks, appInfo] = await Promise.all([
-        ListService.list(),
-        TagService.list(),
-        TaskService.sidebarCounts(nowMs, tz),
-        TaskService.query({
-          view: trimmedSearch ? "all" : selection.view,
-          listId: selection.listId,
-          tagId: selection.tagId,
-          searchQuery: trimmedSearch || undefined,
-          includeCompleted: trimmedSearch ? true : includeCompleted,
-          nowMs,
-          timezone: tz,
-        }),
-        AppService.info(),
-      ]);
+      const queryView: SmartView =
+        trimmedSearch || selection.view === "quadrant" || selection.view === "pomodoro"
+          ? "all"
+          : selection.view;
+
+      const [nextLists, nextTags, nextCounts, nextTasks, appInfo, nextPomo, nextFocus] =
+        await Promise.all([
+          ListService.list(),
+          TagService.list(),
+          TaskService.sidebarCounts(nowMs, tz),
+          TaskService.query({
+            view: queryView,
+            listId: queryView === "list" ? selection.listId : undefined,
+            tagId: queryView === "tag" ? selection.tagId : undefined,
+            searchQuery: trimmedSearch || undefined,
+            includeCompleted: trimmedSearch
+              ? true
+              : selection.view === "quadrant" || selection.view === "pomodoro"
+                ? false
+                : includeCompleted,
+            nowMs,
+            timezone: tz,
+          }),
+          AppService.info(),
+          PomodoroService.state(),
+          PomodoroService.stats(nowMs, tz),
+        ]);
+
       setLists(nextLists);
       setTags(nextTags);
       setCounts(nextCounts);
       setTasks(nextTasks);
       setPendingOutbox(appInfo.stats.pendingOutbox);
+      setPomodoro(nextPomo);
+      setFocusStats(nextFocus);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -75,8 +107,7 @@ export function App() {
       return;
     }
     try {
-      const d = await TaskService.getDetail(id);
-      setDetail(d);
+      setDetail(await TaskService.getDetail(id));
     } catch {
       setDetail(null);
       setSelectedTaskId(null);
@@ -92,12 +123,19 @@ export function App() {
   }, [loadDetail, selectedTaskId]);
 
   useEffect(() => {
-    return events.dataChanged.on(() => {
+    const offData = events.dataChanged.on(() => {
       void loadWorkspace();
       if (selectedTaskId) {
         void loadDetail(selectedTaskId);
       }
     });
+    const offPomo = events.pomodoroTick.on((snap) => {
+      setPomodoro(snap);
+    });
+    return () => {
+      offData();
+      offPomo();
+    };
   }, [loadDetail, loadWorkspace, selectedTaskId]);
 
   const currentHeading = useMemo(() => {
@@ -123,6 +161,8 @@ export function App() {
         const tag = selection.tagId ? tagsById.get(selection.tagId) : undefined;
         return { title: tag ? `#${tag.name}` : "标签" };
       }
+      default:
+        return { title: "TickGo" };
     }
   }, [listsById, searchQuery, selection.listId, selection.tagId, selection.view, tagsById, tasks.length]);
 
@@ -164,89 +204,105 @@ export function App() {
     await loadWorkspace();
   }
 
-  async function handleCreateList(name: string, color: string) {
-    const created = await ListService.create({ name, color });
-    setSelection({ view: "list", listId: created.id });
-    setMobileDrawerOpen(false);
-    await loadWorkspace();
+  async function handleStartFocusTask(taskId: string) {
+    const snap = await PomodoroService.startFocus(taskId, 25);
+    setPomodoro(snap);
+    setSelection({ view: "pomodoro" });
+    setSelectedTaskId(null);
   }
 
-  async function handleDeleteList(id: string) {
-    await ListService.delete(id);
-    if (selection.view === "list" && selection.listId === id) {
-      setSelection({ view: "inbox" });
-    }
-    await loadWorkspace();
-  }
+  const showDetailInspector =
+    selection.view !== "pomodoro" || Boolean(detail);
 
-  async function handleCreateTag(name: string) {
-    const created = await TagService.create({ name });
-    setSelection({ view: "tag", tagId: created.id });
-    setMobileDrawerOpen(false);
-    await loadWorkspace();
-  }
+  const detailPane = (
+    <TaskDetailPane
+      detail={detail}
+      lists={lists}
+      tags={tags}
+      onClose={() => setSelectedTaskId(null)}
+      onUpdate={handleUpdateTask}
+      onToggleComplete={handleToggleComplete}
+      onDelete={handleDeleteTask}
+      onStartFocusTask={handleStartFocusTask}
+      onSetTags={async (tid, tids) => {
+        await TaskService.setTags(tid, tids);
+        await Promise.all([loadWorkspace(), loadDetail(tid)]);
+      }}
+      onCreateSubtask={async (tid, title) => {
+        await TaskService.createSubtask(tid, title);
+        await Promise.all([loadWorkspace(), loadDetail(tid)]);
+      }}
+      onToggleSubtask={async (sid) => {
+        await TaskService.toggleSubtask(sid);
+        if (selectedTaskId) {
+          await Promise.all([loadWorkspace(), loadDetail(selectedTaskId)]);
+        }
+      }}
+      onDeleteSubtask={async (sid) => {
+        await TaskService.deleteSubtask(sid);
+        if (selectedTaskId) {
+          await Promise.all([loadWorkspace(), loadDetail(selectedTaskId)]);
+        }
+      }}
+    />
+  );
 
-  async function handleDeleteTag(id: string) {
-    await TagService.delete(id);
-    if (selection.view === "tag" && selection.tagId === id) {
-      setSelection({ view: "all" });
-    }
-    await loadWorkspace();
-  }
+  const sidebarNode = (
+    <Sidebar
+      selection={selection}
+      onSelect={(next) => {
+        setSelection(next);
+        setSearchQuery("");
+        setMobileDrawerOpen(false);
+      }}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      lists={lists}
+      tags={tags}
+      counts={counts}
+      pendingOutbox={pendingOutbox}
+      pomodoro={pomodoro}
+      onCreateList={async (name, color) => {
+        const created = await ListService.create({ name, color });
+        setSelection({ view: "list", listId: created.id });
+        setMobileDrawerOpen(false);
+        await loadWorkspace();
+      }}
+      onDeleteList={async (id) => {
+        await ListService.delete(id);
+        if (selection.view === "list" && selection.listId === id) {
+          setSelection({ view: "inbox" });
+        }
+        await loadWorkspace();
+      }}
+      onCreateTag={async (name) => {
+        const created = await TagService.create({ name });
+        setSelection({ view: "tag", tagId: created.id });
+        setMobileDrawerOpen(false);
+        await loadWorkspace();
+      }}
+      onDeleteTag={async (id) => {
+        await TagService.delete(id);
+        if (selection.view === "tag" && selection.tagId === id) {
+          setSelection({ view: "all" });
+        }
+        await loadWorkspace();
+      }}
+    />
+  );
 
   return (
     <div className="safe-top flex h-full flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {error && (
-        <div className="bg-rose-600 px-4 py-1.5 text-xs text-white">
-          {error}
-        </div>
-      )}
+      {error && <div className="bg-rose-600 px-4 py-1.5 text-xs text-white">{error}</div>}
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {/* Desktop left sidebar */}
         <aside className="hidden w-60 shrink-0 border-r border-slate-200 md:block dark:border-slate-800">
-          <Sidebar
-            selection={selection}
-            onSelect={(next) => {
-              setSelection(next);
-              setSearchQuery("");
-            }}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            lists={lists}
-            tags={tags}
-            counts={counts}
-            pendingOutbox={pendingOutbox}
-            onCreateList={handleCreateList}
-            onDeleteList={handleDeleteList}
-            onCreateTag={handleCreateTag}
-            onDeleteTag={handleDeleteTag}
-          />
+          {sidebarNode}
         </aside>
 
-        {/* Mobile slide-over sidebar drawer */}
         {mobileDrawerOpen && (
           <div className="fixed inset-0 z-40 flex md:hidden">
-            <div className="w-72 max-w-[82vw] shadow-xl">
-              <Sidebar
-                selection={selection}
-                onSelect={(next) => {
-                  setSelection(next);
-                  setSearchQuery("");
-                  setMobileDrawerOpen(false);
-                }}
-                searchQuery={searchQuery}
-                onSearchChange={setSearchQuery}
-                lists={lists}
-                tags={tags}
-                counts={counts}
-                pendingOutbox={pendingOutbox}
-                onCreateList={handleCreateList}
-                onDeleteList={handleDeleteList}
-                onCreateTag={handleCreateTag}
-                onDeleteTag={handleDeleteTag}
-              />
-            </div>
+            <div className="w-72 max-w-[82vw] shadow-xl">{sidebarNode}</div>
             <button
               type="button"
               aria-label="关闭侧边栏"
@@ -256,59 +312,74 @@ export function App() {
           </div>
         )}
 
-        {/* Center task list */}
         <main className="min-w-0 flex-1">
-          <TaskListPane
-            title={currentHeading.title}
-            subtitle={currentHeading.subtitle}
-            tasks={tasks}
-            selectedTaskId={selectedTaskId}
-            onSelectTask={setSelectedTaskId}
-            onToggleComplete={handleToggleComplete}
-            onQuickCreate={handleQuickCreate}
-            includeCompleted={includeCompleted}
-            onToggleIncludeCompleted={() => setIncludeCompleted((v) => !v)}
-            showCompletedToggle={selection.view !== "completed" && !searchQuery.trim()}
-            listsById={listsById}
-            tagsById={tagsById}
-            onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
-          />
+          {selection.view === "quadrant" && !searchQuery.trim() ? (
+            <QuadrantView
+              tasks={tasks}
+              lists={lists}
+              selectedTaskId={selectedTaskId}
+              onSelectTask={setSelectedTaskId}
+              onToggleComplete={handleToggleComplete}
+              onMovePriority={async (taskId, priority) => {
+                await handleUpdateTask(taskId, { priority });
+              }}
+              onQuickAddInQuadrant={async (title, priority, listId) => {
+                const created = await TaskService.create({
+                  title,
+                  priority,
+                  listId,
+                  dueAllDay: false,
+                  dueTz: tz,
+                });
+                setSelectedTaskId(created.id);
+                await loadWorkspace();
+              }}
+              onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
+            />
+          ) : selection.view === "pomodoro" && !searchQuery.trim() ? (
+            <PomodoroView
+              snapshot={pomodoro}
+              stats={focusStats}
+              tasks={tasks}
+              onStartFocus={async (taskId, min) => {
+                setPomodoro(await PomodoroService.startFocus(taskId, min));
+              }}
+              onStartBreak={async (longBreak) => {
+                setPomodoro(await PomodoroService.startBreak(longBreak));
+              }}
+              onPause={async () => setPomodoro(await PomodoroService.pause())}
+              onResume={async () => setPomodoro(await PomodoroService.resume())}
+              onStop={async () => {
+                setPomodoro(await PomodoroService.stop());
+                await loadWorkspace();
+              }}
+              onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
+            />
+          ) : (
+            <TaskListPane
+              title={currentHeading.title}
+              subtitle={currentHeading.subtitle}
+              tasks={tasks}
+              selectedTaskId={selectedTaskId}
+              onSelectTask={setSelectedTaskId}
+              onToggleComplete={handleToggleComplete}
+              onQuickCreate={handleQuickCreate}
+              includeCompleted={includeCompleted}
+              onToggleIncludeCompleted={() => setIncludeCompleted((v) => !v)}
+              showCompletedToggle={selection.view !== "completed" && !searchQuery.trim()}
+              listsById={listsById}
+              tagsById={tagsById}
+              onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
+            />
+          )}
         </main>
 
-        {/* Desktop right inspector */}
-        <aside className="hidden w-[360px] shrink-0 border-l border-slate-200 lg:block dark:border-slate-800">
-          <TaskDetailPane
-            detail={detail}
-            lists={lists}
-            tags={tags}
-            onClose={() => setSelectedTaskId(null)}
-            onUpdate={handleUpdateTask}
-            onToggleComplete={handleToggleComplete}
-            onDelete={handleDeleteTask}
-            onSetTags={async (tid, tids) => {
-              await TaskService.setTags(tid, tids);
-              await Promise.all([loadWorkspace(), loadDetail(tid)]);
-            }}
-            onCreateSubtask={async (tid, title) => {
-              await TaskService.createSubtask(tid, title);
-              await Promise.all([loadWorkspace(), loadDetail(tid)]);
-            }}
-            onToggleSubtask={async (sid) => {
-              await TaskService.toggleSubtask(sid);
-              if (selectedTaskId) {
-                await Promise.all([loadWorkspace(), loadDetail(selectedTaskId)]);
-              }
-            }}
-            onDeleteSubtask={async (sid) => {
-              await TaskService.deleteSubtask(sid);
-              if (selectedTaskId) {
-                await Promise.all([loadWorkspace(), loadDetail(selectedTaskId)]);
-              }
-            }}
-          />
-        </aside>
+        {showDetailInspector && (
+          <aside className="hidden w-[360px] shrink-0 border-l border-slate-200 lg:block dark:border-slate-800">
+            {detailPane}
+          </aside>
+        )}
 
-        {/* Mobile / tablet slide-over detail sheet */}
         {detail && (
           <div className="fixed inset-0 z-30 flex justify-end lg:hidden">
             <button
@@ -317,75 +388,70 @@ export function App() {
               onClick={() => setSelectedTaskId(null)}
               className="hidden flex-1 bg-slate-950/30 sm:block"
             />
-            <div className="h-full w-full shadow-xl sm:max-w-md">
-              <TaskDetailPane
-                detail={detail}
-                lists={lists}
-                tags={tags}
-                onClose={() => setSelectedTaskId(null)}
-                onUpdate={handleUpdateTask}
-                onToggleComplete={handleToggleComplete}
-                onDelete={handleDeleteTask}
-                onSetTags={async (tid, tids) => {
-                  await TaskService.setTags(tid, tids);
-                  await Promise.all([loadWorkspace(), loadDetail(tid)]);
-                }}
-                onCreateSubtask={async (tid, title) => {
-                  await TaskService.createSubtask(tid, title);
-                  await Promise.all([loadWorkspace(), loadDetail(tid)]);
-                }}
-                onToggleSubtask={async (sid) => {
-                  await TaskService.toggleSubtask(sid);
-                  if (selectedTaskId) {
-                    await Promise.all([loadWorkspace(), loadDetail(selectedTaskId)]);
-                  }
-                }}
-                onDeleteSubtask={async (sid) => {
-                  await TaskService.deleteSubtask(sid);
-                  if (selectedTaskId) {
-                    await Promise.all([loadWorkspace(), loadDetail(selectedTaskId)]);
-                  }
-                }}
-              />
-            </div>
+            <div className="h-full w-full shadow-xl sm:max-w-md">{detailPane}</div>
           </div>
         )}
       </div>
 
-      {/* Mobile bottom tab bar */}
+      {/* Mobile bottom tab bar: 今天 / 清单 / 四象限 / 番茄钟 */}
       <nav className="safe-bottom grid grid-cols-4 border-t border-slate-200 bg-white md:hidden dark:border-slate-800 dark:bg-slate-950">
-        {[
-          { view: "today" as const, label: "今天", icon: SunIcon },
-          { view: "inbox" as const, label: "收集箱", icon: InboxIcon },
-          { view: "next7" as const, label: "7天", icon: CalendarIcon },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = selection.view === tab.view && !mobileDrawerOpen;
-          return (
-            <button
-              key={tab.view}
-              type="button"
-              onClick={() => {
-                setSelection({ view: tab.view });
-                setSearchQuery("");
-                setMobileDrawerOpen(false);
-              }}
-              className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${
-                active ? "font-medium text-indigo-600 dark:text-indigo-400" : "text-slate-500"
-              }`}
-            >
-              <Icon className="h-5 w-5" />
-              {tab.label}
-            </button>
-          );
-        })}
+        <button
+          type="button"
+          onClick={() => {
+            setSelection({ view: "today" });
+            setSearchQuery("");
+            setMobileDrawerOpen(false);
+          }}
+          className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${
+            selection.view === "today" && !mobileDrawerOpen
+              ? "font-medium text-indigo-600 dark:text-indigo-400"
+              : "text-slate-500"
+          }`}
+        >
+          <SunIcon className="h-5 w-5" />
+          今天
+        </button>
         <button
           type="button"
           onClick={() => setMobileDrawerOpen(true)}
-          className="flex flex-col items-center gap-0.5 py-2 text-[11px] text-slate-500"
+          className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${
+            mobileDrawerOpen ? "font-medium text-indigo-600 dark:text-indigo-400" : "text-slate-500"
+          }`}
         >
           <ListIcon className="h-5 w-5" />
           清单
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setSelection({ view: "quadrant" });
+            setSearchQuery("");
+            setMobileDrawerOpen(false);
+          }}
+          className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${
+            selection.view === "quadrant" && !mobileDrawerOpen
+              ? "font-medium text-indigo-600 dark:text-indigo-400"
+              : "text-slate-500"
+          }`}
+        >
+          <GridIcon className="h-5 w-5" />
+          四象限
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setSelection({ view: "pomodoro" });
+            setSearchQuery("");
+            setMobileDrawerOpen(false);
+          }}
+          className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${
+            selection.view === "pomodoro" && !mobileDrawerOpen
+              ? "font-medium text-indigo-600 dark:text-indigo-400"
+              : "text-slate-500"
+          }`}
+        >
+          <TimerIcon className="h-5 w-5" />
+          {pomodoro && pomodoro.state !== "idle" ? pomodoro.trayText : "番茄钟"}
         </button>
       </nav>
     </div>

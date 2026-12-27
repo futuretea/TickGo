@@ -151,3 +151,31 @@ export function formatRecurrenceLabel(raw?: string): string | null {
   };
   return rule.interval === 1 ? `每${unitMap[rule.freq]}` : `每 ${rule.interval} ${unitMap[rule.freq]}`;
 }
+
+export function msToDatetimeLocal(ms?: number): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function datetimeLocalToMs(val: string): number | undefined {
+  if (!val) return undefined;
+  const parsed = new Date(val).getTime();
+  return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+export function formatClock(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+export function formatFocusMinutes(totalSec: number): string {
+  const mins = Math.round(totalSec / 60);
+  if (mins < 60) return `${mins} 分钟`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
+}

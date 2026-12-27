@@ -23,6 +23,40 @@ export interface DataChangedEvent {
   atMs: number;
 }
 
+/** FocusMode distinguishes countdown Pomodoro sessions from stopwatch sessions. */
+export type FocusMode = "pomodoro" | "stopwatch";
+
+/** FocusSession records a finished or aborted focus session for cross-device statistics. */
+export interface FocusSession {
+  id: string;
+  taskId?: string;
+  mode: FocusMode;
+  plannedSec: number;
+  actualSec: number;
+  startedAtMs: number;
+  endedAtMs: number;
+  status: FocusStatus;
+  note?: string;
+  updatedAtMs: number;
+  updatedByDevice: string;
+  deletedAtMs?: number;
+  serverSeq: number;
+}
+
+/** FocusStats aggregates completed focus session counts and durations. */
+export interface FocusStats {
+  todayCount: number;
+  todaySec: number;
+  weekCount: number;
+  weekSec: number;
+  totalCount: number;
+  totalSec: number;
+  recentSessions: FocusSession[];
+}
+
+/** FocusStatus distinguishes completed vs aborted focus sessions. */
+export type FocusStatus = "completed" | "aborted";
+
 /** HealthResponse is returned by GET /healthz. */
 export interface HealthResponse {
   status: string;
@@ -54,6 +88,9 @@ export interface ListInput {
   archived?: boolean;
 }
 
+/** Phase identifies the current Pomodoro phase. */
+export type Phase = "focus" | "short_break" | "long_break";
+
 /** Priority represents the four task priority levels, mapped directly to Eisenhower quadrants. */
 export type Priority = 0 | 1 | 2 | 3;
 
@@ -70,6 +107,21 @@ export interface SidebarCounts {
 
 /** SmartView identifies the built-in and custom task filters. */
 export type SmartView = "inbox" | "today" | "next7" | "all" | "completed" | "list" | "tag";
+
+/** Snapshot is the JSON-serializable state pushed to the UI and desktop tray. */
+export interface Snapshot {
+  phase: Phase;
+  state: State;
+  taskId?: string;
+  taskTitle?: string;
+  plannedSec: number;
+  remainingSec: number;
+  completedCycles: number;
+  trayText: string;
+}
+
+/** State identifies whether the timer is idle, running, or paused. */
+export type State = "idle" | "running" | "paused";
 
 /** Stats summarizes local database counts for diagnostics and UI indicators. */
 export interface Stats {
@@ -243,7 +295,7 @@ export const AppService = {
   info: bind<[], AppInfo>("AppService.Info", () => []),
 } as const;
 
-/** TaskService exposes task, subtask, tag-assignment, and sidebar count operations to the WebView. */
+/** TaskService exposes task, subtask, tag-assignment, quick-add, and sidebar count operations to the WebView. */
 export const TaskService = {
   /** Create creates a new local task and broadcasts a data change event. */
   create: bind<[TaskCreateInput], Task>("TaskService.Create", (in_: TaskCreateInput) => [in_]),
@@ -255,8 +307,12 @@ export const TaskService = {
   deleteSubtask: bind<[string], void>("TaskService.DeleteSubtask", (id: string) => [id]),
   /** GetDetail returns a single task with its tag IDs and ordered subtasks. */
   getDetail: bind<[string], TaskDetail>("TaskService.GetDetail", (id: string) => [id]),
+  /** HideQuickAdd hides the desktop floating quick-add panel if active. */
+  hideQuickAdd: bind<[], void>("TaskService.HideQuickAdd", () => []),
   /** Query returns hydrated tasks matching the given smart view, list, tag, or search filter. */
   query: bind<[TaskFilter], TaskView[]>("TaskService.Query", (filter: TaskFilter) => [filter]),
+  /** QuickAdd parses inline quick-add syntax (!高/#标签/今天/明天), persists the task, and broadcasts updates. */
+  quickAdd: bind<[string, string], Task>("TaskService.QuickAdd", (rawText: string, timezone: string) => [rawText, timezone]),
   /** SetTags reconciles a task's assigned tag IDs. */
   setTags: bind<[string, string[]], void>("TaskService.SetTags", (taskID: string, tagIDs: string[]) => [taskID, tagIDs]),
   /** SidebarCounts returns active counts for smart views, lists, and tags. */
@@ -295,10 +351,30 @@ export const TagService = {
   update: bind<[string, TagInput], Tag>("TagService.Update", (id: string, in_: TagInput) => [id, in_]),
 } as const;
 
+/** PomodoroService exposes Pomodoro timer controls and focus statistics to the WebView. */
+export const PomodoroService = {
+  /** Pause pauses the active countdown. */
+  pause: bind<[], Snapshot>("PomodoroService.Pause", () => []),
+  /** Resume resumes a paused countdown. */
+  resume: bind<[], Snapshot>("PomodoroService.Resume", () => []),
+  /** StartBreak starts a short or long break countdown. */
+  startBreak: bind<[boolean], Snapshot>("PomodoroService.StartBreak", (longBreak: boolean) => [longBreak]),
+  /** StartFocus starts a focus countdown, resolving taskTitle automatically when taskID is given. */
+  startFocus: bind<[string, number], Snapshot>("PomodoroService.StartFocus", (taskID: string, durationMin: number) => [taskID, durationMin]),
+  /** State returns the current Pomodoro snapshot. */
+  state: bind<[], Snapshot>("PomodoroService.State", () => []),
+  /** Stats returns today, rolling 7-day, and all-time focus statistics plus recent sessions. */
+  stats: bind<[number, string], FocusStats>("PomodoroService.Stats", (nowMs: number, timezone: string) => [nowMs, timezone]),
+  /** Stop ends the current session, saving an aborted FocusSession if at least 60s elapsed. */
+  stop: bind<[], Snapshot>("PomodoroService.Stop", () => []),
+} as const;
+
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  /** PomodoroTick streams Pomodoro countdown snapshots to all open windows. */
+  pomodoroTick: event<Snapshot>("pomodoro:tick"),
   /** DataChanged notifies all open windows when tasks, lists, tags, or subtasks mutate. */
   dataChanged: event<DataChangedEvent>("data:changed"),
 } as const;

@@ -31,7 +31,7 @@ func TestAppAndDomainServicesEndToEnd(t *testing.T) {
 	appSvc := NewAppService(clientStore, "0.1.0-test")
 	listSvc := NewListService(clientStore)
 	tagSvc := NewTagService(clientStore)
-	taskSvc := NewTaskService(clientStore)
+	taskSvc := NewTaskService(clientStore, nil)
 
 	list, err := listSvc.Create(ctx, store.ListInput{Name: "Personal"})
 	if err != nil {

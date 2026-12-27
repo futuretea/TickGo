@@ -5,10 +5,15 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/futuretea/tickgo/internal/client/platform"
+	"github.com/futuretea/tickgo/internal/client/pomodoro"
+	"github.com/futuretea/tickgo/internal/client/reminder"
 	"github.com/futuretea/tickgo/internal/client/service"
 	"github.com/futuretea/tickgo/internal/client/store"
+	"github.com/futuretea/tickgo/internal/domain"
 )
 
 const appVersion = "0.1.0"
@@ -24,22 +29,63 @@ func main() {
 		log.Fatalf("resolve database path: %v", err)
 	}
 
-	localStore, err := store.Open(context.Background(), dbPath)
+	appCtx, cancelApp := context.WithCancel(context.Background())
+	localStore, err := store.Open(appCtx, dbPath)
 	if err != nil {
+		cancelApp()
 		log.Fatalf("open local store: %v", err)
 	}
+
+	shell := platform.NewShell()
+	pomoEngine := pomodoro.NewEngine(pomodoro.DefaultConfig(), nil, pomodoro.Callbacks{
+		OnChange: func(snap pomodoro.Snapshot) {
+			shell.SetTrayTitle(snap.TrayText)
+			_ = service.PomodoroTick.Broadcast(snap)
+		},
+		OnRecord: func(session domain.FocusSession) {
+			if _, err := localStore.SaveFocusSession(context.Background(), session); err != nil {
+				log.Printf("save focus session: %v", err)
+				return
+			}
+			_ = service.DataChanged.Broadcast(service.DataChangedEvent{
+				Scope: "focus",
+				AtMs:  time.Now().UnixMilli(),
+			})
+		},
+		OnComplete: func(phase pomodoro.Phase, taskTitle string) {
+			shell.HapticSuccess()
+			if phase == pomodoro.PhaseFocus {
+				body := "本轮番茄专注已完成，休息一下吧。"
+				if taskTitle != "" {
+					body = "已完成「" + taskTitle + "」本轮专注，休息一下吧。"
+				}
+				shell.Notify("pomodoro-complete", "番茄钟完成", body)
+			} else {
+				shell.Notify("pomodoro-break-complete", "休息结束", "准备好开始下一轮专注了吗？")
+			}
+		},
+	})
+
+	remSched := reminder.NewScheduler(localStore, shell.Notify, 15*time.Second, nil)
+
 	mygo.App.OnQuit(func() {
+		cancelApp()
+		remSched.Close()
+		pomoEngine.Close()
+		shell.Close()
 		_ = localStore.Close()
 	})
 
 	mygo.Bind(service.NewAppService(localStore, appVersion))
-	mygo.Bind(service.NewTaskService(localStore))
+	mygo.Bind(service.NewTaskService(localStore, shell))
 	mygo.Bind(service.NewListService(localStore))
 	mygo.Bind(service.NewTagService(localStore))
+	mygo.Bind(service.NewPomodoroService(pomoEngine, localStore))
 
 	var mainWin *mygo.Window
 	mygo.App.OnSecondInstance(func([]string, string) {
 		if mainWin != nil {
+			mainWin.Show()
 			mainWin.Restore()
 			mainWin.Focus()
 		}
@@ -48,14 +94,17 @@ func main() {
 	mygo.App.WhenReady(func() {
 		mainWin = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "TickGo",
-			Width:           1180,
-			Height:          760,
+			Width:           1200,
+			Height:          780,
 			MinWidth:        360,
 			MinHeight:       540,
 			BackgroundColor: "light-dark(#f8fafc, #020617)",
 			StateKey:        "main",
 			URL:             "/",
 		})
+		shell.Setup(mainWin, pomoEngine)
+		go pomoEngine.RunTicker()
+		go remSched.Run(appCtx)
 	})
 
 	if err := mygo.App.Run(); err != nil {

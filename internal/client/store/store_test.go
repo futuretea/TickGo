@@ -18,8 +18,8 @@ func TestClientStoreMemoryLifecycle(t *testing.T) {
 		t.Fatal("expected non-empty device ID")
 	}
 	ver, err := st.SchemaVersion(ctx)
-	if err != nil || ver != 1 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (1, nil)", ver, err)
+	if err != nil || ver != CurrentSchemaVersion {
+		t.Fatalf("SchemaVersion = (%d, %v), want (%d, nil)", ver, err, CurrentSchemaVersion)
 	}
 
 	if _, err := st.CreateTask(ctx, "   "); err == nil {
