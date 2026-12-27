@@ -1,0 +1,73 @@
+# TickGo 仓库架构与原语契约
+
+本文件定义 TickGo 已落地的系统级模块边界、唯一原语闸口与关键不变量；设计敏感改动或触及原语边界前必读，变更架构边界或原语时须在同一次改动内同步更新。
+
+---
+
+## 系统级模块边界与依赖视图
+
+依赖方向由根目录 [tea-guard.yaml](tea-guard.yaml) 与 `.tea-guard/tests/` 静态强制（`bun run guard`）：
+
+```mermaid
+graph TB
+    subgraph GoBackend["Go 模块边界（dir 粒度无环：graph/no-cycles）"]
+        CmdApp["cmd/app"] --> ClientPkg["internal/client/{platform,service,pomodoro,reminder,syncer,store}"]
+        CmdSrv["cmd/server"] --> ServerPkg["internal/server/{api,auth,hub,store}"]
+        ClientPkg --> SharedLeaf["internal/domain & internal/syncproto（零出度叶包）"]
+        ServerPkg --> SharedLeaf
+    end
+
+    subgraph Frontend["前端 6 层单向分层（graph/layer/frontend-layers + graph/no-cycles）"]
+        AppLayer["app: frontend/src/*.tsx"] --> Features["features: frontend/src/features/*（兄弟互隔：graph/isolate/frontend-features）"]
+        AppLayer --> Components["components: frontend/src/components/**"]
+        AppLayer --> Hooks["hooks: frontend/src/hooks/**"]
+        AppLayer --> Lib["lib: frontend/src/lib/**"]
+        Features --> Components
+        Features --> Hooks
+        Components --> Hooks
+        Features --> Lib
+        Components --> Lib
+        Hooks --> Lib
+        AppLayer --> Generated["generated: frontend/src/generated/**"]
+        Features --> Generated
+        Components --> Generated
+        Hooks --> Generated
+        Lib --> Generated
+    end
+```
+
+### 硬边界规则
+
+| 边界 | 约束 | 强制门禁规则 |
+|------|------|-------------|
+| 服务端无头独立 | `cmd/server/**` 与 `internal/server/**` 禁止依赖 `github.com/egoist/mygo` 与 `internal/client`，保障 `CGO_ENABLED=0` 无头单二进制构建 | `graph/forbid/server-no-mygo`、`graph/forbid/server-no-client` |
+| 客户端与服务端解耦 | `cmd/app/**` 与 `internal/client/**` 非测试代码禁止依赖 `internal/server`，跨端通信仅经 `internal/syncproto`（测试文件通过 `except_from` 豁免以支持进程内 `httptest` 联调） | `graph/forbid/client-no-server` |
+| 前端 6 层单向依赖 | 严格遵循 `generated` ← `lib` ← `hooks` ← `components` ← `features` ← `app`，禁止反向依赖 | `graph/layer/frontend-layers` |
+| 前端特性子域隔离 | `frontend/src/features/*/**` 兄弟目录禁止互相引用，共享类型下沉至 `frontend/src/lib/types.ts`，共享 UI 放入 `frontend/src/components/` | `graph/isolate/frontend-features` |
+| 全仓目录级无环 | Go（`cmd/**`、`internal/**`）与前端非测试源码（`frontend/src/**`）均保持 `dir` 粒度零循环 | `graph/no-cycles` |
+| 生产代码体量上限 | 非测试源码（排除 `frontend/src/generated/**`）单文件 ≤ 600 行、单函数 ≤ 80 行、圈复杂度 ≤ 15 | `size`（`tea-guard.yaml`） |
+
+---
+
+## 既有原语与唯一闸口
+
+改动下列能力时必须复用既有唯一入口，禁止绕过或另起平行实现：
+
+| 原语 / 能力 | 唯一入口路径 | 守住的不变量 | 禁止绕过的底层方式 / 门禁 |
+|------------|-------------|-------------|--------------------------|
+| 客户端凭据存储 | `internal/client/syncer/secrets.go`（`SecretStore` / `KeychainSecrets`） | Access/Refresh Token 仅存系统 Keychain/Keystore（多实例按 `deviceID` 前缀隔离），不落明文文件、不写入 SQLite、不暴露给 WebView | 禁止将 token/password 写入 `sync_meta`、日志文件或经 IPC 传回前端 |
+| 快速添加持久化 | `internal/client/store/focus.go`（`Store.QuickAddTask`） | 唯一解析内联语法、前置 `domain.ValidateTaskTitle`、去重合并默认/内联标签并继承当前视图默认上下文的入口；`TaskService.QuickAddInContext` 仅做薄适配与事件广播 | 禁止在 `internal/client/service/` 或其他入口重复拼装 `domain.ParseQuickAdd` + `CreateTag` + `CreateTaskWithInput` |
+| 客户端本地写与全量快照裁剪 | `internal/client/store/lists.go`（`enqueueOutboxTx`）、各实体写入事务（`s.db.TransactionFunc`：`lists.go`/`tasks.go`/`tags.go`/`subtasks.go`/`focus.go`）与 `internal/client/store/sync_apply.go`（`pruneMissingSnapshotRowsTx`） | 本地变更与 `tasks_fts`、`sync_outbox` 在同一 SQLite 事务内原子提交；全量快照裁剪按子表先于父表外键顺序执行、同步清 `tasks_fts`、且绝不误删仍在 `sync_outbox` 等待推送的本地记录 | 禁止绕过 `enqueueOutboxTx` 直写业务表，禁止打乱快照裁剪外键顺序或跳过 `sync_outbox` 保护 |
+| 客户端同步并发与生命周期 | `internal/client/syncer/{syncer.go,http.go,ws.go}` | 严格遵守 `syncMu` → `refreshMu` → `mu` 锁序；首次登录须先 `EnqueueAllForInitialSync` 再落盘 `owner_user_id`；登录写凭据（`storeAuthTokensAndResetWS`）与 `Logout` 递增 `sessionEpoch` 并取消 `wsCancel`，`Close` 取消 `wsCancel`、置 `stopped=true` 并关闭 `stopCh`；旧协程经 `sessionEpoch`/`stopped` 校验（含 `http.go` 的 `isEpochCurrent`）不得覆写新会话状态 | 禁止在持 `mu` 期间反向获取 `refreshMu`/`syncMu`，禁止绕过 `sessionEpoch`/`stopped` 校验直接改写连接状态或跳过跨账号本地库所有权拦截 |
+| 服务端会话轮换与重放防护 | `internal/server/store/auth.go`（`RotateSession`）与 `internal/server/auth/{jwt.go,password.go}` | 单事务校验 `deviceID`、过期时间与吊销标记；收到已吊销 refresh token（重放）立即在同事务内吊销整个会话家族并返回 `ErrTokenReuse`；密码统一 Argon2id，令牌在库中仅存哈希 | 禁止在事务外拆步执行查旧/吊销/签新，禁止跳过 `deviceID` 绑定或明文存储 refresh token |
+| 服务端多租户同步存储 | `internal/server/store/sync.go`（`ApplyPush`、`PullChanges`） | 全部读写 SQL 显式限定 `WHERE user_id = ?`；`ApplyPush` 单事务确定性 LWW（`domain.CompareVersion`）与单调 `seq_alloc`；`PullChanges` 落后 `min_available_seq` 且非全量快照时返回 `ErrResyncRequired`，全量末页将 `NextSeq` 钳位至 `>= min_available_seq` | 禁止省去 `user_id` 过滤条件、绕过 `validateChangeRecord` 或在非全量拉取下吞掉 `ErrResyncRequired` |
+| 桌面/移动启动与后台保活 | `cmd/app/main.go`（`bindServices` / `startRuntime`）与 `internal/client/platform/{desktop.go,mobile.go}`（`RunBackgroundTask`） | 服务绑定早于 `mygo.App.Run()`，SQLite 与运行时初始化全部推迟至 `WhenReady`（确保 `mygo generate` / `mygo dev` 无副作用）；`RunBackgroundTask` 在前台切后台时同步申请 `mygo.Power.KeepRunning` 再异步执行，纯本地离线模式切后台不申请系统保活 | 禁止在 `WhenReady` 之前打开 SQLite 或触发 FFI；禁止在 goroutine 内部延迟申请 `KeepRunning` |
+| 前端 IPC 绑定、跨层类型与堆叠弹窗 | `frontend/src/generated/mygo.ts`、`frontend/src/lib/types.ts`、`frontend/src/hooks/useDialogA11y.ts` | `mygo.ts` 由 `./node_modules/.bin/mygo generate` 唯一产出（路径定义于 `mygo.config.ts`）；跨层共享类型归属 `lib/types.ts`；所有模态窗/抽屉复用 `useDialogA11y` 统一协调顶层 Escape 栈、busy 锁与 Tab 焦点环 | 禁止手改 `frontend/src/generated/mygo.ts`；禁止在 `components/` 或 `hooks/` 向上导入 `features/`（`graph/layer/frontend-layers`）；禁止各弹窗私自监听全局 `Escape` 破坏堆叠关闭顺序 |
+
+---
+
+## 关键跨端与配置不变量
+
+- **单向生成同步**：修改 Go 绑定服务（`internal/client/service/**`）、其 IPC 签名暴露的跨包导出类型（`internal/domain/**`、`internal/client/{store,pomodoro,syncer}/**`、`internal/syncproto/**`）或 `mygo.config.ts` 后，必须重新运行 `./node_modules/.bin/mygo generate` 并同步提交更新后的 `frontend/src/generated/mygo.ts`。
+- **离线优先与测试独立性**：根目录 `package.json` 的 `test` 脚本不强绑 `tea-guard` 二进制（避免阻断未安装 `tea-guard` 的环境）；控熵与规则自测通过独立脚本 `bun run guard` 执行。
+- **防假绿治理**：`tea-guard.yaml` 开启 `governance.on_empty_rule / on_stale_ignore / on_stale_override: error`，仓库保持零 `tea-guard:ignore`、零未授权外置 `plugins`、零死 glob。
