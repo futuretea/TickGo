@@ -21,11 +21,19 @@ import (
 const serverVersion = "0.1.0"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "create-user" {
-		if err := runCreateUser(os.Args[2:]); err != nil {
-			log.Fatalf("create-user: %v", err)
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "create-user":
+			if err := runCreateUser(os.Args[2:]); err != nil {
+				log.Fatalf("create-user: %v", err)
+			}
+			return
+		case "backup":
+			if err := runBackup(os.Args[2:]); err != nil {
+				log.Fatalf("backup: %v", err)
+			}
+			return
 		}
-		return
 	}
 
 	addr := envOrDefault("TICKGO_ADDR", "127.0.0.1:8080")
@@ -125,6 +133,32 @@ func runCreateUser(args []string) error {
 		return err
 	}
 	fmt.Printf("created user %s (%s)\n", user.Email, user.ID)
+	return nil
+}
+
+func runBackup(args []string) error {
+	fs := flag.NewFlagSet("backup", flag.ExitOnError)
+	dbPathFlag := fs.String("db", envOrDefault("TICKGO_DB_PATH", "./tickgo-server.db"), "source server SQLite database path")
+	outFlag := fs.String("out", "", "destination backup SQLite file path (must not exist)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *outFlag == "" {
+		return errors.New("--out destination path is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	st, err := store.Open(ctx, *dbPathFlag)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	if err := st.BackupTo(ctx, *outFlag); err != nil {
+		return err
+	}
+	fmt.Printf("wrote consistent SQLite backup to %s\n", *outFlag)
 	return nil
 }
 

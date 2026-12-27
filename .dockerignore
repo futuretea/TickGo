@@ -1,0 +1,12 @@
+.git
+.mygo
+build
+dist
+frontend
+node_modules
+resources
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local

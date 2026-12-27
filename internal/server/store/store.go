@@ -91,6 +91,28 @@ func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	return v, err
 }
 
+// BackupTo writes a consistent point-in-time SQLite snapshot to destPath using VACUUM INTO.
+// destPath must not already exist; parent directories are created with 0700 permissions.
+func (s *Store) BackupTo(ctx context.Context, destPath string) error {
+	if destPath == "" {
+		return fmt.Errorf("backup destination path cannot be empty")
+	}
+	if _, err := os.Stat(destPath); err == nil {
+		return fmt.Errorf("backup destination %q already exists", destPath)
+	}
+	dir := filepath.Dir(destPath)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create backup directory: %w", err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", destPath); err != nil {
+		return fmt.Errorf("vacuum into backup: %w", err)
+	}
+	_ = os.Chmod(destPath, 0o600)
+	return nil
+}
+
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (

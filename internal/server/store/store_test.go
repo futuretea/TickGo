@@ -48,4 +48,21 @@ func TestOpenFileWALAndIdempotentReopen(t *testing.T) {
 	if err != nil || v != 2 {
 		t.Fatalf("SchemaVersion after reopen = (%d, %v), want (2, nil)", v, err)
 	}
+
+	backupPath := filepath.Join(t.TempDir(), "backup", "server-backup.db")
+	if err := s2.BackupTo(ctx, backupPath); err != nil {
+		t.Fatalf("BackupTo failed: %v", err)
+	}
+	if err := s2.BackupTo(ctx, backupPath); err == nil {
+		t.Fatal("expected BackupTo to refuse overwriting an existing file")
+	}
+	backed, err := Open(ctx, backupPath)
+	if err != nil {
+		t.Fatalf("Open backup db failed: %v", err)
+	}
+	defer backed.Close()
+	bv, err := backed.SchemaVersion(ctx)
+	if err != nil || bv != 2 {
+		t.Fatalf("backup SchemaVersion = (%d, %v), want (2, nil)", bv, err)
+	}
 }

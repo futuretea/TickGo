@@ -1,0 +1,19 @@
+services:
+  tickgo-server:
+    build: .
+    container_name: tickgo-server
+    restart: unless-stopped
+    ports:
+      # Bind to localhost and terminate HTTPS/WSS via Caddy or Nginx in front.
+      - "127.0.0.1:8080:8080"
+    environment:
+      TICKGO_ADDR: "0.0.0.0:8080"
+      TICKGO_DB_PATH: "/data/tickgo-server.db"
+      # Set to "false" after creating your personal account via `create-user` or initial signup.
+      TICKGO_ALLOW_REGISTRATION: "true"
+      # Set to "true" only when running behind a trusted reverse proxy (e.g. Caddy/Nginx).
+      TICKGO_TRUST_PROXY: "true"
+      # Optional: provide a >=32-byte secret; if omitted, one is auto-generated and stored in SQLite.
+      # TICKGO_JWT_SECRET: "replace-with-at-least-32-random-characters"
+    volumes:
+      - ./data:/data
