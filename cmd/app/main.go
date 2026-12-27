@@ -94,10 +94,23 @@ func main() {
 	offActive := mygo.App.OnDidBecomeActive(func() {
 		syncEngine.WakeReconnect()
 	})
+	offResign := mygo.App.OnDidResignActive(func() {
+		// Flush pending offline outbox changes cleanly while OS grants background time.
+		shell.RunBackgroundTask("tickgo-sync-flush", func() {
+			flushCtx, cancel := context.WithTimeout(appCtx, 5*time.Second)
+			defer cancel()
+			_ = syncEngine.SyncNow(flushCtx)
+		})
+	})
+	offResume := mygo.Power.OnResume(func() {
+		syncEngine.WakeReconnect()
+	})
 
 	mygo.App.OnQuit(func() {
 		offNet()
 		offActive()
+		offResign()
+		offResume()
 		cancelApp()
 		syncEngine.Close()
 		remSched.Close()

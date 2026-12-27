@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import {
   CheckIcon,
+  CloudIcon,
   MenuIcon,
   PlusIcon,
   RepeatIcon,
@@ -11,7 +12,7 @@ import {
   formatRecurrenceLabel,
   getPriorityMeta,
 } from "../../lib/format";
-import type { List, Priority, Tag, TaskView } from "../../mygo";
+import type { List, Priority, Status as SyncStatus, Tag, TaskView } from "../../mygo";
 
 interface TaskListPaneProps {
   title: string;
@@ -26,6 +27,8 @@ interface TaskListPaneProps {
   showCompletedToggle: boolean;
   listsById: Map<string, List>;
   tagsById: Map<string, Tag>;
+  syncStatus: SyncStatus | null;
+  onOpenSync: () => void;
   onOpenMobileDrawer: () => void;
 }
 
@@ -42,6 +45,8 @@ export function TaskListPane({
   showCompletedToggle,
   listsById,
   tagsById,
+  syncStatus,
+  onOpenSync,
   onOpenMobileDrawer,
 }: TaskListPaneProps) {
   const [draftTitle, setDraftTitle] = useState("");
@@ -90,19 +95,40 @@ export function TaskListPane({
             )}
           </div>
         </div>
-        {showCompletedToggle && (
+        <div className="flex shrink-0 items-center gap-1.5">
+          {showCompletedToggle && (
+            <button
+              type="button"
+              onClick={onToggleIncludeCompleted}
+              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                includeCompleted
+                  ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
+                  : "border-slate-200 text-slate-500 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-400 dark:hover:bg-slate-900"
+              }`}
+            >
+              {includeCompleted ? "隐藏已完成" : "显示已完成"}
+            </button>
+          )}
           <button
             type="button"
-            onClick={onToggleIncludeCompleted}
-            className={`shrink-0 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-              includeCompleted
-                ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
-                : "border-slate-200 text-slate-500 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-400 dark:hover:bg-slate-900"
-            }`}
+            onClick={onOpenSync}
+            aria-label="同步状态"
+            className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 md:hidden dark:hover:bg-slate-800"
           >
-            {includeCompleted ? "隐藏已完成" : "显示已完成"}
+            <CloudIcon
+              className={`h-5 w-5 ${
+                syncStatus?.state === "auth_expired" || syncStatus?.state === "error"
+                  ? "text-rose-500"
+                  : syncStatus?.loggedIn
+                    ? "text-emerald-500"
+                    : "text-slate-400"
+              }`}
+            />
+            {(syncStatus?.pendingCount ?? 0) > 0 && (
+              <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-indigo-500" />
+            )}
           </button>
-        )}
+        </div>
       </header>
 
       {showCompletedToggle && (

@@ -181,7 +181,7 @@ export function QuadrantView({
                         draggable
                         onDragStart={(e) => handleDragStart(e, task.id)}
                         onClick={() => onSelectTask(task.id)}
-                        className={`flex cursor-grab items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm active:cursor-grabbing ${
+                        className={`group flex min-h-11 cursor-grab items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm active:cursor-grabbing ${
                           selected
                             ? "bg-indigo-50 ring-1 ring-indigo-200 dark:bg-indigo-950/50 dark:ring-indigo-800"
                             : "hover:bg-slate-50 dark:hover:bg-slate-800/60"
@@ -194,9 +194,9 @@ export function QuadrantView({
                             void onToggleComplete(task.id);
                           }}
                           aria-label="完成任务"
-                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${pMeta.ringClass}`}
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${pMeta.ringClass}`}
                         >
-                          <CheckIcon className="h-2.5 w-2.5 opacity-0 hover:opacity-50" />
+                          <CheckIcon className="h-3 w-3 opacity-0 hover:opacity-50" />
                         </button>
                         <span className="min-w-0 flex-1 truncate">{task.title}</span>
                         {due && (
@@ -208,6 +208,21 @@ export function QuadrantView({
                             {due.text}
                           </span>
                         )}
+                        <select
+                          aria-label="切换象限"
+                          value={task.priority}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            void onMovePriority(task.id, Number(e.target.value) as Priority);
+                          }}
+                          className="shrink-0 rounded border border-slate-200 bg-transparent px-1 py-0.5 text-[11px] text-slate-500 md:hidden md:group-hover:inline-block dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                        >
+                          <option value={3}>I</option>
+                          <option value={2}>II</option>
+                          <option value={1}>III</option>
+                          <option value={0}>IV</option>
+                        </select>
                       </div>
                     );
                   })

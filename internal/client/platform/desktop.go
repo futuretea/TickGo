@@ -237,6 +237,18 @@ func (d *DesktopShell) Notify(id, title, body string) {
 func (d *DesktopShell) HapticSuccess()   {}
 func (d *DesktopShell) HapticSelection() {}
 
+// RunBackgroundTask runs fn asynchronously while holding a short power assertion.
+func (d *DesktopShell) RunBackgroundTask(reason string, fn func()) {
+	if fn == nil {
+		return
+	}
+	go func() {
+		release := mygo.Power.KeepRunning(reason)
+		defer release()
+		fn()
+	}()
+}
+
 // Close unregisters global shortcuts and tears down the tray icon.
 func (d *DesktopShell) Close() {
 	mygo.GlobalShortcut.UnregisterAll()

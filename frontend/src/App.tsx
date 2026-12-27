@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { GridIcon, ListIcon, SunIcon, TimerIcon } from "./components/Icons";
+import { GridIcon, ListIcon, PlusIcon, SunIcon, TimerIcon } from "./components/Icons";
 import { PomodoroView } from "./features/pomodoro/PomodoroView";
 import { QuadrantView } from "./features/quadrant/QuadrantView";
+import { MobileQuickAddSheet } from "./features/quickadd/MobileQuickAddSheet";
 import { QuickAddPanel } from "./features/quickadd/QuickAddPanel";
 import { Sidebar, type NavSelection } from "./features/sidebar/Sidebar";
 import { SyncModal } from "./features/sync/SyncModal";
@@ -51,6 +52,7 @@ function MainWorkspace() {
   const [focusStats, setFocusStats] = useState<FocusStats | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [mobileQuickAddOpen, setMobileQuickAddOpen] = useState(false);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [detail, setDetail] = useState<TaskDetail | null>(null);
@@ -386,6 +388,8 @@ function MainWorkspace() {
               showCompletedToggle={selection.view !== "completed" && !searchQuery.trim()}
               listsById={listsById}
               tagsById={tagsById}
+              syncStatus={syncStatus}
+              onOpenSync={() => setSyncModalOpen(true)}
               onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
             />
           )}
@@ -409,6 +413,18 @@ function MainWorkspace() {
           </div>
         )}
       </div>
+
+      {/* Mobile floating quick-add button */}
+      {selection.view !== "pomodoro" && !detail && !mobileDrawerOpen && (
+        <button
+          type="button"
+          onClick={() => setMobileQuickAddOpen(true)}
+          aria-label="快速添加任务"
+          className="fixed right-4 bottom-20 z-20 flex h-13 w-13 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg shadow-indigo-600/30 active:scale-95 md:hidden"
+        >
+          <PlusIcon className="h-6 w-6" />
+        </button>
+      )}
 
       {/* Mobile bottom tab bar: 今天 / 清单 / 四象限 / 番茄钟 */}
       <nav className="safe-bottom grid grid-cols-4 border-t border-slate-200 bg-white md:hidden dark:border-slate-800 dark:bg-slate-950">
@@ -471,6 +487,15 @@ function MainWorkspace() {
           {pomodoro && pomodoro.state !== "idle" ? pomodoro.trayText : "番茄钟"}
         </button>
       </nav>
+      <MobileQuickAddSheet
+        open={mobileQuickAddOpen}
+        onClose={() => setMobileQuickAddOpen(false)}
+        onCreated={async (id) => {
+          setSelectedTaskId(id);
+          await loadWorkspace();
+        }}
+      />
+
       <SyncModal
         open={syncModalOpen}
         status={syncStatus}

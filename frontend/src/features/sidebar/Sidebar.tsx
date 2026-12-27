@@ -260,7 +260,7 @@ export function Sidebar({
                     type="button"
                     onClick={() => void onDeleteList(list.id)}
                     title="删除清单（任务将回到收集箱）"
-                    className="mr-1 hidden rounded p-1 text-slate-400 hover:text-rose-500 group-hover:inline-flex"
+                    className="mr-1 inline-flex rounded p-1.5 text-slate-400 hover:text-rose-500 md:hidden md:group-hover:inline-flex"
                   >
                     <TrashIcon className="h-3.5 w-3.5" />
                   </button>
@@ -324,7 +324,7 @@ export function Sidebar({
                     type="button"
                     onClick={() => void onDeleteTag(tag.id)}
                     title="删除标签"
-                    className="hidden pr-1.5 text-[10px] opacity-70 hover:opacity-100 group-hover:inline"
+                    className="inline pr-2 text-xs opacity-70 hover:opacity-100 md:hidden md:group-hover:inline"
                   >
                     ×
                   </button>

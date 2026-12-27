@@ -7,7 +7,7 @@ import (
 	"github.com/futuretea/tickgo/internal/client/pomodoro"
 )
 
-// MobileShell implements native notifications and haptic feedback for iOS and Android.
+// MobileShell implements native notifications, haptics, system bar styling, and background sync keep-alive for iOS/Android.
 type MobileShell struct{}
 
 // NewShell returns the platform Shell for mobile targets.
@@ -15,10 +15,14 @@ func NewShell() Shell {
 	return &MobileShell{}
 }
 
-func (m *MobileShell) Setup(*mygo.Window, *pomodoro.Engine) {}
-func (m *MobileShell) SetTrayTitle(string)                  {}
-func (m *MobileShell) ToggleQuickAdd()                      {}
-func (m *MobileShell) HideQuickAdd()                        {}
+// Setup configures automatic system status/navigation bar contrast on phones and tablets.
+func (m *MobileShell) Setup(*mygo.Window, *pomodoro.Engine) {
+	mygo.SystemBars.SetStyle(mygo.BarStyleAuto)
+}
+
+func (m *MobileShell) SetTrayTitle(string) {}
+func (m *MobileShell) ToggleQuickAdd()     {}
+func (m *MobileShell) HideQuickAdd()       {}
 
 // Notify posts a local notification on iOS/Android.
 func (m *MobileShell) Notify(id, title, body string) {
@@ -41,6 +45,19 @@ func (m *MobileShell) HapticSuccess() {
 // HapticSelection plays a light selection tick on mobile devices.
 func (m *MobileShell) HapticSelection() {
 	mygo.Haptics.Selection()
+}
+
+// RunBackgroundTask requests an OS background execution window (iOS background task / Android foreground service)
+// so an in-flight sync flush finishes cleanly when the user leaves the app.
+func (m *MobileShell) RunBackgroundTask(reason string, fn func()) {
+	if fn == nil {
+		return
+	}
+	go func() {
+		release := mygo.Power.KeepRunning(reason)
+		defer release()
+		fn()
+	}()
 }
 
 func (m *MobileShell) Close() {}

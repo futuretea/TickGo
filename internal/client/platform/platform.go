@@ -6,7 +6,7 @@ import (
 )
 
 // Shell abstracts desktop- vs mobile-specific native integrations (tray, global hotkey,
-// floating quick-add panel, notifications, and haptics).
+// floating quick-add panel, notifications, background task keep-alive, and haptics).
 type Shell interface {
 	Setup(mainWin *mygo.Window, eng *pomodoro.Engine)
 	SetTrayTitle(title string)
@@ -15,6 +15,7 @@ type Shell interface {
 	Notify(id, title, body string)
 	HapticSuccess()
 	HapticSelection()
+	RunBackgroundTask(reason string, fn func())
 	Close()
 }
 
@@ -28,4 +29,9 @@ func (NoopShell) HideQuickAdd()                        {}
 func (NoopShell) Notify(string, string, string)        {}
 func (NoopShell) HapticSuccess()                       {}
 func (NoopShell) HapticSelection()                     {}
-func (NoopShell) Close()                               {}
+func (NoopShell) RunBackgroundTask(_ string, fn func()) {
+	if fn != nil {
+		fn()
+	}
+}
+func (NoopShell) Close() {}

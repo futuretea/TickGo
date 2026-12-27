@@ -377,7 +377,7 @@ export function TaskDetailPane({
                 <button
                   type="button"
                   onClick={() => void onDeleteSubtask(sub.id)}
-                  className="hidden text-slate-400 hover:text-rose-500 group-hover:inline"
+                  className="inline-flex p-1 text-slate-400 hover:text-rose-500 md:hidden md:group-hover:inline-flex"
                   aria-label="删除子任务"
                 >
                   <TrashIcon className="h-3.5 w-3.5" />
