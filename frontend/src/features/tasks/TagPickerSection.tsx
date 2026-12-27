@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { Tag } from "../../mygo";
+import type { Tag } from "../../generated/mygo";
 
 interface TagPickerSectionProps {
   taskId: string;

@@ -1,13 +1,6 @@
 import { useId, useRef } from "react";
-import { useDialogA11y } from "./useDialogA11y";
-
-export interface ConfirmRequest {
-  title: string;
-  description: string;
-  confirmLabel: string;
-  tone?: "danger" | "primary";
-  onConfirm: () => Promise<void> | void;
-}
+import { useDialogA11y } from "../hooks/useDialogA11y";
+import type { ConfirmRequest } from "../lib/types";
 
 interface ConfirmDialogProps {
   request: ConfirmRequest | null;

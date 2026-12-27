@@ -5,22 +5,13 @@ import {
   SyncService,
   TagService,
   TaskService,
-  type Priority,
   type Snapshot,
   type Task,
   type TaskUpdateInput,
-} from "../mygo";
-import type { ConfirmRequest } from "../components/ConfirmDialog";
+} from "../generated/mygo";
 import { endOfDayMs, formatDueBadge, localTimezone } from "../lib/format";
+import type { ConfirmRequest, QuickAddContextDefaults } from "../lib/types";
 import type { WorkspaceState } from "./useWorkspace";
-
-export interface QuickAddContextDefaults {
-  defaultListId?: string;
-  defaultPriority?: Priority;
-  defaultDueAtMs?: number;
-  defaultDueAllDay?: boolean;
-  defaultTagIds?: string[];
-}
 
 type RunMutationFn = <T>(prefix: string, fn: () => Promise<T>) => Promise<T | undefined>;
 

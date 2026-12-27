@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
-import type { Status as SyncStatus } from "../../mygo";
+import type { Status as SyncStatus } from "../../generated/mygo";
 import { CloseIcon, CloudIcon } from "../../components/Icons";
-import { useDialogA11y } from "../../components/useDialogA11y";
+import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { SyncAuthForm } from "./SyncAuthForm";
 import { SyncStatusPanel } from "./SyncStatusPanel";
 

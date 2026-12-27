@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { SidebarCounts, Tag } from "../../mygo";
+import type { SidebarCounts, Tag } from "../../generated/mygo";
 import { PencilIcon, PlusIcon, TrashIcon } from "../../components/Icons";
 
 interface TagSectionProps {

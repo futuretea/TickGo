@@ -1,20 +1,21 @@
 import { useEffect, useState } from "react";
-import { PomodoroService, type List, type Tag } from "./mygo";
-import { ConfirmDialog, type ConfirmRequest } from "./components/ConfirmDialog";
+import { PomodoroService, type List, type Tag } from "./generated/mygo";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { PlusIcon } from "./components/Icons";
 import { MobileNav } from "./components/MobileNav";
 import { ToastBanner } from "./components/ToastBanner";
-import { useDialogA11y } from "./components/useDialogA11y";
 import { PomodoroView } from "./features/pomodoro/PomodoroView";
 import { QuadrantView } from "./features/quadrant/QuadrantView";
 import { MobileQuickAddSheet } from "./features/quickadd/MobileQuickAddSheet";
 import { QuickAddPanel } from "./features/quickadd/QuickAddPanel";
-import { Sidebar, type NavMode } from "./features/sidebar/Sidebar";
+import { Sidebar } from "./features/sidebar/Sidebar";
 import { SyncModal } from "./features/sync/SyncModal";
 import { TaskDetailPane } from "./features/tasks/TaskDetailPane";
 import { TaskListPane } from "./features/tasks/TaskListPane";
+import { useDialogA11y } from "./hooks/useDialogA11y";
 import { useWorkspace, type WorkspaceState } from "./hooks/useWorkspace";
 import { useWorkspaceMutations } from "./hooks/useWorkspaceMutations";
+import type { ConfirmRequest, NavMode } from "./lib/types";
 
 const VIEW_HEADERS: Record<string, { title: string; subtitle: string }> = {
   today: { title: "今天", subtitle: "今日到期与已过期任务" },

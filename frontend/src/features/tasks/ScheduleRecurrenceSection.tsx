@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import type { TaskDetail, TaskUpdateInput } from "../../mygo";
+import type { TaskDetail, TaskUpdateInput } from "../../generated/mygo";
 import { RepeatIcon } from "../../components/Icons";
 import {
   dateInputToMs,

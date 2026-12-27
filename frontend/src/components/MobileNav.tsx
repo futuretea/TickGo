@@ -1,6 +1,6 @@
-import type { Snapshot } from "../mygo";
+import type { Snapshot } from "../generated/mygo";
+import type { NavMode } from "../lib/types";
 import { ListIcon, QuadrantIcon, SunIcon, TimerIcon } from "./Icons";
-import type { NavMode } from "../features/sidebar/Sidebar";
 
 interface MobileNavProps {
   navMode: NavMode;

@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { fireEvent, render, waitFor } from "@testing-library/react";
-import type { List, Snapshot, Status as SyncStatus, Tag, TaskDetail, TaskView } from "../mygo";
+import type { List, Snapshot, Status as SyncStatus, Tag, TaskDetail, TaskView } from "../generated/mygo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PomodoroView } from "./pomodoro/PomodoroView";
 import { QuadrantView } from "./quadrant/QuadrantView";

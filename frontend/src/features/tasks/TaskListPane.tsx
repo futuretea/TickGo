@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from "react";
-import type { List, Priority, Status as SyncStatus, Tag, TaskView } from "../../mygo";
+import type { List, Priority, Status as SyncStatus, Tag, TaskView } from "../../generated/mygo";
 import { CloseIcon, MenuIcon, PlusIcon, RepeatIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
-import type { QuickAddContextDefaults } from "../../hooks/useWorkspaceMutations";
 import { endOfDayMs, formatDueBadge, priorityMeta } from "../../lib/format";
+import type { QuickAddContextDefaults } from "../../lib/types";
 
 interface TaskListPaneProps {
   title: string;

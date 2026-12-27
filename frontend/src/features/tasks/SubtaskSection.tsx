@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { Subtask } from "../../mygo";
+import type { Subtask } from "../../generated/mygo";
 import { CloseIcon, PencilIcon } from "../../components/Icons";
 import { isIMEComposing } from "../../lib/format";
 

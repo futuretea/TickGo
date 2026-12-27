@@ -1,5 +1,5 @@
 import type { FormEvent } from "react";
-import type { List, SidebarCounts, SmartView, Snapshot, Status as SyncStatus, Tag } from "../../mygo";
+import type { List, SidebarCounts, SmartView, Snapshot, Status as SyncStatus, Tag } from "../../generated/mygo";
 import {
   CalendarIcon,
   CheckCircleIcon,
@@ -13,13 +13,9 @@ import {
   TimerIcon,
 } from "../../components/Icons";
 import { syncIconColorClass } from "../../components/MobileSyncButton";
+import type { NavMode } from "../../lib/types";
 import { ListSection } from "./ListSection";
 import { TagSection } from "./TagSection";
-
-export type NavMode =
-  | { kind: "tasks"; view: SmartView; listId?: string; tagId?: string }
-  | { kind: "quadrant" }
-  | { kind: "pomodoro" };
 
 interface SidebarProps {
   navMode: NavMode;

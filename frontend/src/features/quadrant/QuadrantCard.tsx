@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { List, Priority, TaskView } from "../../mygo";
+import type { List, Priority, TaskView } from "../../generated/mygo";
 import { PlusIcon } from "../../components/Icons";
 import { formatDueBadge } from "../../lib/format";
 

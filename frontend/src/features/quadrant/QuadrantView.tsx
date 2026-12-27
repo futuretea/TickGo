@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { List, Priority, Status as SyncStatus, TaskView } from "../../mygo";
+import type { List, Priority, Status as SyncStatus, TaskView } from "../../generated/mygo";
 import { MenuIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
 import { QuadrantCard, type QuadrantMeta } from "./QuadrantCard";

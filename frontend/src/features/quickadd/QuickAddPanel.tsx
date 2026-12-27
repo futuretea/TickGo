@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
-import { TaskService } from "../../mygo";
+import { TaskService } from "../../generated/mygo";
 import { isIMEComposing, localTimezone } from "../../lib/format";
 
 function useQuickAddPanelWindow(

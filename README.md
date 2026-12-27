@@ -29,7 +29,7 @@ bun install
 # 终端 1：启动自建同步后端（默认 127.0.0.1:8080）
 bun run dev:server
 
-# 终端 2：启动桌面端（热重载 Go + Vite + 自动生成 frontend/src/mygo.ts）
+# 终端 2：启动桌面端（热重载 Go + Vite + 自动生成 frontend/src/generated/mygo.ts）
 bun run dev
 ```
 

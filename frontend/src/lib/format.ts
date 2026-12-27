@@ -1,4 +1,4 @@
-import type { Priority } from "../mygo";
+import type { Priority } from "../generated/mygo";
 
 export interface PriorityMeta {
   value: Priority;

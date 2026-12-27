@@ -1,4 +1,4 @@
-import type { Phase, State } from "../../mygo";
+import type { Phase, State } from "../../generated/mygo";
 import { formatClock } from "../../lib/format";
 
 interface TimerRingProps {

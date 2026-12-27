@@ -1,4 +1,4 @@
-import type { Status as SyncStatus } from "../mygo";
+import type { Status as SyncStatus } from "../generated/mygo";
 import { CloudIcon } from "./Icons";
 
 export function syncIconColorClass(syncStatus: SyncStatus | null): string {

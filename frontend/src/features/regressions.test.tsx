@@ -1,15 +1,16 @@
 import { describe, expect, mock, test } from "bun:test";
 import { useState } from "react";
 import { fireEvent, render, waitFor } from "@testing-library/react";
-import type { List, Tag, TaskDetail, TaskUpdateInput, TaskView } from "../mygo";
+import type { List, Tag, TaskDetail, TaskUpdateInput, TaskView } from "../generated/mygo";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ToastBanner } from "../components/ToastBanner";
-import { useDialogA11y } from "../components/useDialogA11y";
+import { useDialogA11y } from "../hooks/useDialogA11y";
 import { resolveCreatedPlacementToast } from "../hooks/useWorkspaceMutations";
 import { endOfDayMs } from "../lib/format";
+import type { NavMode } from "../lib/types";
 import { QuadrantView } from "./quadrant/QuadrantView";
 import { MobileQuickAddSheet } from "./quickadd/MobileQuickAddSheet";
-import { Sidebar, type NavMode } from "./sidebar/Sidebar";
+import { Sidebar } from "./sidebar/Sidebar";
 import { TaskDetailPane } from "./tasks/TaskDetailPane";
 import { TaskListPane } from "./tasks/TaskListPane";
 

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { CloseIcon } from "../../components/Icons";
-import { useDialogA11y } from "../../components/useDialogA11y";
+import { useDialogA11y } from "../../hooks/useDialogA11y";
 
 interface MobileQuickAddSheetProps {
   open: boolean;

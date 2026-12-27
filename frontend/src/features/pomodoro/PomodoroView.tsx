@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { FocusStats, Phase, Snapshot, State, Status as SyncStatus, TaskView } from "../../mygo";
+import type { FocusStats, Phase, Snapshot, State, Status as SyncStatus, TaskView } from "../../generated/mygo";
 import { MenuIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
 import { buildTaskTitleMap, FocusStatsSection } from "./FocusStatsSection";

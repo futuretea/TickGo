@@ -17,9 +17,9 @@ import {
   type TaskDetail,
   type TaskFilter,
   type TaskView,
-} from "../mygo";
-import type { NavMode } from "../features/sidebar/Sidebar";
+} from "../generated/mygo";
 import { localTimezone } from "../lib/format";
+import type { NavMode } from "../lib/types";
 
 export interface WorkspaceState {
   navMode: NavMode;

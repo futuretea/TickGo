@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import type { List, Priority, Tag, TaskDetail, TaskUpdateInput } from "../../mygo";
+import type { List, Priority, Tag, TaskDetail, TaskUpdateInput } from "../../generated/mygo";
 import { CloseIcon, TimerIcon, TrashIcon } from "../../components/Icons";
 import { isIMEComposing, PRIORITY_LIST } from "../../lib/format";
 import { ScheduleRecurrenceSection } from "./ScheduleRecurrenceSection";
