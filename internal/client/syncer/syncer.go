@@ -184,7 +184,22 @@ func (e *Engine) authenticate(ctx context.Context, endpoint, rawServerURL, email
 		}
 	}
 
+	if err := e.storeAuthTokensAndResetWS(authResp.AccessToken, authResp.RefreshToken); err != nil {
+		return e.Status(ctx), err
+	}
+	if err := e.persistAuthMetadata(ctx, baseURL, authResp.User.ID, authResp.User.Email); err != nil {
+		return e.Status(ctx), err
+	}
+
+	e.WakeReconnect()
+	_ = e.syncNowLocked(ctx)
+	return e.Status(ctx), nil
+}
+
+func (e *Engine) storeAuthTokensAndResetWS(accessToken, refreshToken string) error {
 	e.refreshMu.Lock()
+	defer e.refreshMu.Unlock()
+
 	e.mu.Lock()
 	e.sessionEpoch++
 	if e.wsCancel != nil {
@@ -193,38 +208,35 @@ func (e *Engine) authenticate(ctx context.Context, endpoint, rawServerURL, email
 	}
 	e.mu.Unlock()
 
-	if err := e.secrets.Set(secretAccessToken, authResp.AccessToken); err != nil {
-		e.refreshMu.Unlock()
-		return e.Status(ctx), fmt.Errorf("store access token in keychain: %w", err)
+	if err := e.secrets.Set(secretAccessToken, accessToken); err != nil {
+		return fmt.Errorf("store access token in keychain: %w", err)
 	}
-	if err := e.secrets.Set(secretRefreshToken, authResp.RefreshToken); err != nil {
-		e.refreshMu.Unlock()
-		return e.Status(ctx), fmt.Errorf("store refresh token in keychain: %w", err)
+	if err := e.secrets.Set(secretRefreshToken, refreshToken); err != nil {
+		return fmt.Errorf("store refresh token in keychain: %w", err)
 	}
-	e.refreshMu.Unlock()
+	return nil
+}
 
+func (e *Engine) persistAuthMetadata(ctx context.Context, baseURL, userID, userEmail string) error {
 	for _, kv := range [][2]string{
 		{"server_url", baseURL},
-		{"owner_user_id", authResp.User.ID},
-		{"user_id", authResp.User.ID},
-		{"user_email", authResp.User.Email},
+		{"owner_user_id", userID},
+		{"user_id", userID},
+		{"user_email", userEmail},
 	} {
 		if err := e.store.SetMeta(ctx, kv[0], kv[1]); err != nil {
-			return e.Status(ctx), fmt.Errorf("persist sync metadata %s: %w", kv[0], err)
+			return fmt.Errorf("persist sync metadata %s: %w", kv[0], err)
 		}
 	}
 
 	e.mu.Lock()
 	e.serverURL = baseURL
-	e.userID = authResp.User.ID
-	e.userEmail = authResp.User.Email
+	e.userID = userID
+	e.userEmail = userEmail
 	e.state = StateIdle
 	e.lastError = ""
 	e.mu.Unlock()
-
-	e.WakeReconnect()
-	_ = e.syncNowLocked(ctx)
-	return e.Status(ctx), nil
+	return nil
 }
 
 // Logout revokes the remote session best-effort, deletes Keychain tokens, and keeps local SQLite intact.

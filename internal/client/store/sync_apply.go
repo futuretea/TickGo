@@ -100,25 +100,10 @@ func deduplicateChanges(changes []syncproto.ChangeRecord) []syncproto.ChangeReco
 }
 
 func pruneMissingSnapshotRowsTx(tx *sqlite.Tx, snapshot []syncproto.ChangeRecord, nowMs int64) (int, error) {
-	present := make(map[syncproto.EntityType]map[string]struct{}, 6)
-	for _, c := range snapshot {
-		if present[c.EntityType] == nil {
-			present[c.EntityType] = make(map[string]struct{})
-		}
-		present[c.EntityType][c.EntityID] = struct{}{}
-	}
-
-	outboxRows, err := tx.Query(`SELECT entity_type, entity_id FROM sync_outbox`)
+	present := indexSnapshotEntities(snapshot)
+	pending, err := loadPendingOutboxIndexTx(tx)
 	if err != nil {
 		return 0, err
-	}
-	pending := make(map[syncproto.EntityType]map[string]struct{})
-	for _, r := range outboxRows.Values {
-		et := syncproto.EntityType(asString(r[0]))
-		if pending[et] == nil {
-			pending[et] = make(map[string]struct{})
-		}
-		pending[et][asString(r[1])] = struct{}{}
 	}
 
 	pruned := 0
@@ -134,41 +119,94 @@ func pruneMissingSnapshotRowsTx(tx *sqlite.Tx, snapshot []syncproto.ChangeRecord
 		{syncproto.EntityList, "lists"},
 	}
 	for _, spec := range singleKeyTables {
-		rows, err := tx.Query(`SELECT id FROM ` + spec.table + ` WHERE deleted_at_ms IS NULL`)
+		n, err := pruneSingleKeyTableTx(tx, spec.et, spec.table, present[spec.et], pending[spec.et], nowMs)
+		pruned += n
 		if err != nil {
 			return pruned, err
 		}
-		for _, r := range rows.Values {
-			id := asString(r[0])
-			if _, ok := present[spec.et][id]; ok {
-				continue
-			}
-			if _, ok := pending[spec.et][id]; ok {
-				continue
-			}
-			if _, err := tx.Execute(`UPDATE `+spec.table+` SET deleted_at_ms = ? WHERE id = ?`, nowMs, id); err != nil {
-				return pruned, err
-			}
-			if spec.et == syncproto.EntityTask {
-				if _, err := tx.Execute(`DELETE FROM tasks_fts WHERE task_id = ?`, id); err != nil {
-					return pruned, err
-				}
-			}
-			pruned++
-		}
 	}
 
+	ttPruned, err := pruneMissingTaskTagsTx(tx, present[syncproto.EntityTaskTag], pending[syncproto.EntityTaskTag], nowMs)
+	return pruned + ttPruned, err
+}
+
+func indexSnapshotEntities(snapshot []syncproto.ChangeRecord) map[syncproto.EntityType]map[string]struct{} {
+	present := make(map[syncproto.EntityType]map[string]struct{}, 6)
+	for _, c := range snapshot {
+		if present[c.EntityType] == nil {
+			present[c.EntityType] = make(map[string]struct{})
+		}
+		present[c.EntityType][c.EntityID] = struct{}{}
+	}
+	return present
+}
+
+func loadPendingOutboxIndexTx(tx *sqlite.Tx) (map[syncproto.EntityType]map[string]struct{}, error) {
+	outboxRows, err := tx.Query(`SELECT entity_type, entity_id FROM sync_outbox`)
+	if err != nil {
+		return nil, err
+	}
+	pending := make(map[syncproto.EntityType]map[string]struct{})
+	for _, r := range outboxRows.Values {
+		et := syncproto.EntityType(asString(r[0]))
+		if pending[et] == nil {
+			pending[et] = make(map[string]struct{})
+		}
+		pending[et][asString(r[1])] = struct{}{}
+	}
+	return pending, nil
+}
+
+func pruneSingleKeyTableTx(
+	tx *sqlite.Tx,
+	et syncproto.EntityType,
+	table string,
+	present, pending map[string]struct{},
+	nowMs int64,
+) (int, error) {
+	rows, err := tx.Query(`SELECT id FROM ` + table + ` WHERE deleted_at_ms IS NULL`)
+	if err != nil {
+		return 0, err
+	}
+	pruned := 0
+	for _, r := range rows.Values {
+		id := asString(r[0])
+		if _, ok := present[id]; ok {
+			continue
+		}
+		if _, ok := pending[id]; ok {
+			continue
+		}
+		if _, err := tx.Execute(`UPDATE `+table+` SET deleted_at_ms = ? WHERE id = ?`, nowMs, id); err != nil {
+			return pruned, err
+		}
+		if et == syncproto.EntityTask {
+			if _, err := tx.Execute(`DELETE FROM tasks_fts WHERE task_id = ?`, id); err != nil {
+				return pruned, err
+			}
+		}
+		pruned++
+	}
+	return pruned, nil
+}
+
+func pruneMissingTaskTagsTx(
+	tx *sqlite.Tx,
+	present, pending map[string]struct{},
+	nowMs int64,
+) (int, error) {
 	ttRows, err := tx.Query(`SELECT task_id, tag_id FROM task_tags WHERE deleted_at_ms IS NULL`)
 	if err != nil {
-		return pruned, err
+		return 0, err
 	}
+	pruned := 0
 	for _, r := range ttRows.Values {
 		tid, tagID := asString(r[0]), asString(r[1])
 		k := taskTagKey(tid, tagID)
-		if _, ok := present[syncproto.EntityTaskTag][k]; ok {
+		if _, ok := present[k]; ok {
 			continue
 		}
-		if _, ok := pending[syncproto.EntityTaskTag][k]; ok {
+		if _, ok := pending[k]; ok {
 			continue
 		}
 		if _, err := tx.Execute(`UPDATE task_tags SET deleted_at_ms = ? WHERE task_id = ? AND tag_id = ?`, nowMs, tid, tagID); err != nil {

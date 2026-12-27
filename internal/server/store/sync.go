@@ -45,72 +45,14 @@ func (s *Store) ApplyPush(ctx context.Context, userID string, changes []syncprot
 	defer func() { _ = tx.Rollback() }()
 
 	for _, c := range changes {
-		if err := validateChangeRecord(c); err != nil {
-			return syncproto.PushResponse{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
-		}
-
-		var existingUpdatedMs int64
-		var existingDevice string
-		err := tx.QueryRowContext(
-			ctx,
-			`SELECT updated_at_ms, updated_by_device
-			FROM sync_entities
-			WHERE user_id = ? AND entity_type = ? AND entity_id = ?`,
-			userID, string(c.EntityType), c.EntityID,
-		).Scan(&existingUpdatedMs, &existingDevice)
-
-		exists := true
-		if errors.Is(err, sql.ErrNoRows) {
-			exists = false
-		} else if err != nil {
+		seq, accepted, err := applyChangeRecordTx(ctx, tx, userID, c)
+		if err != nil {
 			return syncproto.PushResponse{}, err
 		}
-
-		if exists && domain.CompareVersion(c.UpdatedAtMs, c.UpdatedByDevice, existingUpdatedMs, existingDevice) <= 0 {
+		if !accepted {
 			resp.RejectedStale = append(resp.RejectedStale, c.EntityID)
 			continue
 		}
-
-		seqRes, err := tx.ExecContext(ctx, `INSERT INTO seq_alloc DEFAULT VALUES`)
-		if err != nil {
-			return syncproto.PushResponse{}, fmt.Errorf("allocate server_seq: %w", err)
-		}
-		seq, err := seqRes.LastInsertId()
-		if err != nil {
-			return syncproto.PushResponse{}, err
-		}
-		// Keep seq_alloc bounded to 1 row; SQLite AUTOINCREMENT persists monotonicity in sqlite_sequence.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM seq_alloc WHERE seq < ?`, seq); err != nil {
-			return syncproto.PushResponse{}, fmt.Errorf("prune seq_alloc: %w", err)
-		}
-
-		var delArg any
-		if c.DeletedAtMs != nil {
-			delArg = *c.DeletedAtMs
-		}
-		var payloadArg any
-		if len(c.Payload) > 0 {
-			payloadArg = string(c.Payload)
-		}
-
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO sync_entities (
-				user_id, entity_type, entity_id,
-				updated_at_ms, updated_by_device, deleted_at_ms, server_seq, payload_json
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(user_id, entity_type, entity_id) DO UPDATE SET
-				updated_at_ms = excluded.updated_at_ms,
-				updated_by_device = excluded.updated_by_device,
-				deleted_at_ms = excluded.deleted_at_ms,
-				server_seq = excluded.server_seq,
-				payload_json = excluded.payload_json`,
-			userID, string(c.EntityType), c.EntityID,
-			c.UpdatedAtMs, c.UpdatedByDevice, delArg, seq, payloadArg,
-		); err != nil {
-			return syncproto.PushResponse{}, fmt.Errorf("upsert sync entity: %w", err)
-		}
-
 		resp.AcceptedIDs = append(resp.AcceptedIDs, c.EntityID)
 		resp.LatestServerSeq = seq
 	}
@@ -127,6 +69,82 @@ func (s *Store) ApplyPush(ctx context.Context, userID string, changes []syncprot
 		return syncproto.PushResponse{}, err
 	}
 	return resp, nil
+}
+
+func applyChangeRecordTx(ctx context.Context, tx *sql.Tx, userID string, c syncproto.ChangeRecord) (int64, bool, error) {
+	if err := validateChangeRecord(c); err != nil {
+		return 0, false, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+
+	var existingUpdatedMs int64
+	var existingDevice string
+	err := tx.QueryRowContext(
+		ctx,
+		`SELECT updated_at_ms, updated_by_device
+		FROM sync_entities
+		WHERE user_id = ? AND entity_type = ? AND entity_id = ?`,
+		userID, string(c.EntityType), c.EntityID,
+	).Scan(&existingUpdatedMs, &existingDevice)
+
+	exists := true
+	if errors.Is(err, sql.ErrNoRows) {
+		exists = false
+	} else if err != nil {
+		return 0, false, err
+	}
+
+	if exists && domain.CompareVersion(c.UpdatedAtMs, c.UpdatedByDevice, existingUpdatedMs, existingDevice) <= 0 {
+		return 0, false, nil
+	}
+
+	seq, err := allocateServerSeqTx(ctx, tx)
+	if err != nil {
+		return 0, false, err
+	}
+
+	var delArg any
+	if c.DeletedAtMs != nil {
+		delArg = *c.DeletedAtMs
+	}
+	var payloadArg any
+	if len(c.Payload) > 0 {
+		payloadArg = string(c.Payload)
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO sync_entities (
+			user_id, entity_type, entity_id,
+			updated_at_ms, updated_by_device, deleted_at_ms, server_seq, payload_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, entity_type, entity_id) DO UPDATE SET
+			updated_at_ms = excluded.updated_at_ms,
+			updated_by_device = excluded.updated_by_device,
+			deleted_at_ms = excluded.deleted_at_ms,
+			server_seq = excluded.server_seq,
+			payload_json = excluded.payload_json`,
+		userID, string(c.EntityType), c.EntityID,
+		c.UpdatedAtMs, c.UpdatedByDevice, delArg, seq, payloadArg,
+	); err != nil {
+		return 0, false, fmt.Errorf("upsert sync entity: %w", err)
+	}
+	return seq, true, nil
+}
+
+func allocateServerSeqTx(ctx context.Context, tx *sql.Tx) (int64, error) {
+	seqRes, err := tx.ExecContext(ctx, `INSERT INTO seq_alloc DEFAULT VALUES`)
+	if err != nil {
+		return 0, fmt.Errorf("allocate server_seq: %w", err)
+	}
+	seq, err := seqRes.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	// Keep seq_alloc bounded to 1 row; SQLite AUTOINCREMENT persists monotonicity in sqlite_sequence.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM seq_alloc WHERE seq < ?`, seq); err != nil {
+		return 0, fmt.Errorf("prune seq_alloc: %w", err)
+	}
+	return seq, nil
 }
 
 // PullChanges returns ordered latest entity states for userID strictly after afterSeq.
@@ -165,22 +183,9 @@ func (s *Store) PullChanges(ctx context.Context, userID string, afterSeq int64, 
 
 	changes := make([]syncproto.ChangeRecord, 0, min(limit, 64))
 	for rows.Next() {
-		var (
-			et      string
-			rec     syncproto.ChangeRecord
-			del     sql.NullInt64
-			payload sql.NullString
-		)
-		if err := rows.Scan(&et, &rec.EntityID, &rec.UpdatedAtMs, &rec.UpdatedByDevice, &del, &rec.ServerSeq, &payload); err != nil {
+		rec, err := scanChangeRecord(rows)
+		if err != nil {
 			return syncproto.PullResponse{}, err
-		}
-		rec.EntityType = syncproto.EntityType(et)
-		if del.Valid {
-			v := del.Int64
-			rec.DeletedAtMs = &v
-		}
-		if payload.Valid && payload.String != "" {
-			rec.Payload = json.RawMessage(payload.String)
 		}
 		changes = append(changes, rec)
 	}
@@ -188,12 +193,36 @@ func (s *Store) PullChanges(ctx context.Context, userID string, afterSeq int64, 
 		return syncproto.PullResponse{}, err
 	}
 
+	return buildPullResponse(changes, afterSeq, minSeq, limit), nil
+}
+
+func scanChangeRecord(rows *sql.Rows) (syncproto.ChangeRecord, error) {
+	var (
+		et      string
+		rec     syncproto.ChangeRecord
+		del     sql.NullInt64
+		payload sql.NullString
+	)
+	if err := rows.Scan(&et, &rec.EntityID, &rec.UpdatedAtMs, &rec.UpdatedByDevice, &del, &rec.ServerSeq, &payload); err != nil {
+		return syncproto.ChangeRecord{}, err
+	}
+	rec.EntityType = syncproto.EntityType(et)
+	if del.Valid {
+		v := del.Int64
+		rec.DeletedAtMs = &v
+	}
+	if payload.Valid && payload.String != "" {
+		rec.Payload = json.RawMessage(payload.String)
+	}
+	return rec, nil
+}
+
+func buildPullResponse(changes []syncproto.ChangeRecord, afterSeq, minSeq int64, limit int) syncproto.PullResponse {
 	hasMore := false
 	if len(changes) > limit {
 		hasMore = true
 		changes = changes[:limit]
 	}
-
 	nextSeq := afterSeq
 	if len(changes) > 0 {
 		nextSeq = changes[len(changes)-1].ServerSeq
@@ -201,12 +230,11 @@ func (s *Store) PullChanges(ctx context.Context, userID string, afterSeq int64, 
 	if !hasMore && nextSeq < minSeq {
 		nextSeq = minSeq
 	}
-
 	return syncproto.PullResponse{
 		Changes: changes,
 		NextSeq: nextSeq,
 		HasMore: hasMore,
-	}, nil
+	}
 }
 
 // SetMinAvailableSeq updates the tombstone retention cursor floor (used by GC and tests).

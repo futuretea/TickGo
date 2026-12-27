@@ -53,67 +53,7 @@ func (s *Store) QueryTasks(ctx context.Context, f TaskFilter) ([]TaskView, error
 		nowMs = time.Now().UnixMilli()
 	}
 
-	var conds []string
-	var args []any
-	conds = append(conds, "t.deleted_at_ms IS NULL")
-
-	switch f.View {
-	case domain.ViewInbox:
-		conds = append(conds, "t.list_id IS NULL")
-	case domain.ViewToday:
-		endToday := domain.EndOfDayMs(nowMs, f.Timezone, 0)
-		conds = append(conds, "t.due_at_ms IS NOT NULL AND t.due_at_ms <= ?")
-		args = append(args, endToday)
-	case domain.ViewNext7Days:
-		end7 := domain.EndOfDayMs(nowMs, f.Timezone, 6)
-		conds = append(conds, "t.due_at_ms IS NOT NULL AND t.due_at_ms <= ?")
-		args = append(args, end7)
-	case domain.ViewCompleted:
-		conds = append(conds, "t.status = 'done'")
-	case domain.ViewList:
-		conds = append(conds, "t.list_id = ?")
-		args = append(args, f.ListID)
-	case domain.ViewTag:
-		conds = append(conds, `EXISTS (
-			SELECT 1 FROM task_tags tt
-			WHERE tt.task_id = t.id AND tt.tag_id = ? AND tt.deleted_at_ms IS NULL
-		)`)
-		args = append(args, f.TagID)
-	case domain.ViewAll, "":
-		// All active (or all including completed) tasks.
-	}
-
-	if f.View != domain.ViewCompleted && !f.IncludeCompleted {
-		conds = append(conds, "t.status != 'done'")
-	}
-
-	q := strings.TrimSpace(f.SearchQuery)
-	if q != "" {
-		likePattern := "%" + escapeLike(q) + "%"
-		ftsQuery := buildFTSPrefixQuery(q)
-		if ftsQuery != "" {
-			conds = append(conds, `(
-				t.id IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?)
-				OR t.title LIKE ? ESCAPE '\'
-				OR t.notes LIKE ? ESCAPE '\'
-			)`)
-			args = append(args, ftsQuery, likePattern, likePattern)
-		} else {
-			conds = append(conds, `(t.title LIKE ? ESCAPE '\' OR t.notes LIKE ? ESCAPE '\')`)
-			args = append(args, likePattern, likePattern)
-		}
-	}
-
-	orderBy := `
-		CASE WHEN t.status = 'done' THEN 1 ELSE 0 END ASC,
-		t.priority DESC,
-		CASE WHEN t.due_at_ms IS NULL THEN 1 ELSE 0 END ASC,
-		t.due_at_ms ASC,
-		t.created_at_ms DESC`
-	if f.View == domain.ViewCompleted {
-		orderBy = `COALESCE(t.completed_at_ms, t.updated_at_ms) DESC, t.id DESC`
-	}
-
+	whereSQL, orderBy, args := buildTaskFilterClause(f, nowMs)
 	query := `
 		SELECT
 			t.id, t.list_id, t.title, t.notes, t.status, t.priority,
@@ -121,7 +61,7 @@ func (s *Store) QueryTasks(ctx context.Context, f TaskFilter) ([]TaskView, error
 			t.completed_at_ms, t.sort_order, t.created_at_ms,
 			t.updated_at_ms, t.updated_by_device, t.deleted_at_ms, t.server_seq
 		FROM tasks t
-		WHERE ` + strings.Join(conds, " AND ") + `
+		WHERE ` + whereSQL + `
 		ORDER BY ` + orderBy
 
 	var out []TaskView
@@ -141,6 +81,66 @@ func (s *Store) QueryTasks(ctx context.Context, f TaskFilter) ([]TaskView, error
 		return nil, fmt.Errorf("query tasks: %w", err)
 	}
 	return out, nil
+}
+
+func buildTaskFilterClause(f TaskFilter, nowMs int64) (whereSQL, orderBy string, args []any) {
+	conds := []string{"t.deleted_at_ms IS NULL"}
+	conds, args = appendViewCondition(conds, args, f, nowMs)
+	if f.View != domain.ViewCompleted && !f.IncludeCompleted {
+		conds = append(conds, "t.status != 'done'")
+	}
+	conds, args = appendSearchCondition(conds, args, f.SearchQuery)
+
+	orderBy = `
+		CASE WHEN t.status = 'done' THEN 1 ELSE 0 END ASC,
+		t.priority DESC,
+		CASE WHEN t.due_at_ms IS NULL THEN 1 ELSE 0 END ASC,
+		t.due_at_ms ASC,
+		t.created_at_ms DESC`
+	if f.View == domain.ViewCompleted {
+		orderBy = `COALESCE(t.completed_at_ms, t.updated_at_ms) DESC, t.id DESC`
+	}
+	return strings.Join(conds, " AND "), orderBy, args
+}
+
+func appendViewCondition(conds []string, args []any, f TaskFilter, nowMs int64) ([]string, []any) {
+	switch f.View {
+	case domain.ViewInbox:
+		return append(conds, "t.list_id IS NULL"), args
+	case domain.ViewToday:
+		endToday := domain.EndOfDayMs(nowMs, f.Timezone, 0)
+		return append(conds, "t.due_at_ms IS NOT NULL AND t.due_at_ms <= ?"), append(args, endToday)
+	case domain.ViewNext7Days:
+		end7 := domain.EndOfDayMs(nowMs, f.Timezone, 6)
+		return append(conds, "t.due_at_ms IS NOT NULL AND t.due_at_ms <= ?"), append(args, end7)
+	case domain.ViewCompleted:
+		return append(conds, "t.status = 'done'"), args
+	case domain.ViewList:
+		return append(conds, "t.list_id = ?"), append(args, f.ListID)
+	case domain.ViewTag:
+		return append(conds, `EXISTS (
+			SELECT 1 FROM task_tags tt
+			WHERE tt.task_id = t.id AND tt.tag_id = ? AND tt.deleted_at_ms IS NULL
+		)`), append(args, f.TagID)
+	default:
+		return conds, args
+	}
+}
+
+func appendSearchCondition(conds []string, args []any, rawQuery string) ([]string, []any) {
+	q := strings.TrimSpace(rawQuery)
+	if q == "" {
+		return conds, args
+	}
+	likePattern := "%" + escapeLike(q) + "%"
+	if ftsQuery := buildFTSPrefixQuery(q); ftsQuery != "" {
+		return append(conds, `(
+			t.id IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?)
+			OR t.title LIKE ? ESCAPE '\'
+			OR t.notes LIKE ? ESCAPE '\'
+		)`), append(args, ftsQuery, likePattern, likePattern)
+	}
+	return append(conds, `(t.title LIKE ? ESCAPE '\' OR t.notes LIKE ? ESCAPE '\')`), append(args, likePattern, likePattern)
 }
 
 // GetTaskDetail returns a single task with its tags and ordered subtasks.

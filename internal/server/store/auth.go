@@ -157,41 +157,20 @@ func (s *Store) RotateSession(ctx context.Context, oldHash, newHash, deviceID st
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var existing Session
-	var revoked sql.NullInt64
-	err = tx.QueryRowContext(
-		ctx,
-		`SELECT id, user_id, device_id, family_id, refresh_token_hash, expires_at_ms, revoked_at_ms, created_at_ms
-		FROM sessions WHERE refresh_token_hash = ?`,
-		oldHash,
-	).Scan(
-		&existing.ID, &existing.UserID, &existing.DeviceID, &existing.FamilyID,
-		&existing.RefreshTokenHash, &existing.ExpiresAtMs, &revoked, &existing.CreatedAtMs,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Session{}, ErrInvalidSession
-	}
+	existing, revoked, err := lookupSessionByHashTx(ctx, tx, oldHash)
 	if err != nil {
 		return Session{}, err
 	}
-
-	if revoked.Valid {
+	if revoked {
 		// Replay of a rotated refresh token: revoke the entire family immediately.
-		if existing.FamilyID != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE family_id = ? AND revoked_at_ms IS NULL`, nowMs, existing.FamilyID); err != nil {
-				return Session{}, err
-			}
-		} else {
-			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL`, nowMs, existing.UserID, existing.DeviceID); err != nil {
-				return Session{}, err
-			}
+		if err := revokeSessionFamilyTx(ctx, tx, existing, nowMs); err != nil {
+			return Session{}, err
 		}
 		if err := tx.Commit(); err != nil {
 			return Session{}, err
 		}
 		return existing, ErrTokenReuse
 	}
-
 	if existing.ExpiresAtMs <= nowMs {
 		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE id = ?`, nowMs, existing.ID); err != nil {
 			return Session{}, err
@@ -205,10 +184,50 @@ func (s *Store) RotateSession(ctx context.Context, oldHash, newHash, deviceID st
 		return Session{}, ErrInvalidSession
 	}
 
+	next, err := replaceSessionTx(ctx, tx, existing, newHash, nowMs, newExpiresAtMs)
+	if err != nil {
+		return Session{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Session{}, err
+	}
+	return next, nil
+}
+
+func lookupSessionByHashTx(ctx context.Context, tx *sql.Tx, hash string) (Session, bool, error) {
+	var existing Session
+	var revoked sql.NullInt64
+	err := tx.QueryRowContext(
+		ctx,
+		`SELECT id, user_id, device_id, family_id, refresh_token_hash, expires_at_ms, revoked_at_ms, created_at_ms
+		FROM sessions WHERE refresh_token_hash = ?`,
+		hash,
+	).Scan(
+		&existing.ID, &existing.UserID, &existing.DeviceID, &existing.FamilyID,
+		&existing.RefreshTokenHash, &existing.ExpiresAtMs, &revoked, &existing.CreatedAtMs,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, false, ErrInvalidSession
+	}
+	if err != nil {
+		return Session{}, false, err
+	}
+	return existing, revoked.Valid, nil
+}
+
+func revokeSessionFamilyTx(ctx context.Context, tx *sql.Tx, existing Session, nowMs int64) error {
+	if existing.FamilyID != "" {
+		_, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE family_id = ? AND revoked_at_ms IS NULL`, nowMs, existing.FamilyID)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL`, nowMs, existing.UserID, existing.DeviceID)
+	return err
+}
+
+func replaceSessionTx(ctx context.Context, tx *sql.Tx, existing Session, newHash string, nowMs, newExpiresAtMs int64) (Session, error) {
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE id = ?`, nowMs, existing.ID); err != nil {
 		return Session{}, err
 	}
-
 	family := existing.FamilyID
 	if family == "" {
 		family = domain.NewIDAt(time.UnixMilli(nowMs))
@@ -228,9 +247,6 @@ func (s *Store) RotateSession(ctx context.Context, oldHash, newHash, deviceID st
 		VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
 		next.ID, next.UserID, next.DeviceID, next.FamilyID, next.RefreshTokenHash, next.ExpiresAtMs, next.CreatedAtMs,
 	); err != nil {
-		return Session{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return Session{}, err
 	}
 	return next, nil

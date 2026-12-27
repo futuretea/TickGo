@@ -214,8 +214,7 @@ func (s *Store) spawnNextOccurrenceTx(tx *sqlite.Tx, completed domain.Task, fall
 
 	var nextRemind *int64
 	if completed.RemindAtMs != nil {
-		delta := *completed.RemindAtMs - baseDue
-		r := nextDue + delta
+		r := nextDue + (*completed.RemindAtMs - baseDue)
 		nextRemind = &r
 	}
 
@@ -242,38 +241,43 @@ func (s *Store) spawnNextOccurrenceTx(tx *sqlite.Tx, completed domain.Task, fall
 	if err := insertTaskTx(tx, nextTask); err != nil {
 		return nil, err
 	}
+	if err := s.cloneTaskTagsTx(tx, completed.ID, nextTask.ID); err != nil {
+		return nil, err
+	}
+	if err := s.cloneTaskSubtasksTx(tx, completed.ID, nextTask.ID); err != nil {
+		return nil, err
+	}
+	return &nextTask, nil
+}
 
-	// Copy active tags to the next occurrence.
+func (s *Store) cloneTaskTagsTx(tx *sqlite.Tx, srcTaskID, dstTaskID string) error {
 	tagRows, err := tx.Query(
 		`SELECT tag_id FROM task_tags WHERE task_id = ? AND deleted_at_ms IS NULL`,
-		completed.ID,
+		srcTaskID,
 	)
-	if err != nil {
-		return nil, err
+	if err != nil || len(tagRows.Values) == 0 {
+		return err
 	}
-	if len(tagRows.Values) > 0 {
-		tagIDs := make([]string, 0, len(tagRows.Values))
-		for _, r := range tagRows.Values {
-			tagIDs = append(tagIDs, asString(r[0]))
-		}
-		if err := setTaskTagsTx(tx, s, nextTask.ID, tagIDs); err != nil {
-			return nil, err
-		}
+	tagIDs := make([]string, 0, len(tagRows.Values))
+	for _, r := range tagRows.Values {
+		tagIDs = append(tagIDs, asString(r[0]))
 	}
+	return setTaskTagsTx(tx, s, dstTaskID, tagIDs)
+}
 
-	// Copy active subtasks as unchecked items into the next occurrence.
+func (s *Store) cloneTaskSubtasksTx(tx *sqlite.Tx, srcTaskID, dstTaskID string) error {
 	subRows, err := tx.Query(
 		`SELECT title, sort_order FROM subtasks WHERE task_id = ? AND deleted_at_ms IS NULL ORDER BY sort_order ASC`,
-		completed.ID,
+		srcTaskID,
 	)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, r := range subRows.Values {
 		subNow := s.nextTimestampMs()
 		sub := domain.Subtask{
 			ID:        domain.NewIDAt(time.UnixMilli(subNow)),
-			TaskID:    nextTask.ID,
+			TaskID:    dstTaskID,
 			Title:     asString(r[0]),
 			Done:      false,
 			SortOrder: asInt64(r[1]),
@@ -289,13 +293,13 @@ func (s *Store) spawnNextOccurrenceTx(tx *sqlite.Tx, completed domain.Task, fall
 			) VALUES (?, ?, ?, 0, ?, ?, ?, NULL, 0)`,
 			sub.ID, sub.TaskID, sub.Title, sub.SortOrder, sub.UpdatedAtMs, sub.UpdatedByDevice,
 		); err != nil {
-			return nil, err
+			return err
 		}
 		if err := enqueueOutboxTx(tx, syncproto.EntitySubtask, sub.ID, sub.UpdatedAtMs, sub.UpdatedByDevice, nil, sub); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return &nextTask, nil
+	return nil
 }
 
 func applyTaskPatch(task *domain.Task, in TaskUpdateInput) error {
@@ -314,17 +318,8 @@ func applyTaskPatch(task *domain.Task, in TaskUpdateInput) error {
 	if in.Notes != nil {
 		task.Notes = *in.Notes
 	}
-	if in.Status != nil {
-		if !in.Status.Valid() {
-			return fmt.Errorf("invalid status %q", *in.Status)
-		}
-		task.Status = *in.Status
-		if *in.Status == domain.StatusDone && task.CompletedAtMs == nil {
-			now := time.Now().UnixMilli()
-			task.CompletedAtMs = &now
-		} else if *in.Status == domain.StatusTodo {
-			task.CompletedAtMs = nil
-		}
+	if err := applyTaskStatusPatch(task, in.Status); err != nil {
+		return err
 	}
 	if in.Priority != nil {
 		if !in.Priority.Valid() {
@@ -332,6 +327,33 @@ func applyTaskPatch(task *domain.Task, in TaskUpdateInput) error {
 		}
 		task.Priority = *in.Priority
 	}
+	if err := applyTaskSchedulePatch(task, in); err != nil {
+		return err
+	}
+	if in.SortOrder != nil {
+		task.SortOrder = *in.SortOrder
+	}
+	return nil
+}
+
+func applyTaskStatusPatch(task *domain.Task, status *domain.TaskStatus) error {
+	if status == nil {
+		return nil
+	}
+	if !status.Valid() {
+		return fmt.Errorf("invalid status %q", *status)
+	}
+	task.Status = *status
+	if *status == domain.StatusDone && task.CompletedAtMs == nil {
+		now := time.Now().UnixMilli()
+		task.CompletedAtMs = &now
+	} else if *status == domain.StatusTodo {
+		task.CompletedAtMs = nil
+	}
+	return nil
+}
+
+func applyTaskSchedulePatch(task *domain.Task, in TaskUpdateInput) error {
 	if in.ClearDue {
 		task.DueAtMs = nil
 		task.DueAllDay = false
@@ -356,9 +378,6 @@ func applyTaskPatch(task *domain.Task, in TaskUpdateInput) error {
 			return err
 		}
 		task.RecurrenceRule = *in.RecurrenceRule
-	}
-	if in.SortOrder != nil {
-		task.SortOrder = *in.SortOrder
 	}
 	return nil
 }
