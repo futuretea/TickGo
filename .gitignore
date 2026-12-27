@@ -1,0 +1,11 @@
+node_modules/
+/dist/
+/frontend/dist/
+/build/
+/.mygo/
+mygo_windows_*.syso
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local
