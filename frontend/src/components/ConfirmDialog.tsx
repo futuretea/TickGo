@@ -19,12 +19,12 @@ export function ConfirmDialog({ request, busy = false, onCancel, onConfirm }: Co
 
   const confirmClass =
     request.tone === "danger"
-      ? "bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800"
-      : "bg-indigo-600 text-white hover:bg-indigo-700 active:bg-indigo-800";
+      ? "bg-[var(--status-danger)] text-[var(--text-inverse)] hover:bg-[var(--status-danger-hover)] active:scale-[0.985]"
+      : "tg-btn-primary";
 
   return (
     <div
-      className="fixed inset-0 z-60 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[var(--z-confirm)] flex items-center justify-center bg-[var(--bg-scrim)] p-4 backdrop-blur-[2px]"
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
@@ -36,12 +36,12 @@ export function ConfirmDialog({ request, busy = false, onCancel, onConfirm }: Co
         aria-labelledby={titleId}
         aria-describedby={descId}
         tabIndex={-1}
-        className="max-h-[90dvh] w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+        className="tg-panel-enter max-h-[90dvh] w-full max-w-sm overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] p-5 shadow-[var(--shadow-floating)]"
       >
-        <h2 id={titleId} className="text-base font-semibold text-slate-900 text-balance dark:text-slate-100">
+        <h2 id={titleId} className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">
           {request.title}
         </h2>
-        <p id={descId} className="mt-2 text-sm leading-relaxed text-slate-600 break-words dark:text-slate-300">
+        <p id={descId} className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)] break-words">
           {request.description}
         </p>
 
@@ -51,7 +51,7 @@ export function ConfirmDialog({ request, busy = false, onCancel, onConfirm }: Co
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="min-h-10 rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 active:bg-slate-200 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:active:bg-slate-700"
+            className="tg-btn-secondary min-h-10 rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-50"
           >
             取消
           </button>
@@ -59,7 +59,7 @@ export function ConfirmDialog({ request, busy = false, onCancel, onConfirm }: Co
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`min-h-10 rounded-xl px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50 ${confirmClass}`}
+            className={`min-h-10 rounded-xl px-4 py-2 text-sm font-medium transition-[background-color,transform,opacity] disabled:opacity-50 ${confirmClass}`}
           >
             {busy ? "处理中…" : request.confirmLabel}
           </button>

@@ -18,19 +18,19 @@ export function ToastBanner({
   return (
     <>
       {error && (
-        <div className="safe-top pointer-events-none fixed inset-x-0 top-0 z-[70] px-3 pt-2 md:px-4">
+        <div className="safe-top pointer-events-none fixed inset-x-0 top-0 z-[70] px-3 pt-2.5 md:px-4">
           <div
             role="alert"
             aria-live="assertive"
-            className="pointer-events-auto mx-auto flex max-w-2xl items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 shadow-lg dark:border-rose-800 dark:bg-rose-950 dark:text-rose-200"
+            className="tg-panel-enter pointer-events-auto mx-auto flex max-w-2xl items-center justify-between gap-3 rounded-xl border border-[var(--status-danger-border)] bg-[var(--bg-floating)] px-4 py-2.5 text-xs text-[var(--status-danger-text)] shadow-[var(--shadow-floating)]"
           >
-            <span className="min-w-0 flex-1 break-words">{error}</span>
-            <div className="flex shrink-0 items-center gap-2">
+            <span className="min-w-0 flex-1 leading-relaxed break-words font-medium">{error}</span>
+            <div className="flex shrink-0 items-center gap-1.5">
               {onRetry && (
                 <button
                   type="button"
                   onClick={onRetry}
-                  className="min-h-8 rounded-md border border-rose-300 bg-white px-2.5 py-1 font-medium text-rose-700 transition-colors hover:bg-rose-100 active:bg-rose-200 dark:border-rose-800 dark:bg-rose-900 dark:text-rose-100 dark:hover:bg-rose-800"
+                  className="tg-btn-secondary min-h-8 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--status-danger-text)]"
                 >
                   重试
                 </button>
@@ -39,7 +39,7 @@ export function ToastBanner({
                 type="button"
                 onClick={onDismissError}
                 aria-label="关闭错误提示"
-                className="flex h-8 w-8 items-center justify-center rounded-md text-rose-700 transition-colors hover:bg-rose-100 active:bg-rose-200 dark:text-rose-200 dark:hover:bg-rose-900"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--status-danger-text)] transition-colors hover:bg-[var(--status-danger-soft)]"
               >
                 <CloseIcon className="h-3.5 w-3.5" />
               </button>
@@ -52,14 +52,14 @@ export function ToastBanner({
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-1/2 z-[70] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-white shadow-lg md:bottom-6 dark:border-slate-700 dark:bg-slate-800"
+          className="tg-panel-enter fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-1/2 z-[70] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-50 shadow-[var(--shadow-floating)] md:bottom-6 dark:border-[var(--border-strong)] dark:bg-[#222938]"
         >
           <span className="min-w-0 break-words">{toast}</span>
           <button
             type="button"
             onClick={onDismissToast}
             aria-label="关闭提示"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-300 transition-colors hover:bg-slate-700 hover:text-white"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
           >
             <CloseIcon className="h-3 w-3" />
           </button>

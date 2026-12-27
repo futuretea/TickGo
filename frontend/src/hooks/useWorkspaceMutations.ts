@@ -9,6 +9,7 @@ import {
   type Task,
   type TaskUpdateInput,
 } from "../generated/mygo";
+import { formatUserError } from "../lib/errors";
 import { endOfDayMs, formatDueBadge, localTimezone } from "../lib/format";
 import type { ConfirmRequest, QuickAddContextDefaults } from "../lib/types";
 import type { WorkspaceState } from "./useWorkspace";
@@ -82,7 +83,7 @@ function buildTaskActions(
     if (!created) return false;
     ws.scheduleRefresh();
     notifyCreatedPlacement(ws, created);
-    if (isDesktopViewport()) ws.selectTask(created.id);
+    if (isDesktopViewport() && ws.navMode.kind === "tasks") ws.selectTask(created.id);
     return true;
   };
 
@@ -319,8 +320,7 @@ export function useWorkspaceMutations(
       ws.setError(null);
       return res;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err ?? "");
-      ws.setError(msg ? `${prefix}：${msg}` : `${prefix}，请稍后重试。`);
+      ws.setError(formatUserError(prefix, err), false);
       return undefined;
     }
   };

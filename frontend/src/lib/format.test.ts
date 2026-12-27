@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { formatUserError } from "./errors";
 import {
   checkInsecureRemoteHTTP,
   dateInputToMs,
@@ -14,6 +15,7 @@ import {
   PRIORITY_LIST,
   priorityMeta,
 } from "./format";
+import { parseQuickAddPreview } from "./quickaddPreview";
 
 describe("format helpers", () => {
   test("priority metadata covers all 4 Eisenhower quadrants deterministically", () => {
@@ -97,5 +99,26 @@ describe("format helpers", () => {
     expect(checkInsecureRemoteHTTP("http://[::1]:8080")).toBe(false);
     expect(checkInsecureRemoteHTTP("https://sync.example.com")).toBe(false);
     expect(checkInsecureRemoteHTTP("not-a-url")).toBe(false);
+  });
+
+  test("formatUserError localizes raw domain errors and handles empty failures", () => {
+    expect(formatUserError("创建标签失败", new Error("tag name cannot be empty"))).toBe(
+      "创建标签失败：标签名不能为空，请输入具体名称"
+    );
+    expect(formatUserError("保存任务失败", new Error("task title cannot be empty"))).toBe(
+      "保存任务失败：任务标题不能为空"
+    );
+    expect(formatUserError("保存任务失败", new Error("自定义错误"))).toBe("保存任务失败：自定义错误");
+    expect(formatUserError("保存任务失败", "")).toBe("保存任务失败，请稍后重试。");
+  });
+
+  test("parseQuickAddPreview extracts priority, due date, and deduplicated tags", () => {
+    expect(parseQuickAddPreview("准备周报 !高 #工作 #工作 明天")).toEqual({
+      priority: 3,
+      priorityLabel: "高优先级",
+      dueLabel: "明天",
+      tags: ["工作"],
+    });
+    expect(parseQuickAddPreview("普通任务")).toEqual({ tags: [] });
   });
 });

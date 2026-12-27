@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { List, Priority, Tag, TaskDetail, TaskUpdateInput } from "../../generated/mygo";
 import { CloseIcon, TimerIcon, TrashIcon } from "../../components/Icons";
 import { isIMEComposing, PRIORITY_LIST } from "../../lib/format";
@@ -197,6 +197,45 @@ function useTaskDraftSync(
   };
 }
 
+function AutoSizeTitleField({
+  value,
+  onChange,
+  onBlur,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  onBlur: () => void;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(36, el.scrollHeight)}px`;
+  }, [value]);
+
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      name="taskTitle"
+      autoComplete="off"
+      aria-label="任务标题"
+      value={value}
+      placeholder="输入任务标题…"
+      onChange={(e) => onChange(e.target.value)}
+      onBlur={onBlur}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !isIMEComposing(e)) {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+      className="w-full resize-none overflow-hidden rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-[16px] leading-snug font-semibold tracking-tight text-[var(--text-primary)] break-words placeholder:text-[var(--text-tertiary)] transition-colors hover:border-[var(--border-default)] focus:border-[var(--accent-focus)] focus:bg-[var(--bg-canvas)]"
+    />
+  );
+}
+
 function DetailHeader({
   done,
   savedNotice,
@@ -211,14 +250,14 @@ function DetailHeader({
   onClose: () => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5 md:px-4 dark:border-slate-800">
+    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
       <button
         type="button"
         onClick={onToggleComplete}
         className={`min-h-10 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
           done
-            ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
-            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100 active:bg-slate-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            ? "border-[var(--status-success)]/30 bg-[var(--status-success-soft)] text-[var(--status-success-text)]"
+            : "tg-btn-secondary"
         }`}
       >
         {done ? "已完成（点击撤销）" : "标记完成"}
@@ -226,15 +265,27 @@ function DetailHeader({
 
       <div className="flex items-center gap-1.5">
         {savedNotice && (
-          <span role="status" aria-live="polite" className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+          <span role="status" aria-live="polite" className="text-xs font-medium text-[var(--status-success-text)]">
             已保存
           </span>
         )}
-        <button type="button" onClick={onStartFocus} className="inline-flex min-h-10 items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-800 transition-colors hover:bg-indigo-100 active:bg-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-200 dark:hover:bg-indigo-950">
-          <TimerIcon className="h-4 w-4" />
-          <span>专注</span>
-        </button>
-        <button type="button" onClick={onClose} aria-label="关闭详情" title="关闭详情" className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 active:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100">
+        {!done && (
+          <button
+            type="button"
+            onClick={onStartFocus}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--accent-soft-hover)]"
+          >
+            <TimerIcon className="h-4 w-4" />
+            <span>专注</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="关闭详情"
+          title="关闭详情"
+          className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-lg"
+        >
           <CloseIcon className="h-4 w-4" />
         </button>
       </div>
@@ -254,8 +305,8 @@ function ListAndPriorityRow({
   const listSelectId = useId();
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <div className="space-y-1">
-        <label htmlFor={listSelectId} className="block text-xs font-medium text-slate-600 dark:text-slate-400">清单</label>
+      <div className="space-y-1.5">
+        <label htmlFor={listSelectId} className="block text-[11px] font-medium text-[var(--text-secondary)]">清单</label>
         <select
           id={listSelectId}
           name="taskList"
@@ -264,7 +315,7 @@ function ListAndPriorityRow({
             const v = e.target.value;
             void onUpdateTask(detail.id, v ? { listId: v } : { clearList: true });
           }}
-          className="min-h-10 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          className="tg-input min-h-10 w-full rounded-lg px-2.5 py-1.5 text-xs"
         >
           <option value="">收集箱</option>
           {lists.map((l) => (
@@ -272,9 +323,9 @@ function ListAndPriorityRow({
           ))}
         </select>
       </div>
-      <div className="space-y-1">
-        <span className="block text-xs font-medium text-slate-600 dark:text-slate-400">优先级 / 象限</span>
-        <div className="grid grid-cols-4 gap-1" role="group" aria-label="优先级">
+      <div className="space-y-1.5">
+        <span className="block text-[11px] font-medium text-[var(--text-secondary)]">优先级 / 象限</span>
+        <div className="grid grid-cols-4 gap-0.5 rounded-lg bg-[var(--bg-surface-muted)] p-0.5" role="group" aria-label="优先级">
           {PRIORITY_LIST.map((p) => {
             const active = detail.priority === p.value;
             return (
@@ -284,8 +335,10 @@ function ListAndPriorityRow({
                 aria-pressed={active}
                 aria-label={p.label}
                 onClick={() => void onUpdateTask(detail.id, { priority: p.value as Priority })}
-                className={`min-h-10 rounded-lg border text-xs font-medium transition-colors ${
-                  active ? `${p.badgeBg} border-current` : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                className={`min-h-9 rounded-md text-xs font-medium transition-colors ${
+                  active
+                    ? `${p.badgeBg} bg-[var(--bg-surface)] shadow-[var(--shadow-control)]`
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 {p.shortLabel}
@@ -303,16 +356,10 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
   const draft = useTaskDraftSync(detail, props.onUpdateTask);
   const notesId = useId();
 
-  if (!detail) {
-    return (
-      <aside className="hidden h-full w-96 shrink-0 flex-col items-center justify-center border-l border-slate-200 bg-slate-50/70 p-6 text-center text-sm text-slate-600 lg:flex dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
-        选择一个任务查看或编辑详情
-      </aside>
-    );
-  }
+  if (!detail) return null;
 
   return (
-    <aside className="flex h-full w-full shrink-0 flex-col border-l border-slate-200 bg-white lg:w-96 dark:border-slate-800 dark:bg-slate-950">
+    <aside className="tg-panel-enter flex h-full w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:w-[400px]">
       <DetailHeader
         done={detail.status === "done"}
         savedNotice={draft.savedNotice}
@@ -324,32 +371,21 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
         }}
       />
 
-      <div className="flex-1 space-y-5 overflow-y-auto overscroll-contain p-4">
-        <input
-          type="text"
-          name="taskTitle"
-          autoComplete="off"
-          aria-label="任务标题"
-          value={draft.title}
-          placeholder="输入任务标题…"
-          onChange={(e) => draft.setTitle(e.target.value)}
-          onBlur={draft.handleTitleBlur}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !isIMEComposing(e)) {
-              e.preventDefault();
-              e.currentTarget.blur();
-            }
-          }}
-          className="w-full rounded-lg border border-transparent bg-transparent px-2 py-1.5 text-base font-semibold text-slate-900 transition-colors hover:border-slate-200 focus:border-indigo-500 focus:bg-white focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-slate-100 dark:hover:border-slate-700 dark:focus:bg-slate-900"
-        />
+      <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
+        <AutoSizeTitleField value={draft.title} onChange={draft.setTitle} onBlur={draft.handleTitleBlur} />
 
-        <ListAndPriorityRow detail={detail} lists={props.lists} onUpdateTask={props.onUpdateTask} />
-        <ScheduleRecurrenceSection detail={detail} onUpdateTask={props.onUpdateTask} />
+        <div className="space-y-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-3">
+          <ListAndPriorityRow detail={detail} lists={props.lists} onUpdateTask={props.onUpdateTask} />
+          <div className="border-t border-[var(--border-subtle)] pt-3">
+            <ScheduleRecurrenceSection detail={detail} onUpdateTask={props.onUpdateTask} />
+          </div>
+        </div>
+
         <TagPickerSection key={`tags-${detail.id}`} taskId={detail.id} tags={props.tags} assignedTagIds={detail.tagIds ?? []} onSetTags={props.onSetTags} onCreateTag={props.onCreateTag} />
         <SubtaskSection key={`subtasks-${detail.id}`} taskId={detail.id} subtasks={detail.subtasks ?? []} doneCount={detail.subtaskDoneCount} onCreateSubtask={props.onCreateSubtask} onToggleSubtask={props.onToggleSubtask} onUpdateSubtaskTitle={props.onUpdateSubtaskTitle} onRequestDeleteSubtask={props.onRequestDeleteSubtask} />
 
         <div className="space-y-1.5">
-          <label htmlFor={notesId} className="block text-xs font-medium text-slate-600 dark:text-slate-400">备注</label>
+          <label htmlFor={notesId} className="block text-[11px] font-medium text-[var(--text-secondary)]">备注</label>
           <textarea
             id={notesId}
             name="taskNotes"
@@ -358,13 +394,17 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
             onChange={(e) => draft.setNotes(e.target.value)}
             onBlur={draft.flushDirty}
             placeholder="补充背景说明、链接或会议纪要…"
-            className="w-full resize-y rounded-lg border border-slate-200 bg-white p-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-500 focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-400"
+            className="tg-input w-full resize-y rounded-xl p-2.5 text-sm leading-relaxed"
           />
         </div>
       </div>
 
-      <div className="border-t border-slate-200 px-4 py-2.5 dark:border-slate-800">
-        <button type="button" onClick={() => props.onRequestDeleteTask(detail.id, detail.title, detail.subtaskCount)} className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-100 active:bg-rose-200 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-950/70">
+      <div className="border-t border-[var(--border-subtle)] px-4 py-2.5">
+        <button
+          type="button"
+          onClick={() => props.onRequestDeleteTask(detail.id, detail.title, detail.subtaskCount)}
+          className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs font-medium text-[var(--status-danger-text)] transition-colors hover:bg-[var(--status-danger)] hover:text-white"
+        >
           <TrashIcon className="h-4 w-4" />
           <span>删除任务</span>
         </button>

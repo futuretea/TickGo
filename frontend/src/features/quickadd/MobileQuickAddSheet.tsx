@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { CloseIcon } from "../../components/Icons";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
+import { formatUserError } from "../../lib/errors";
 
 interface MobileQuickAddSheetProps {
   open: boolean;
@@ -20,7 +21,7 @@ function TokenChipBar({ onPick }: { onPick: (token: string) => void }) {
           type="button"
           translate="no"
           onClick={() => onPick(chip)}
-          className="min-h-10 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 active:bg-indigo-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:active:bg-indigo-950"
+          className="tg-btn-secondary min-h-10 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           {chip}
         </button>
@@ -33,12 +34,12 @@ function SheetHeader({ titleId, contextLabel, disabled, onClose }: { titleId: st
   return (
     <div className="mb-3 flex items-center justify-between gap-2">
       <div className="min-w-0">
-        <h2 id={titleId} className="text-base font-semibold text-slate-900 text-balance dark:text-slate-100">
+        <h2 id={titleId} className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">
           快速添加任务
         </h2>
-        <p className="truncate text-xs text-slate-600 dark:text-slate-400">将添加到：{contextLabel}</p>
+        <p className="truncate text-xs text-[var(--text-secondary)]">将添加到：{contextLabel}</p>
       </div>
-      <button type="button" disabled={disabled} onClick={onClose} aria-label="关闭快速添加" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 active:bg-slate-200 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800">
+      <button type="button" disabled={disabled} onClick={onClose} aria-label="关闭快速添加" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg disabled:opacity-50">
         <CloseIcon className="h-5 w-5" />
       </button>
     </div>
@@ -85,21 +86,35 @@ export function MobileQuickAddSheet({ open, contextLabel, onClose, onQuickAdd }:
       setText("");
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? `保存失败：${err.message}` : "保存任务失败，请重试。");
+      setError(formatUserError("保存失败", err));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end bg-black/45 md:hidden" onClick={(e) => { if (e.target === e.currentTarget && !saving) onClose(); }}>
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="pb-safe-4 relative max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-3xl border-t border-slate-200 bg-white px-4 pt-4 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+    <div className="fixed inset-0 z-[var(--z-modal)] flex items-end bg-[var(--bg-scrim)] backdrop-blur-[1px] md:hidden" onClick={(e) => { if (e.target === e.currentTarget && !saving) onClose(); }}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="tg-panel-enter pb-safe-4 relative max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-3xl border-t border-[var(--border-default)] bg-[var(--bg-floating)] px-4 pt-3 shadow-[var(--shadow-floating)]">
+        <div aria-hidden="true" className="mx-auto mb-3 h-1 w-9 rounded-full bg-[var(--border-strong)]" />
         <SheetHeader titleId={titleId} contextLabel={contextLabel} disabled={saving} onClose={onClose} />
         <form onSubmit={handleSubmit} className="space-y-3">
-          <input ref={inputRef} type="text" name="mobileQuickAdd" autoComplete="off" aria-label="快速添加任务内容" value={text} onChange={(e) => { setText(e.target.value); if (error) setError(null); }} placeholder="例如：准备周报 !高 #工作 明天…" className="min-h-12 w-full rounded-xl border border-indigo-400 bg-slate-50 px-3.5 py-3 text-base text-slate-900 placeholder:text-slate-500 focus:border-indigo-600 focus:bg-white focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-indigo-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-400" />
+          <input
+            ref={inputRef}
+            type="text"
+            name="mobileQuickAdd"
+            autoComplete="off"
+            aria-label="快速添加任务内容"
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="例如：准备周报 !高 #工作 明天…"
+            className="tg-input min-h-12 w-full rounded-xl px-3.5 py-3 text-base"
+          />
           <TokenChipBar onPick={appendToken} />
-          {error && <div role="alert" aria-live="assertive" className="text-xs font-medium text-rose-700 dark:text-rose-400">{error}</div>}
-          <button type="submit" disabled={saving} className="min-h-12 w-full rounded-xl bg-indigo-600 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50">
+          {error && <div role="alert" aria-live="assertive" className="text-xs font-medium text-[var(--status-danger-text)]">{error}</div>}
+          <button type="submit" disabled={saving} className="tg-btn-primary min-h-12 w-full rounded-xl py-3 text-sm font-semibold disabled:opacity-50">
             {saving ? "保存中…" : "保存任务"}
           </button>
         </form>

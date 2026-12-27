@@ -25,11 +25,11 @@ function ColorSwatchRow({ selected, onSelect }: { selected: string; onSelect: (c
           aria-pressed={selected === c.value}
           className={`flex h-7 w-7 items-center justify-center rounded-full transition-transform ${
             selected === c.value
-              ? "ring-2 ring-indigo-600 ring-offset-1 dark:ring-indigo-400 dark:ring-offset-slate-950"
+              ? "ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-surface)]"
               : "hover:scale-105"
           }`}
         >
-          <span aria-hidden="true" className="h-5 w-5 rounded-full" style={{ backgroundColor: c.value }} />
+          <span aria-hidden="true" className="h-4.5 w-4.5 rounded-full" style={{ backgroundColor: c.value }} />
         </button>
       ))}
     </div>
@@ -62,7 +62,7 @@ function ListForm({
   onSubmit: (e: FormEvent) => void;
 }) {
   return (
-    <form onSubmit={onSubmit} className="mb-2 space-y-2 rounded-lg border border-indigo-300 bg-white p-2.5 dark:border-indigo-700 dark:bg-slate-950">
+    <form onSubmit={onSubmit} className="mb-2 space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-[var(--shadow-card)]">
       <input
         type="text"
         name={inputName}
@@ -71,14 +71,14 @@ function ListForm({
         value={name}
         onChange={(e) => onNameChange(e.target.value)}
         placeholder={placeholder}
-        className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+        className="tg-input w-full rounded-lg px-2.5 py-1.5 text-sm"
       />
       <ColorSwatchRow selected={color} onSelect={onColorChange} />
       <div className="flex justify-end gap-1.5">
-        <button type="button" onClick={onCancel} className="min-h-8 rounded-md px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800">
+        <button type="button" onClick={onCancel} className="tg-btn-ghost min-h-8 rounded-lg px-2.5 py-1 text-xs font-medium">
           取消
         </button>
-        <button type="submit" disabled={submitting || !name.trim()} className="min-h-8 rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50">
+        <button type="submit" disabled={submitting || !name.trim()} className="tg-btn-primary min-h-8 rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-50">
           {submitting ? "保存中…" : submitLabel}
         </button>
       </div>
@@ -102,26 +102,30 @@ function ListRow({
   onDelete: () => void;
 }) {
   return (
-    <div className="group flex items-center gap-1">
+    <div className="group relative flex items-center gap-0.5">
       <button
         type="button"
         onClick={onSelect}
         aria-current={active ? "page" : undefined}
-        className={`flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
+        className={`flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13.5px] transition-colors ${
           active
-            ? "bg-indigo-600/12 font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
-            : "text-slate-700 hover:bg-slate-200/70 active:bg-slate-200 dark:text-slate-200 dark:hover:bg-slate-800/80"
+            ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]"
+            : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"
         }`}
       >
         <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: list.color || LIST_COLORS[0].value }} />
         <span className="min-w-0 flex-1 truncate text-left">{list.name}</span>
-        {count > 0 && <span className="shrink-0 text-xs tabular-nums text-slate-600 dark:text-slate-400">{count}</span>}
+        {count > 0 && (
+          <span className={`shrink-0 text-xs tabular-nums transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0 ${active ? "text-[var(--accent-text)]" : "text-[var(--text-tertiary)]"}`}>
+            {count}
+          </span>
+        )}
       </button>
-      <div className="flex shrink-0 items-center gap-0.5 md:opacity-0 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-        <button type="button" onClick={onEdit} aria-label={`编辑清单 ${list.name}`} title="编辑清单" className="flex h-9 w-9 items-center justify-center rounded-md text-slate-600 transition-colors hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100">
+      <div className="flex shrink-0 items-center gap-0.5 rounded-lg md:pointer-events-none md:absolute md:right-0.5 md:bg-[var(--bg-sidebar)] md:opacity-0 md:transition-opacity md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100">
+        <button type="button" onClick={onEdit} aria-label={`编辑清单 ${list.name}`} title="编辑清单" className="tg-btn-ghost flex h-9 w-9 items-center justify-center rounded-md">
           <PencilIcon className="h-3.5 w-3.5" />
         </button>
-        <button type="button" onClick={onDelete} aria-label={`删除清单 ${list.name}`} title="删除清单（任务将回到收集箱）" className="flex h-9 w-9 items-center justify-center rounded-md text-slate-600 transition-colors hover:bg-rose-100 hover:text-rose-700 dark:text-slate-400 dark:hover:bg-rose-950/60 dark:hover:text-rose-300">
+        <button type="button" onClick={onDelete} aria-label={`删除清单 ${list.name}`} title="删除清单（任务将回到收集箱）" className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)]">
           <TrashIcon className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -170,8 +174,8 @@ export function ListSection({ lists, counts, activeListId, onSelectList, onCreat
   return (
     <section aria-label="自定义清单">
       <div className="mb-1 flex items-center justify-between px-2">
-        <span className="text-xs font-semibold tracking-wider text-slate-600 uppercase dark:text-slate-400">清单</span>
-        <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建清单" aria-expanded={adding} title="新建清单" className="flex h-8 w-8 items-center justify-center rounded-md text-slate-600 transition-colors hover:bg-slate-200 hover:text-slate-900 active:bg-slate-300 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100">
+        <span className="text-[11px] font-semibold tracking-wider text-[var(--text-tertiary)] uppercase">清单</span>
+        <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建清单" aria-expanded={adding} title="新建清单" className="tg-btn-ghost flex h-8 w-8 items-center justify-center rounded-md">
           <PlusIcon className="h-4 w-4" />
         </button>
       </div>

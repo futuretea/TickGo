@@ -59,13 +59,15 @@ function useSyncModalActions(
 function ModalHeader({ titleId, disabled, onClose }: { titleId: string; disabled: boolean; onClose: () => void }) {
   return (
     <div className="mb-4 flex items-center justify-between gap-2">
-      <div className="flex min-w-0 items-center gap-2">
-        <CloudIcon className="h-5 w-5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-        <h2 id={titleId} className="truncate text-base font-semibold text-slate-900 text-balance dark:text-slate-100">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
+          <CloudIcon className="h-4.5 w-4.5" />
+        </span>
+        <h2 id={titleId} className="truncate text-[15px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">
           多端云同步
         </h2>
       </div>
-      <button type="button" disabled={disabled} onClick={onClose} aria-label="关闭同步设置" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 active:bg-slate-200 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100">
+      <button type="button" disabled={disabled} onClick={onClose} aria-label="关闭同步设置" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg disabled:opacity-50">
         <CloseIcon className="h-4 w-4" />
       </button>
     </div>
@@ -100,8 +102,8 @@ export function SyncModal(props: SyncModalProps) {
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+    <div className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] p-4 backdrop-blur-[2px]" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="tg-panel-enter max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] p-5 shadow-[var(--shadow-floating)]">
         <ModalHeader titleId={titleId} disabled={busy} onClose={onClose} />
         {status?.loggedIn && !isAuthExpired ? (
           <SyncStatusPanel status={status} busy={busy} err={err} onSyncNow={actions.handleSync} onLogout={actions.handleLogout} />

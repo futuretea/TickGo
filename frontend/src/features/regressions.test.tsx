@@ -9,8 +9,10 @@ import { resolveCreatedPlacementToast } from "../hooks/useWorkspaceMutations";
 import { endOfDayMs } from "../lib/format";
 import type { NavMode } from "../lib/types";
 import { QuadrantView } from "./quadrant/QuadrantView";
+import { PomodoroView } from "./pomodoro/PomodoroView";
 import { MobileQuickAddSheet } from "./quickadd/MobileQuickAddSheet";
 import { Sidebar } from "./sidebar/Sidebar";
+import { SyncStatusPanel } from "./sync/SyncStatusPanel";
 import { TaskDetailPane } from "./tasks/TaskDetailPane";
 import { TaskListPane } from "./tasks/TaskListPane";
 
@@ -365,5 +367,158 @@ describe("Cross-component & state-ownership regressions", () => {
     expect(resolveCreatedPlacementToast({ kind: "tasks", view: "today" }, "", { dueAtMs: endOfDayMs(1) })).toBe("已添加到「明天」");
     expect(resolveCreatedPlacementToast({ kind: "tasks", view: "next7" }, "", {})).toBe("已添加到收集箱（未设截止日期）");
     expect(resolveCreatedPlacementToast({ kind: "tasks", view: "next7" }, "", { dueAtMs: endOfDayMs(10) })).toContain("已添加到");
+  });
+
+  test("Redesigned UX behaviors: dynamic empty detail, done-task focus hide, retryable toast, preview chips, viewKey reset, idle pomodoro, and user-facing sync copy", () => {
+    const emptyDetail = render(<TaskDetailPane {...makeDetailProps(baseDetail, async () => true)} detail={null} />);
+    expect(emptyDetail.container.innerHTML).toBe("");
+    emptyDetail.unmount();
+
+    const doneDetail = render(
+      <TaskDetailPane {...makeDetailProps({ ...baseDetail, status: "done" }, async () => true)} />
+    );
+    expect(doneDetail.queryByRole("button", { name: "专注" })).toBeNull();
+    doneDetail.unmount();
+
+    const nonRetryToast = render(
+      <ToastBanner error="校验失败" toast={null} onDismissError={() => {}} onDismissToast={() => {}} />
+    );
+    expect(nonRetryToast.queryByRole("button", { name: "重试" })).toBeNull();
+    nonRetryToast.unmount();
+
+    const retryToast = render(
+      <ToastBanner error="加载失败" toast={null} onDismissError={() => {}} onRetry={() => {}} onDismissToast={() => {}} />
+    );
+    expect(retryToast.getByRole("button", { name: "重试" })).toBeTruthy();
+    retryToast.unmount();
+
+    const listView = render(
+      <TaskListPane
+        viewKey="today"
+        title="今天"
+        isTodayView={true}
+        isCompletedView={false}
+        searchQuery=""
+        onClearSearch={() => {}}
+        tasks={[]}
+        lists={[listA]}
+        tags={[tagA]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        showCompletedToggle={true}
+        loading={false}
+        syncStatus={null}
+        onToggleIncludeCompleted={() => {}}
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onQuickAddTask={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    fireEvent.click(listView.getByRole("button", { name: /默认截止日期：今天/ }));
+    expect(listView.getByRole("button", { name: /默认截止日期：明天/ }).textContent).toBe("明天");
+    fireEvent.change(listView.getByLabelText("添加任务到今天"), { target: { value: "整理方案 !高 #评审 下周" } });
+    expect(listView.getByText("高优先级")).toBeTruthy();
+    expect(listView.getByText("#评审")).toBeTruthy();
+    expect(listView.getByText("下周")).toBeTruthy();
+
+    listView.rerender(
+      <TaskListPane
+        viewKey="inbox"
+        title="收集箱"
+        isTodayView={false}
+        isCompletedView={false}
+        searchQuery=""
+        onClearSearch={() => {}}
+        tasks={[]}
+        lists={[listA]}
+        tags={[tagA]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        showCompletedToggle={true}
+        loading={false}
+        syncStatus={null}
+        onToggleIncludeCompleted={() => {}}
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onQuickAddTask={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    expect(listView.getByRole("button", { name: /默认截止日期：日期/ }).textContent).toBe("日期");
+    listView.unmount();
+
+    const pomoView = render(
+      <PomodoroView
+        snapshot={{
+          phase: "focus",
+          state: "idle",
+          taskTitle: "上次已完成任务",
+          plannedSec: 1500,
+          remainingSec: 1500,
+          completedCycles: 1,
+          trayText: "",
+        }}
+        stats={{
+          todaySec: 1500,
+          todayCount: 1,
+          weekSec: 1500,
+          weekCount: 1,
+          totalSec: 1500,
+          totalCount: 1,
+          recentSessions: [
+            {
+              id: "sess-1",
+              taskId: "done-1",
+              mode: "pomodoro",
+              plannedSec: 1500,
+              actualSec: 1500,
+              status: "completed",
+              startedAtMs: 1_700_000_000_000,
+              endedAtMs: 1_700_001_500_000,
+              updatedAtMs: 1_700_001_500_000,
+              updatedByDevice: "dev-1",
+              serverSeq: 0,
+            },
+          ],
+        }}
+        tasks={[]}
+        knownTasks={[{ ...baseTask, id: "done-1", title: "历史已完成任务", status: "done" }]}
+        syncStatus={null}
+        onStartFocus={async () => {}}
+        onStartBreak={async () => {}}
+        onPause={async () => {}}
+        onResume={async () => {}}
+        onStop={async () => {}}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    expect(pomoView.queryByText(/关联任务：上次已完成任务/)).toBeNull();
+    expect(pomoView.getByText(/历史已完成任务/)).toBeTruthy();
+    pomoView.unmount();
+
+    const syncPanel = render(
+      <SyncStatusPanel
+        status={{
+          loggedIn: true,
+          serverUrl: "https://sync.example.com",
+          userEmail: "user@example.com",
+          state: "idle",
+          pendingCount: 0,
+          lastSyncAtMs: 0,
+          insecureHttpWarning: false,
+        }}
+        busy={false}
+        err={null}
+        onSyncNow={async () => {}}
+        onLogout={async () => {}}
+      />
+    );
+    expect(syncPanel.container.textContent).not.toContain("SQLite");
+    expect(syncPanel.getByText("https://sync.example.com")).toBeTruthy();
+    syncPanel.unmount();
   });
 });

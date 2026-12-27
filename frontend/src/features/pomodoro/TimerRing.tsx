@@ -8,6 +8,8 @@ interface TimerRingProps {
   progress: number;
 }
 
+const DIAL_TICKS = Array.from({ length: 60 }, (_, i) => i);
+
 export function TimerRing({ phase, state, remainingSec, progress }: TimerRingProps) {
   const radius = 92;
   const circumference = 2 * Math.PI * radius;
@@ -26,39 +28,58 @@ export function TimerRing({ phase, state, remainingSec, progress }: TimerRingPro
 
   return (
     <div className="relative my-6 flex h-56 w-56 items-center justify-center">
-      <svg aria-hidden="true" className="h-full w-full -rotate-90" viewBox="0 0 210 210">
+      <svg aria-hidden="true" className="h-full w-full -rotate-90" viewBox="0 0 216 216">
+        <g className="text-[var(--border-strong)]">
+          {DIAL_TICKS.map((idx) => {
+            const major = idx % 5 === 0;
+            return (
+              <line
+                key={idx}
+                x1="108"
+                y1={major ? "4" : "6"}
+                x2="108"
+                y2={major ? "10" : "9"}
+                stroke="currentColor"
+                strokeWidth={major ? "1.5" : "1"}
+                strokeLinecap="round"
+                opacity={major ? 0.55 : 0.25}
+                transform={`rotate(${idx * 6} 108 108)`}
+              />
+            );
+          })}
+        </g>
         <circle
-          cx="105"
-          cy="105"
+          cx="108"
+          cy="108"
           r={radius}
           fill="none"
           stroke="currentColor"
-          strokeWidth="8"
-          className="text-slate-100 dark:text-slate-800"
+          strokeWidth="6"
+          className="text-[var(--bg-surface-muted)]"
         />
         <circle
-          cx="105"
-          cy="105"
+          cx="108"
+          cy="108"
           r={radius}
           fill="none"
           stroke="currentColor"
-          strokeWidth="8"
+          strokeWidth="6"
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={strokeDashoffset}
           data-testid="pomodoro-progress-circle"
           className={`transition-[stroke-dashoffset,stroke] duration-500 ${
             phase === "focus"
-              ? "text-indigo-600 dark:text-indigo-400"
-              : "text-emerald-600 dark:text-emerald-400"
+              ? "text-[var(--accent)]"
+              : "text-[var(--status-success)]"
           }`}
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="font-mono text-4xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-slate-100">
+        <span className="font-mono text-[42px] leading-none font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
           {formatClock(remainingSec)}
         </span>
-        <span className="mt-1 text-xs font-medium text-slate-600 dark:text-slate-400">
+        <span className="mt-2 text-xs font-medium text-[var(--text-secondary)]">
           {statusText}
         </span>
       </div>

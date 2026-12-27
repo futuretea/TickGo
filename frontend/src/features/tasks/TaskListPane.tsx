@@ -1,11 +1,13 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type { List, Priority, Status as SyncStatus, Tag, TaskView } from "../../generated/mygo";
-import { CloseIcon, MenuIcon, PlusIcon, RepeatIcon } from "../../components/Icons";
+import { CheckCircleIcon, CloseIcon, MenuIcon, PlusIcon, RepeatIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
-import { endOfDayMs, formatDueBadge, priorityMeta } from "../../lib/format";
+import { endOfDayMs, formatDueBadge, formatRecurrenceLabel, priorityMeta } from "../../lib/format";
+import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 import type { QuickAddContextDefaults } from "../../lib/types";
 
 interface TaskListPaneProps {
+  viewKey?: string;
   title: string;
   subtitle?: string;
   isTodayView: boolean;
@@ -18,6 +20,7 @@ interface TaskListPaneProps {
   selectedTaskId: string | null;
   includeCompleted: boolean;
   showCompletedToggle: boolean;
+  showInlineQuickAdd?: boolean;
   loading: boolean;
   syncStatus: SyncStatus | null;
   onToggleIncludeCompleted: () => void;
@@ -31,6 +34,7 @@ interface TaskListPaneProps {
 function TaskListHeader({
   title,
   subtitle,
+  taskCount,
   isSearching,
   showCompletedToggle,
   includeCompleted,
@@ -42,6 +46,7 @@ function TaskListHeader({
 }: {
   title: string;
   subtitle?: string;
+  taskCount: number;
   isSearching: boolean;
   showCompletedToggle: boolean;
   includeCompleted: boolean;
@@ -52,39 +57,44 @@ function TaskListHeader({
   onOpenSync: () => void;
 }) {
   return (
-    <header className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5 md:px-5 md:py-3.5 dark:border-slate-800">
-      <div className="flex min-w-0 items-center gap-2">
-        <button type="button" onClick={onOpenMobileDrawer} aria-label="打开侧边栏" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-700 transition-colors hover:bg-slate-100 active:bg-slate-200 md:hidden dark:text-slate-200 dark:hover:bg-slate-800">
-          <MenuIcon className="h-5 w-5" />
-        </button>
-        <div className="min-w-0">
-          <h1 className="truncate text-lg font-semibold tracking-tight text-slate-900 text-balance dark:text-slate-100">{title}</h1>
-          {subtitle && <p className="truncate text-xs text-slate-600 dark:text-slate-400">{subtitle}</p>}
+    <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:px-6 md:py-3.5">
+      <div className="mx-auto flex max-w-3xl items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <button type="button" onClick={onOpenMobileDrawer} aria-label="打开侧边栏" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden">
+            <MenuIcon className="h-5 w-5" />
+          </button>
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-2">
+              <h1 className="truncate text-[17px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">{title}</h1>
+              {taskCount > 0 && <span className="shrink-0 text-xs font-medium tabular-nums text-[var(--text-tertiary)]">{taskCount}</span>}
+            </div>
+            {subtitle && <p className="truncate text-xs text-[var(--text-secondary)]">{subtitle}</p>}
+          </div>
         </div>
-      </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        {isSearching && (
-          <button type="button" onClick={onClearSearch} className="flex min-h-10 items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 active:bg-slate-200 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
-            <CloseIcon className="h-3.5 w-3.5" />
-            <span>清除搜索</span>
-          </button>
-        )}
-        {showCompletedToggle && (
-          <button
-            type="button"
-            onClick={onToggleIncludeCompleted}
-            aria-pressed={includeCompleted}
-            className={`min-h-10 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-              includeCompleted
-                ? "border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200 dark:hover:bg-indigo-950"
-                : "border-slate-200 text-slate-700 hover:bg-slate-100 active:bg-slate-200 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-            }`}
-          >
-            {includeCompleted ? "隐藏已完成" : "显示已完成"}
-          </button>
-        )}
-        <MobileSyncButton syncStatus={syncStatus} onClick={onOpenSync} />
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isSearching && (
+            <button type="button" onClick={onClearSearch} className="tg-btn-secondary flex min-h-10 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium">
+              <CloseIcon className="h-3.5 w-3.5" />
+              <span>清除搜索</span>
+            </button>
+          )}
+          {showCompletedToggle && (
+            <button
+              type="button"
+              onClick={onToggleIncludeCompleted}
+              aria-pressed={includeCompleted}
+              className={`min-h-10 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                includeCompleted
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent-soft-hover)]"
+                  : "tg-btn-secondary"
+              }`}
+            >
+              {includeCompleted ? "隐藏已完成" : "显示已完成"}
+            </button>
+          )}
+          <MobileSyncButton syncStatus={syncStatus} onClick={onOpenSync} />
+        </div>
       </div>
     </header>
   );
@@ -111,11 +121,88 @@ function resolveDueChip(dueMode: DraftDueMode, isTodayView: boolean): { label: s
   return { label: "日期", active: false };
 }
 
+function QuickAddPreviewStrip({ raw }: { raw: string }) {
+  const parsed = parseQuickAddPreview(raw);
+  const hasAny = parsed.priorityLabel || parsed.dueLabel || parsed.tags.length > 0;
+  if (!hasAny) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1 text-[11px] text-[var(--text-secondary)]">
+      <span className="text-[var(--text-tertiary)]">识别：</span>
+      {parsed.priorityLabel && (
+        <span className="rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-primary)]">
+          {parsed.priorityLabel}
+        </span>
+      )}
+      {parsed.dueLabel && (
+        <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">
+          {parsed.dueLabel}
+        </span>
+      )}
+      {parsed.tags.map((t) => (
+        <span key={t} className="rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">
+          #{t}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function QuickAddActionChips({
+  draftPriority,
+  dueChip,
+  canSubmit,
+  submitting,
+  onCyclePriority,
+  onCycleDue,
+}: {
+  draftPriority: Priority;
+  dueChip: { label: string; active: boolean };
+  canSubmit: boolean;
+  submitting: boolean;
+  onCyclePriority: () => void;
+  onCycleDue: () => void;
+}) {
+  const prioMeta = priorityMeta(draftPriority);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={onCyclePriority}
+        aria-label={`优先级：${prioMeta.label}，点击切换`}
+        title={`优先级：${prioMeta.label}`}
+        className={`min-h-10 min-w-10 shrink-0 rounded-lg px-2.5 text-xs font-medium transition-colors hover:brightness-95 dark:hover:brightness-110 ${prioMeta.badgeBg}`}
+      >
+        {prioMeta.shortLabel}
+      </button>
+      <button
+        type="button"
+        onClick={onCycleDue}
+        aria-label={`默认截止日期：${dueChip.label}，点击切换`}
+        title="切换默认截止日期"
+        className={`min-h-10 min-w-10 shrink-0 rounded-lg px-2.5 text-xs font-medium transition-colors ${
+          dueChip.active
+            ? "bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent-soft-hover)]"
+            : "bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]"
+        }`}
+      >
+        {dueChip.label}
+      </button>
+      {canSubmit && (
+        <button type="submit" disabled={submitting} className="tg-btn-primary min-h-10 min-w-10 shrink-0 rounded-lg px-3.5 text-xs font-medium disabled:opacity-50">
+          {submitting ? "添加中…" : "添加"}
+        </button>
+      )}
+    </>
+  );
+}
+
 function InlineQuickAddBar({
+  viewKey,
   title,
   isTodayView,
   onQuickAddTask,
 }: {
+  viewKey?: string;
   title: string;
   isTodayView: boolean;
   onQuickAddTask: (rawText: string, overrides?: QuickAddContextDefaults) => Promise<boolean>;
@@ -125,8 +212,11 @@ function InlineQuickAddBar({
   const [draftDueMode, setDraftDueMode] = useState<DraftDueMode>("default");
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    setDraftDueMode("default");
+  }, [viewKey]);
+
   const dueChip = resolveDueChip(draftDueMode, isTodayView);
-  const prioMeta = priorityMeta(draftPriority);
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -145,40 +235,30 @@ function InlineQuickAddBar({
   };
 
   return (
-    <form onSubmit={handleCreate} className="border-b border-slate-100 px-3 py-2.5 md:px-5 md:py-3 dark:border-slate-800/80">
-      <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 transition-colors focus-within:border-indigo-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-indigo-500/30 dark:border-slate-700 dark:bg-slate-900 dark:focus-within:bg-slate-950">
-        <PlusIcon className="h-4 w-4 shrink-0 text-slate-600 dark:text-slate-400" />
-        <input
-          type="text"
-          name="quickTaskTitle"
-          autoComplete="off"
-          aria-label={`添加任务到${title}`}
-          value={draftTitle}
-          onChange={(e) => setDraftTitle(e.target.value)}
-          placeholder={`添加到「${title}」（支持 !高 #标签 明天）…`}
-          className="min-h-10 min-w-0 flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-400"
-        />
-        <button type="button" onClick={() => setDraftPriority(((draftPriority + 1) % 4) as Priority)} aria-label={`优先级：${prioMeta.label}，点击切换`} title={`优先级：${prioMeta.label}`} className={`min-h-10 min-w-10 shrink-0 rounded-md px-2.5 text-xs font-medium transition-colors hover:brightness-95 dark:hover:brightness-110 ${prioMeta.badgeBg}`}>
-          {prioMeta.shortLabel}
-        </button>
-        <button
-          type="button"
-          onClick={() => setDraftDueMode((m) => nextDueMode(m, isTodayView))}
-          aria-label={`默认截止日期：${dueChip.label}，点击切换`}
-          title="切换默认截止日期"
-          className={`min-h-10 min-w-10 shrink-0 rounded-md px-2.5 text-xs font-medium transition-colors ${
-            dueChip.active
-              ? "bg-indigo-100 text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-950 dark:text-indigo-200 dark:hover:bg-indigo-900"
-              : "bg-slate-200/80 text-slate-700 hover:bg-slate-300/80 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-          }`}
-        >
-          {dueChip.label}
-        </button>
-        {draftTitle.trim().length > 0 && (
-          <button type="submit" disabled={submitting} className="min-h-10 min-w-10 shrink-0 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white transition-colors hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50">
-            {submitting ? "添加中…" : "添加"}
-          </button>
-        )}
+    <form onSubmit={handleCreate} className="px-3 pt-3 pb-2 md:px-6">
+      <div className="mx-auto max-w-3xl">
+        <div className="flex items-center gap-1.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 py-1 transition-[border-color,background-color,box-shadow] focus-within:border-[var(--accent-focus)] focus-within:bg-[var(--bg-surface)] focus-within:ring-2 focus-within:ring-[var(--accent-soft-hover)]">
+          <PlusIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
+          <input
+            type="text"
+            name="quickTaskTitle"
+            autoComplete="off"
+            aria-label={`添加任务到${title}`}
+            value={draftTitle}
+            onChange={(e) => setDraftTitle(e.target.value)}
+            placeholder={`添加到「${title}」（支持 !高 #标签 明天）…`}
+            className="min-h-10 min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
+          />
+          <QuickAddActionChips
+            draftPriority={draftPriority}
+            dueChip={dueChip}
+            canSubmit={draftTitle.trim().length > 0}
+            submitting={submitting}
+            onCyclePriority={() => setDraftPriority(((draftPriority + 1) % 4) as Priority)}
+            onCycleDue={() => setDraftDueMode((m) => nextDueMode(m, isTodayView))}
+          />
+        </div>
+        <QuickAddPreviewStrip raw={draftTitle} />
       </div>
     </form>
   );
@@ -196,32 +276,35 @@ function TaskMetaRow({
   taskTags: Tag[];
 }) {
   const due = formatDueBadge(task.dueAtMs, done);
+  const recurrenceLabel = formatRecurrenceLabel(task.recurrenceRule);
+  const hasMeta = Boolean(due || recurrenceLabel || task.subtaskCount > 0 || list || taskTags.length > 0);
+  if (!hasMeta) return null;
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
       {due && (
-        <span className={due.overdue ? "font-medium text-rose-700 dark:text-rose-400" : "text-slate-600 dark:text-slate-400"}>
+        <span className={due.overdue ? "font-medium text-[var(--status-danger-text)]" : "text-[var(--text-secondary)]"}>
           {due.text}
         </span>
       )}
-      {task.recurrenceRule && (
-        <span className="inline-flex items-center gap-0.5 text-slate-600 dark:text-slate-400">
+      {recurrenceLabel && (
+        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
           <RepeatIcon className="h-3 w-3" />
-          <span>重复</span>
+          <span>{recurrenceLabel}</span>
         </span>
       )}
       {task.subtaskCount > 0 && (
-        <span className="tabular-nums text-slate-600 dark:text-slate-400">
+        <span className="tabular-nums text-[var(--text-secondary)]">
           {task.subtaskDoneCount}/{task.subtaskCount} 子任务
         </span>
       )}
       {list && (
-        <span className="inline-flex max-w-[140px] items-center gap-1 text-slate-600 dark:text-slate-400">
-          <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: list.color || "#6366f1" }} />
+        <span className="inline-flex max-w-[140px] items-center gap-1.5 text-[var(--text-secondary)]">
+          <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: list.color || "#1f5fe0" }} />
           <span className="truncate">{list.name}</span>
         </span>
       )}
       {taskTags.map((tag) => (
-        <span key={tag.id} className="max-w-[120px] truncate rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+        <span key={tag.id} className="max-w-[120px] truncate rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
           #{tag.name}
         </span>
       ))}
@@ -249,11 +332,11 @@ function TaskRow({
 
   return (
     <li
-      style={{ contentVisibility: "auto", containIntrinsicSize: "64px" }}
+      style={{ contentVisibility: "auto", containIntrinsicSize: "58px" }}
       className={`flex items-start gap-1 rounded-xl border px-1.5 py-1 transition-colors ${
         selected
-          ? "border-indigo-300 bg-indigo-50/80 dark:border-indigo-700 dark:bg-indigo-950/40"
-          : "border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-900"
+          ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+          : "border-transparent hover:bg-[var(--bg-hover)]"
       }`}
     >
       <button
@@ -261,9 +344,15 @@ function TaskRow({
         onClick={onToggleComplete}
         aria-label={done ? `标记「${task.title}」为未完成` : `完成任务「${task.title}」`}
         aria-pressed={done}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-slate-200/70 active:bg-slate-200 dark:hover:bg-slate-800"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] active:scale-95"
       >
-        <span className={`flex h-5 w-5 items-center justify-center rounded-full border-2 transition-colors ${done ? "border-emerald-600 bg-emerald-600 text-white" : `${pMeta.border} bg-white dark:bg-slate-950`}`}>
+        <span
+          className={`flex h-[19px] w-[19px] items-center justify-center rounded-full border-[1.75px] transition-colors ${
+            done
+              ? "border-[var(--status-success)] bg-[var(--status-success)] text-white"
+              : `${pMeta.border} bg-[var(--bg-surface)]`
+          }`}
+        >
           {done && (
             <svg viewBox="0 0 12 12" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
               <path d="M2.5 6.2 5 8.7 9.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -273,7 +362,11 @@ function TaskRow({
       </button>
 
       <button type="button" onClick={onSelect} className="min-h-10 min-w-0 flex-1 rounded-lg px-1.5 py-1.5 text-left transition-colors">
-        <div className={`text-sm leading-snug break-words ${done ? "text-slate-600 line-through dark:text-slate-400" : "font-medium text-slate-900 dark:text-slate-100"}`}>
+        <div
+          className={`text-[14px] leading-snug break-words ${
+            done ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"
+          }`}
+        >
           {task.title}
         </div>
         <TaskMetaRow task={task} done={done} list={list} taskTags={taskTags} />
@@ -295,9 +388,9 @@ function EmptyTasksState({
 }) {
   if (isSearching) {
     return (
-      <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-        <p className="text-sm font-medium text-slate-700 break-words dark:text-slate-300">没有找到匹配「{searchQuery.trim()}」的任务</p>
-        <button type="button" onClick={onClearSearch} className="min-h-10 rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
+      <div className="flex flex-col items-center justify-center gap-3 py-20 text-center">
+        <p className="text-sm font-medium text-[var(--text-primary)] break-words">没有找到匹配「{searchQuery.trim()}」的任务</p>
+        <button type="button" onClick={onClearSearch} className="tg-btn-secondary min-h-10 rounded-lg px-3.5 py-1.5 text-xs font-medium">
           清除搜索条件
         </button>
       </div>
@@ -305,17 +398,19 @@ function EmptyTasksState({
   }
   if (isCompletedView) {
     return (
-      <div className="flex flex-col items-center justify-center py-16 text-center">
-        <p className="text-sm font-medium text-slate-700 dark:text-slate-300">还没有已完成的任务</p>
-        <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">勾选完成任务后，它们会集中记录在这里</p>
+      <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
+        <CheckCircleIcon className="h-8 w-8 text-[var(--text-tertiary)]/60" />
+        <p className="text-sm font-medium text-[var(--text-primary)]">还没有已完成的任务</p>
+        <p className="text-xs text-[var(--text-secondary)]">勾选完成任务后，会按完成时间集中记录在这里</p>
       </div>
     );
   }
   return (
-    <div className="flex flex-col items-center justify-center py-16 text-center">
-      <p className="text-sm font-medium text-slate-700 dark:text-slate-300">这里还没有任务</p>
-      <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-        在上方输入框输入内容（支持 <span translate="no">!高 #标签 明天</span>）按回车即可新建
+    <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
+      <CheckCircleIcon className="h-8 w-8 text-[var(--text-tertiary)]/55" />
+      <p className="text-sm font-medium text-[var(--text-primary)]">这里还没有任务</p>
+      <p className="text-xs text-[var(--text-secondary)]">
+        在上方输入框直接录入（支持 <span translate="no" className="font-mono text-[11px]">!高 #标签 明天</span>）按回车创建
       </p>
     </div>
   );
@@ -325,12 +420,14 @@ export function TaskListPane(props: TaskListPaneProps) {
   const listMap = new Map(props.lists.map((l) => [l.id, l]));
   const tagMap = new Map(props.tags.map((t) => [t.id, t]));
   const isSearching = props.searchQuery.trim().length > 0;
+  const showQuickAdd = props.showInlineQuickAdd ?? (!isSearching && props.showCompletedToggle);
 
   return (
-    <section className="flex h-full min-w-0 flex-1 flex-col bg-white dark:bg-slate-950">
+    <section className="flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-surface)]">
       <TaskListHeader
         title={props.title}
         subtitle={props.subtitle}
+        taskCount={props.tasks.length}
         isSearching={isSearching}
         showCompletedToggle={props.showCompletedToggle}
         includeCompleted={props.includeCompleted}
@@ -341,30 +438,37 @@ export function TaskListPane(props: TaskListPaneProps) {
         onOpenSync={props.onOpenSync}
       />
 
-      {props.showCompletedToggle && (
-        <InlineQuickAddBar title={props.title} isTodayView={props.isTodayView} onQuickAddTask={props.onQuickAddTask} />
+      {showQuickAdd && (
+        <InlineQuickAddBar
+          viewKey={props.viewKey}
+          title={props.title}
+          isTodayView={props.isTodayView}
+          onQuickAddTask={props.onQuickAddTask}
+        />
       )}
 
-      <div className="flex-1 overflow-y-auto px-2 py-2 pb-24 md:px-4 md:pb-4">
-        {props.loading && props.tasks.length === 0 ? (
-          <div className="py-12 text-center text-sm text-slate-600 dark:text-slate-400">正在加载任务…</div>
-        ) : props.tasks.length === 0 ? (
-          <EmptyTasksState isSearching={isSearching} searchQuery={props.searchQuery} isCompletedView={props.isCompletedView} onClearSearch={props.onClearSearch} />
-        ) : (
-          <ul className="space-y-1">
-            {props.tasks.map((task) => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                selected={task.id === props.selectedTaskId}
-                list={task.listId ? listMap.get(task.listId) : undefined}
-                taskTags={(task.tagIds ?? []).map((id) => tagMap.get(id)).filter((t): t is Tag => Boolean(t))}
-                onSelect={() => props.onSelectTask(task.id)}
-                onToggleComplete={() => void props.onToggleComplete(task.id)}
-              />
-            ))}
-          </ul>
-        )}
+      <div className="flex-1 overflow-y-auto px-2 py-1.5 pb-24 md:px-6 md:pb-6">
+        <div className="mx-auto max-w-3xl">
+          {props.loading && props.tasks.length === 0 ? (
+            <div className="py-16 text-center text-sm text-[var(--text-secondary)]">正在加载任务…</div>
+          ) : props.tasks.length === 0 ? (
+            <EmptyTasksState isSearching={isSearching} searchQuery={props.searchQuery} isCompletedView={props.isCompletedView} onClearSearch={props.onClearSearch} />
+          ) : (
+            <ul className="divide-y divide-[var(--border-subtle)]">
+              {props.tasks.map((task) => (
+                <TaskRow
+                  key={task.id}
+                  task={task}
+                  selected={task.id === props.selectedTaskId}
+                  list={task.listId ? listMap.get(task.listId) : undefined}
+                  taskTags={(task.tagIds ?? []).map((id) => tagMap.get(id)).filter((t): t is Tag => Boolean(t))}
+                  onSelect={() => props.onSelectTask(task.id)}
+                  onToggleComplete={() => void props.onToggleComplete(task.id)}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
     </section>
   );

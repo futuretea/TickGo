@@ -28,16 +28,16 @@ export function MobileNav({
   const isPomodoroActive = !mobileDrawerOpen && navMode.kind === "pomodoro";
 
   const tabClass = (active: boolean) =>
-    `flex min-h-12 flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-medium transition-colors active:bg-slate-100 dark:active:bg-slate-800 ${
+    `flex min-h-12 flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-medium transition-colors active:bg-[var(--bg-active)] ${
       active
-        ? "text-indigo-700 dark:text-indigo-400"
-        : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+        ? "text-[var(--accent-text)]"
+        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
     }`;
 
   return (
     <nav
       aria-label="底部主导航"
-      className="safe-bottom grid grid-cols-4 border-t border-slate-200 bg-white md:hidden dark:border-slate-800 dark:bg-slate-950"
+      className="safe-bottom grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] md:hidden"
     >
       <button
         type="button"

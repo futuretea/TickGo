@@ -17,8 +17,7 @@ interface SyncAuthFormProps {
   onLogout?: () => Promise<void>;
 }
 
-const INPUT_CLASS =
-  "min-h-10 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-500 focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-400";
+const INPUT_CLASS = "tg-input min-h-10 w-full rounded-xl px-3 py-2 text-sm";
 
 function AuthModeHeader({
   isReauth,
@@ -31,7 +30,7 @@ function AuthModeHeader({
 }) {
   if (isReauth) {
     return (
-      <div role="alert" aria-live="assertive" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+      <div role="alert" aria-live="assertive" className="rounded-xl border border-amber-500/30 bg-[var(--status-warning-soft)] p-3 text-xs leading-relaxed text-[var(--status-warning-text)]">
         当前账号登录态已过期，请输入密码重新登录以恢复多端同步，或切换为纯本地模式。
       </div>
     );
@@ -39,11 +38,11 @@ function AuthModeHeader({
   const tabCls = (active: boolean) =>
     `min-h-9 rounded-lg py-1.5 transition-colors ${
       active
-        ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100"
-        : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100"
+        ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-control)]"
+        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
     }`;
   return (
-    <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 text-xs font-medium dark:bg-slate-800">
+    <div className="grid grid-cols-2 rounded-xl bg-[var(--bg-surface-muted)] p-1 text-xs font-medium">
       <button type="button" onClick={() => onModeChange("login")} aria-pressed={mode === "login"} className={tabCls(mode === "login")}>
         登录已有账号
       </button>
@@ -70,22 +69,22 @@ function AuthFields({
 
   return (
     <>
-      <div className="space-y-1">
-        <label htmlFor={urlId} className="block text-xs font-medium text-slate-700 dark:text-slate-300">自建后端地址</label>
-        <input id={urlId} name="serverUrl" type="url" autoComplete="url" spellCheck={false} required value={serverUrl} onChange={(e) => onServerUrlChange(e.target.value)} placeholder="https://todo.yourdomain.com…" className={INPUT_CLASS} />
+      <div className="space-y-1.5">
+        <label htmlFor={urlId} className="block text-xs font-medium text-[var(--text-secondary)]">自建后端地址</label>
+        <input id={urlId} name="serverUrl" type="url" autoComplete="url" spellCheck={false} required value={serverUrl} onChange={(e) => onServerUrlChange(e.target.value)} placeholder="https://todo.yourdomain.com" className={`${INPUT_CLASS} font-mono text-[13px]`} />
         {insecure && (
-          <p role="status" aria-live="polite" className="text-xs font-medium text-amber-800 dark:text-amber-300">
+          <p role="status" aria-live="polite" className="text-xs font-medium text-[var(--status-warning-text)]">
             警告：远端非本机地址使用明文 <span translate="no">HTTP</span>，强烈建议改用 <span translate="no">HTTPS</span>。
           </p>
         )}
       </div>
-      <div className="space-y-1">
-        <label htmlFor={emailId} className="block text-xs font-medium text-slate-700 dark:text-slate-300">邮箱</label>
-        <input id={emailId} name="email" type="email" autoComplete="email" spellCheck={false} required value={email} onChange={(e) => onEmailChange(e.target.value)} placeholder="you@example.com…" className={INPUT_CLASS} />
+      <div className="space-y-1.5">
+        <label htmlFor={emailId} className="block text-xs font-medium text-[var(--text-secondary)]">邮箱</label>
+        <input id={emailId} name="email" type="email" autoComplete="email" spellCheck={false} required value={email} onChange={(e) => onEmailChange(e.target.value)} placeholder="name@example.com" className={INPUT_CLASS} />
       </div>
-      <div className="space-y-1">
-        <label htmlFor={passwordId} className="block text-xs font-medium text-slate-700 dark:text-slate-300">密码（至少 8 位）</label>
-        <input id={passwordId} name="password" type="password" autoComplete={mode === "register" ? "new-password" : "current-password"} minLength={8} required value={password} onChange={(e) => onPasswordChange(e.target.value)} placeholder="请输入密码…" className={INPUT_CLASS} />
+      <div className="space-y-1.5">
+        <label htmlFor={passwordId} className="block text-xs font-medium text-[var(--text-secondary)]">密码（至少 8 位）</label>
+        <input id={passwordId} name="password" type="password" autoComplete={mode === "register" ? "new-password" : "current-password"} minLength={8} required value={password} onChange={(e) => onPasswordChange(e.target.value)} placeholder="输入账号密码" className={INPUT_CLASS} />
       </div>
     </>
   );
@@ -114,23 +113,23 @@ export function SyncAuthForm(props: SyncAuthFormProps) {
       />
 
       {props.err && (
-        <div role="alert" aria-live="assertive" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 break-words dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200">
+        <div role="alert" aria-live="assertive" className="rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] p-3 text-xs text-[var(--status-danger-text)] break-words">
           {props.err}
         </div>
       )}
 
-      <div className="flex flex-col gap-2">
-        <button type="submit" disabled={props.busy} className="min-h-11 w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50">
+      <div className="flex flex-col gap-2 pt-0.5">
+        <button type="submit" disabled={props.busy} className="tg-btn-primary min-h-11 w-full rounded-xl py-2.5 text-sm font-semibold disabled:opacity-50">
           {submitLabel}
         </button>
         {props.isReauth && props.onLogout && (
-          <button type="button" disabled={props.busy} onClick={() => void props.onLogout?.()} className="min-h-10 w-full rounded-xl border border-slate-200 bg-white py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">
+          <button type="button" disabled={props.busy} onClick={() => void props.onLogout?.()} className="tg-btn-secondary min-h-10 w-full rounded-xl py-2 text-xs font-medium disabled:opacity-50">
             暂不登录，切回纯本地模式
           </button>
         )}
       </div>
 
-      <p className="text-xs text-slate-600 dark:text-slate-400">
+      <p className="text-xs leading-relaxed text-[var(--text-tertiary)]">
         凭据仅存入系统安全钥匙串，登录后会自动合并并上传本地已有任务。
       </p>
     </form>

@@ -18,6 +18,7 @@ import {
   type TaskFilter,
   type TaskView,
 } from "../generated/mygo";
+import { formatUserError } from "../lib/errors";
 import { localTimezone } from "../lib/format";
 import type { NavMode } from "../lib/types";
 
@@ -42,7 +43,8 @@ export interface WorkspaceState {
   appInfo: AppInfo | null;
   loading: boolean;
   error: string | null;
-  setError: (msg: string | null) => void;
+  errorRetryable: boolean;
+  setError: (msg: string | null, retryable?: boolean) => void;
   toast: string | null;
   showToast: (msg: string) => void;
   dismissToast: () => void;
@@ -92,7 +94,7 @@ function buildTaskFilter(
     listId: !trimmed && navMode.kind === "tasks" ? navMode.listId : undefined,
     tagId: !trimmed && navMode.kind === "tasks" ? navMode.tagId : undefined,
     searchQuery: trimmed || undefined,
-    includeCompleted: baseView === "completed" ? true : includeCompleted,
+    includeCompleted: !trimmed && baseView === "completed" ? true : includeCompleted,
     nowMs,
     timezone: tz,
   };
@@ -237,7 +239,7 @@ function useSearchEffect(
   debouncedSearch: string,
   tz: string,
   setData: React.Dispatch<React.SetStateAction<WorkspaceData>>,
-  setError: (msg: string | null) => void
+  setError: (msg: string | null, retryable?: boolean) => void
 ) {
   useEffect(() => {
     if (!readyRef.current) return;
@@ -251,7 +253,7 @@ function useSearchEffect(
       })
       .catch((err) => {
         if (reqId !== queryReqIdRef.current) return;
-        setError(err instanceof Error ? `搜索任务失败：${err.message}` : "搜索任务失败，请重试。");
+        setError(formatUserError("搜索任务失败", err), true);
       });
   }, [readyRef, queryReqIdRef, navModeRef, includeCompletedRef, debouncedSearch, tz, setData, setError]);
 }
@@ -284,6 +286,17 @@ function useCoalescedRefresh(
   return scheduleRefresh;
 }
 
+function useWorkspaceError() {
+  const [state, setState] = useState<{ message: string | null; retryable: boolean }>({
+    message: null,
+    retryable: false,
+  });
+  const setError = useCallback((msg: string | null, retryable = false) => {
+    setState({ message: msg, retryable: Boolean(msg && retryable) });
+  }, []);
+  return { error: state.message, errorRetryable: state.retryable, setError };
+}
+
 export function useWorkspace(): WorkspaceState {
   const [navMode, setNavModeState] = useState<NavMode>({ kind: "tasks", view: "today" });
   const [searchQuery, setSearchQuery] = useState("");
@@ -291,7 +304,7 @@ export function useWorkspace(): WorkspaceState {
   const [includeCompleted, setIncludeCompleted] = useState(false);
   const [data, setData] = useState<WorkspaceData>(EMPTY_DATA);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { error, errorRetryable, setError } = useWorkspaceError();
 
   const tz = useMemo(() => localTimezone(), []);
   const { toast, showToast, dismissToast } = useToastMessage();
@@ -306,10 +319,14 @@ export function useWorkspace(): WorkspaceState {
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
 
-  const setNavMode = useCallback((mode: NavMode) => {
-    setNavModeState(mode);
-    setSearchQuery("");
-  }, []);
+  const setNavMode = useCallback(
+    (mode: NavMode) => {
+      setNavModeState(mode);
+      setSearchQuery("");
+      sel.selectTask(null);
+    },
+    [sel.selectTask]
+  );
 
   const loadWorkspace = useCallback(async () => {
     const reqId = ++workspaceReqIdRef.current;
@@ -326,20 +343,14 @@ export function useWorkspace(): WorkspaceState {
       setError(null);
       initialLoadedRef.current = true;
     } catch (err) {
-      if (reqId === workspaceReqIdRef.current) {
-        setError(err instanceof Error ? `加载工作区失败：${err.message}` : "加载工作区失败，请点击重试。");
-      }
+      if (reqId === workspaceReqIdRef.current) setError(formatUserError("加载工作区失败", err), true);
     } finally {
       if (reqId === workspaceReqIdRef.current) setLoading(false);
     }
-  }, [includeCompleted, navMode, tz]);
+  }, [includeCompleted, navMode, setError, tz]);
 
   const scheduleRefresh = useCoalescedRefresh(loadWorkspace, sel.loadDetail, sel.selectedTaskIdRef);
-
-  useEffect(() => {
-    void loadWorkspace();
-  }, [loadWorkspace]);
-
+  useEffect(() => { void loadWorkspace(); }, [loadWorkspace]);
   useSearchEffect(initialLoadedRef, queryReqIdRef, navModeRef, includeCompletedRef, debouncedSearch, tz, setData, setError);
   useWorkspaceSubscriptions(scheduleRefresh, setData);
 
@@ -353,7 +364,8 @@ export function useWorkspace(): WorkspaceState {
   return {
     navMode, setNavMode, searchQuery, setSearchQuery, includeCompleted, setIncludeCompleted,
     ...data, selectedTaskId: sel.selectedTaskId, selectTask: sel.selectTask, detail: sel.detail,
-    loading, error, setError, toast, showToast, dismissToast, selectedTaskIdRef: sel.selectedTaskIdRef,
+    loading, error, errorRetryable, setError,
+    toast, showToast, dismissToast, selectedTaskIdRef: sel.selectedTaskIdRef,
     scheduleRefresh, refreshNow: loadWorkspace, refreshDetailIfSelected: sel.refreshDetailIfSelected,
     setPomodoro, setSyncStatus,
   };

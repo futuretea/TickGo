@@ -45,21 +45,21 @@ function computeViewHeader(
   return VIEW_HEADERS[navMode.view] ?? { title: "" };
 }
 
-function useCompactViewport(): boolean {
-  const [compact, setCompact] = useState(() =>
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(max-width: 1023px)").matches
+      ? window.matchMedia(query).matches
       : false
   );
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mql = window.matchMedia("(max-width: 1023px)");
-    const update = () => setCompact(mql.matches);
+    const mql = window.matchMedia(query);
+    const update = () => setMatches(mql.matches);
     update();
     mql.addEventListener("change", update);
     return () => mql.removeEventListener("change", update);
-  }, []);
-  return compact;
+  }, [query]);
+  return matches;
 }
 
 export function App() {
@@ -108,6 +108,7 @@ function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }:
         snapshot={ws.pomodoro}
         stats={ws.focusStats}
         tasks={ws.allActiveTasks}
+        knownTasks={ws.tasks}
         syncStatus={ws.syncStatus}
         onStartFocus={(id, min) => mut.runPomodoroAction("启动番茄专注失败", () => PomodoroService.startFocus(id, min))}
         onStartBreak={(long) => mut.runPomodoroAction("开始休息失败", () => PomodoroService.startBreak(long))}
@@ -120,8 +121,14 @@ function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }:
     );
   }
   const taskView = !isSearching && ws.navMode.kind === "tasks" ? ws.navMode.view : null;
+  const viewKey = isSearching
+    ? "search"
+    : ws.navMode.kind === "tasks"
+      ? `${ws.navMode.view}:${ws.navMode.listId ?? ""}:${ws.navMode.tagId ?? ""}`
+      : ws.navMode.kind;
   return (
     <TaskListPane
+      viewKey={viewKey}
       title={viewHeader.title}
       subtitle={viewHeader.subtitle}
       isTodayView={taskView === "today"}
@@ -133,7 +140,8 @@ function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }:
       tags={ws.tags}
       selectedTaskId={ws.selectedTaskId}
       includeCompleted={ws.includeCompleted}
-      showCompletedToggle={taskView !== null && taskView !== "completed"}
+      showCompletedToggle={isSearching || (taskView !== null && taskView !== "completed")}
+      showInlineQuickAdd={!isSearching && taskView !== null && taskView !== "completed"}
       loading={ws.loading}
       syncStatus={ws.syncStatus}
       onToggleIncludeCompleted={() => ws.setIncludeCompleted(!ws.includeCompleted)}
@@ -159,7 +167,7 @@ function MobileDrawerDialog({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-40 flex bg-black/45 md:hidden"
+      className="fixed inset-0 z-[var(--z-drawer)] flex bg-[var(--bg-scrim)] backdrop-blur-[1px] md:hidden"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -170,7 +178,7 @@ function MobileDrawerDialog({
         aria-modal="true"
         aria-label="导航菜单"
         tabIndex={-1}
-        className="safe-top safe-bottom h-full w-72 max-w-[85vw] bg-slate-100 shadow-2xl dark:bg-slate-900"
+        className="safe-top safe-bottom h-full w-72 max-w-[85vw] bg-[var(--bg-sidebar)] shadow-[var(--shadow-floating)]"
       >
         {children}
       </div>
@@ -203,35 +211,66 @@ function DetailPaneHost({
       aria-modal="true"
       aria-label="任务详情"
       tabIndex={-1}
-      className="safe-top safe-bottom fixed inset-0 z-30 flex bg-white dark:bg-slate-950"
+      className="safe-top safe-bottom fixed inset-0 z-[var(--z-detail-overlay)] flex bg-[var(--bg-surface)]"
     >
       {children}
     </div>
   );
 }
 
-function MainWorkspace() {
-  const ws = useWorkspace();
-  const isCompact = useCompactViewport();
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [quickAddOpen, setQuickAddOpen] = useState(false);
-  const [syncOpen, setSyncOpen] = useState(false);
-  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
-  const [confirmBusy, setConfirmBusy] = useState(false);
+interface WorkspaceOverlaysProps {
+  ws: WorkspaceState;
+  mut: ReturnType<typeof useWorkspaceMutations>;
+  viewTitle: string;
+  showFab: boolean;
+  drawerOpen: boolean;
+  quickAddOpen: boolean;
+  syncOpen: boolean;
+  confirmReq: ConfirmRequest | null;
+  confirmBusy: boolean;
+  onOpenDrawer: () => void;
+  onCloseDrawer: () => void;
+  onOpenQuickAdd: () => void;
+  onCloseQuickAdd: () => void;
+  onCloseSync: () => void;
+  onCancelConfirm: () => void;
+  onConfirmAction: () => void;
+}
 
-  const mut = useWorkspaceMutations(ws, setConfirmReq);
-  const viewHeader = computeViewHeader(ws.navMode, ws.searchQuery, ws.lists, ws.tags);
-  const isSearching = ws.searchQuery.trim().length > 0;
-  const showDetailPane =
-    isSearching || ws.navMode.kind === "tasks" || (ws.navMode.kind === "quadrant" && Boolean(ws.detail));
-  const canQuickAddInView = !isSearching && ws.navMode.kind === "tasks" && ws.navMode.view !== "completed";
-  const showFab = canQuickAddInView && !(isCompact && Boolean(ws.detail));
+function WorkspaceOverlays(props: WorkspaceOverlaysProps) {
+  const { ws, mut } = props;
+  const goNav = (mode: NavMode) => {
+    props.onCloseDrawer();
+    ws.setNavMode(mode);
+  };
+  return (
+    <>
+      {props.showFab && (
+        <button type="button" onClick={props.onOpenQuickAdd} aria-label="快速添加任务" className="tg-btn-primary fab-safe-bottom fixed right-4 z-[var(--z-fab)] flex h-14 w-14 items-center justify-center rounded-full shadow-[var(--shadow-floating)] md:hidden">
+          <PlusIcon className="h-6 w-6" />
+        </button>
+      )}
+      <MobileNav navMode={ws.navMode} mobileDrawerOpen={props.drawerOpen} pomodoro={ws.pomodoro} onSelectToday={() => goNav({ kind: "tasks", view: "today" })} onOpenDrawer={props.onOpenDrawer} onSelectQuadrant={() => goNav({ kind: "quadrant" })} onSelectPomodoro={() => goNav({ kind: "pomodoro" })} />
+      <MobileQuickAddSheet open={props.quickAddOpen} contextLabel={props.viewTitle || "收集箱"} onClose={props.onCloseQuickAdd} onQuickAdd={(raw) => mut.quickAddTask(raw)} />
+      <SyncModal open={props.syncOpen} status={ws.syncStatus} onClose={props.onCloseSync} onLogin={mut.syncLogin} onRegister={mut.syncRegister} onSyncNow={mut.syncNow} onLogout={mut.syncLogout} />
+      <ConfirmDialog request={props.confirmReq} busy={props.confirmBusy} onCancel={props.onCancelConfirm} onConfirm={props.onConfirmAction} />
+      <ToastBanner error={ws.error} toast={ws.toast} onDismissError={() => ws.setError(null)} onRetry={ws.errorRetryable ? () => void ws.refreshNow() : undefined} onDismissToast={ws.dismissToast} />
+    </>
+  );
+}
 
-  useEffect(() => {
-    if (!canQuickAddInView) setQuickAddOpen(false);
-  }, [canQuickAddInView]);
-
-  const sidebarEl = (onCloseMobile?: () => void) => (
+function WorkspaceSidebar({
+  ws,
+  mut,
+  onOpenSync,
+  onCloseMobile,
+}: {
+  ws: WorkspaceState;
+  mut: ReturnType<typeof useWorkspaceMutations>;
+  onOpenSync: () => void;
+  onCloseMobile?: () => void;
+}) {
+  return (
     <Sidebar
       navMode={ws.navMode}
       onSelectNav={ws.setNavMode}
@@ -242,7 +281,7 @@ function MainWorkspace() {
       tags={ws.tags}
       pomodoro={ws.pomodoro}
       syncStatus={ws.syncStatus}
-      onOpenSync={() => setSyncOpen(true)}
+      onOpenSync={onOpenSync}
       onCreateList={mut.createList}
       onUpdateList={mut.updateList}
       onRequestDeleteList={mut.deleteListConfirmed}
@@ -252,34 +291,74 @@ function MainWorkspace() {
       onCloseMobile={onCloseMobile}
     />
   );
+}
+
+function MainWorkspace() {
+  const ws = useWorkspace();
+  const isCompact = useMediaQuery("(max-width: 1023px)");
+  const isDesktopSidebar = useMediaQuery("(min-width: 768px)");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const mut = useWorkspaceMutations(ws, setConfirmReq);
+  const viewHeader = computeViewHeader(ws.navMode, ws.searchQuery, ws.lists, ws.tags);
+  const isSearching = ws.searchQuery.trim().length > 0;
+  const hasDetail = Boolean(ws.detail);
+  const showDetailPane = hasDetail && (isSearching || ws.navMode.kind !== "pomodoro");
+  const canQuickAddInView = !isSearching && ws.navMode.kind === "tasks" && ws.navMode.view !== "completed";
+
+  useEffect(() => {
+    if (!canQuickAddInView) setQuickAddOpen(false);
+  }, [canQuickAddInView]);
+
+  useEffect(() => {
+    if (isDesktopSidebar) {
+      setDrawerOpen(false);
+      setQuickAddOpen(false);
+    }
+  }, [isDesktopSidebar]);
+
+  const runConfirm = async () => {
+    if (!confirmReq || confirmBusy) return;
+    setConfirmBusy(true);
+    try {
+      await confirmReq.onConfirm();
+      setConfirmReq(null);
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
 
   return (
-    <div className="safe-top flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-indigo-600 focus:px-3 focus:py-2 focus:text-xs focus:font-medium focus:text-white">
+    <div className="safe-top flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-[var(--accent)] focus:px-3 focus:py-2 focus:text-xs focus:font-medium focus:text-white">
         跳到主内容
       </a>
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="hidden h-full md:flex">{sidebarEl()}</div>
+        <div className="hidden h-full md:flex">
+          <WorkspaceSidebar ws={ws} mut={mut} onOpenSync={() => setSyncOpen(true)} />
+        </div>
         <MobileDrawerDialog open={drawerOpen} onClose={() => setDrawerOpen(false)}>
-          {sidebarEl(() => setDrawerOpen(false))}
+          <WorkspaceSidebar ws={ws} mut={mut} onOpenSync={() => setSyncOpen(true)} onCloseMobile={() => setDrawerOpen(false)} />
         </MobileDrawerDialog>
         <main id="main-content" className="flex min-w-0 flex-1 overflow-hidden">
           <WorkspaceMainContent ws={ws} mut={mut} viewHeader={viewHeader} onOpenDrawer={() => setDrawerOpen(true)} onOpenSync={() => setSyncOpen(true)} />
         </main>
-        <DetailPaneHost showDetailPane={showDetailPane} isCompact={isCompact} hasDetail={Boolean(ws.detail)} onClose={() => ws.selectTask(null)}>
+        <DetailPaneHost showDetailPane={showDetailPane} isCompact={isCompact} hasDetail={hasDetail} onClose={() => ws.selectTask(null)}>
           <TaskDetailPane detail={ws.detail} lists={ws.lists} tags={ws.tags} onClose={() => ws.selectTask(null)} onUpdateTask={mut.updateTask} onToggleComplete={mut.toggleComplete} onRequestDeleteTask={mut.deleteTaskConfirmed} onSetTags={mut.setTaskTags} onCreateTag={mut.createTag} onCreateSubtask={mut.createSubtask} onToggleSubtask={mut.toggleSubtask} onUpdateSubtaskTitle={mut.updateSubtaskTitle} onRequestDeleteSubtask={mut.deleteSubtaskConfirmed} onStartFocus={(id) => mut.startFocusForTask(id)} />
         </DetailPaneHost>
       </div>
-      {showFab && (
-        <button type="button" onClick={() => setQuickAddOpen(true)} aria-label="快速添加任务" className="fab-safe-bottom fixed right-4 z-20 flex h-14 w-14 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg shadow-indigo-600/30 transition-transform hover:bg-indigo-700 active:scale-95 md:hidden">
-          <PlusIcon className="h-6 w-6" />
-        </button>
-      )}
-      <MobileNav navMode={ws.navMode} mobileDrawerOpen={drawerOpen} pomodoro={ws.pomodoro} onSelectToday={() => { setDrawerOpen(false); ws.setNavMode({ kind: "tasks", view: "today" }); }} onOpenDrawer={() => setDrawerOpen(true)} onSelectQuadrant={() => { setDrawerOpen(false); ws.setNavMode({ kind: "quadrant" }); }} onSelectPomodoro={() => { setDrawerOpen(false); ws.setNavMode({ kind: "pomodoro" }); }} />
-      <MobileQuickAddSheet open={quickAddOpen} contextLabel={viewHeader.title || "收集箱"} onClose={() => setQuickAddOpen(false)} onQuickAdd={(raw) => mut.quickAddTask(raw)} />
-      <SyncModal open={syncOpen} status={ws.syncStatus} onClose={() => setSyncOpen(false)} onLogin={mut.syncLogin} onRegister={mut.syncRegister} onSyncNow={mut.syncNow} onLogout={mut.syncLogout} />
-      <ConfirmDialog request={confirmReq} busy={confirmBusy} onCancel={() => { if (!confirmBusy) setConfirmReq(null); }} onConfirm={async () => { if (!confirmReq || confirmBusy) return; setConfirmBusy(true); try { await confirmReq.onConfirm(); setConfirmReq(null); } finally { setConfirmBusy(false); } }} />
-      <ToastBanner error={ws.error} toast={ws.toast} onDismissError={() => ws.setError(null)} onRetry={() => void ws.refreshNow()} onDismissToast={ws.dismissToast} />
+      <WorkspaceOverlays
+        ws={ws} mut={mut} viewTitle={viewHeader.title} showFab={canQuickAddInView && !(isCompact && hasDetail)}
+        drawerOpen={drawerOpen} quickAddOpen={quickAddOpen} syncOpen={syncOpen} confirmReq={confirmReq} confirmBusy={confirmBusy}
+        onOpenDrawer={() => setDrawerOpen(true)} onCloseDrawer={() => setDrawerOpen(false)}
+        onOpenQuickAdd={() => setQuickAddOpen(true)} onCloseQuickAdd={() => setQuickAddOpen(false)}
+        onCloseSync={() => setSyncOpen(false)} onCancelConfirm={() => { if (!confirmBusy) setConfirmReq(null); }}
+        onConfirmAction={() => void runConfirm()}
+      />
     </div>
   );
 }

@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { TaskService } from "../../generated/mygo";
+import { PlusIcon } from "../../components/Icons";
+import { formatUserError } from "../../lib/errors";
 import { isIMEComposing, localTimezone } from "../../lib/format";
+import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 
 function useQuickAddPanelWindow(
   inputRef: RefObject<HTMLInputElement | null>,
@@ -37,6 +40,52 @@ function useQuickAddPanelWindow(
   }, [inputRef]);
 }
 
+function QuickAddFooter({ raw, error }: { raw: string; error: string | null }) {
+  if (error) {
+    return (
+      <div role="alert" aria-live="assertive" className="truncate text-xs font-medium text-[var(--status-danger-text)]">
+        {error}
+      </div>
+    );
+  }
+  const parsed = parseQuickAddPreview(raw);
+  const hasPreview = Boolean(parsed.priorityLabel || parsed.dueLabel || parsed.tags.length > 0);
+  if (hasPreview) {
+    return (
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+          {parsed.priorityLabel && (
+            <span className="shrink-0 rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
+              {parsed.priorityLabel}
+            </span>
+          )}
+          {parsed.dueLabel && (
+            <span className="shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-text)]">
+              {parsed.dueLabel}
+            </span>
+          )}
+          {parsed.tags.slice(0, 3).map((t) => (
+            <span key={t} className="truncate rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+              #{t}
+            </span>
+          ))}
+        </div>
+        <span translate="no" className="shrink-0 text-[11px] text-[var(--text-tertiary)]">
+          Esc 关闭 · Enter 保存
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-tertiary)]">
+      <span>
+        支持语法：<span translate="no" className="font-mono text-[11px]">!高 / !中 / !低 · #标签 · 今天 / 明天 / 后天 / 下周</span>
+      </span>
+      <span translate="no" className="text-[11px]">Esc 关闭 · Enter 保存</span>
+    </div>
+  );
+}
+
 export function QuickAddPanel() {
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
@@ -61,48 +110,41 @@ export function QuickAddPanel() {
       setText("");
       await TaskService.hideQuickAdd();
     } catch (err) {
-      setError(err instanceof Error ? `保存失败：${err.message}` : "保存任务失败，请重试。");
+      setError(formatUserError("保存失败", err));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="flex h-screen w-screen flex-col justify-between bg-white p-4 text-slate-900 dark:bg-slate-900 dark:text-slate-100">
+    <div className="flex h-screen w-screen flex-col justify-between overflow-hidden bg-[var(--bg-floating)] p-3.5 text-[var(--text-primary)]">
       <form onSubmit={handleSubmit} className="flex items-center gap-2">
-        <input
-          ref={inputRef}
-          type="text"
-          name="desktopQuickAdd"
-          autoComplete="off"
-          aria-label="快速记录任务"
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            if (error) setError(null);
-          }}
-          placeholder="快速记录任务，例如：准备周报 !高 #工作 明天…"
-          className="min-h-11 min-w-0 flex-1 rounded-xl border border-indigo-400 bg-slate-50 px-3.5 py-2.5 text-base text-slate-900 placeholder:text-slate-500 focus:border-indigo-600 focus:bg-white focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-indigo-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-400"
-        />
+        <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-1 transition-[border-color,background-color,box-shadow] focus-within:border-[var(--accent-focus)] focus-within:bg-[var(--bg-surface)] focus-within:ring-2 focus-within:ring-[var(--accent-soft-hover)]">
+          <PlusIcon className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+          <input
+            ref={inputRef}
+            type="text"
+            name="desktopQuickAdd"
+            autoComplete="off"
+            aria-label="快速记录任务"
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="快速记录任务，例如：准备周报 !高 #工作 明天…"
+            className="min-h-10 min-w-0 flex-1 bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
+          />
+        </div>
         <button
           type="submit"
           disabled={saving}
-          className="min-h-11 shrink-0 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50"
+          className="tg-btn-primary min-h-11 shrink-0 rounded-xl px-4 py-2 text-sm font-semibold disabled:opacity-50"
         >
           {saving ? "保存中…" : "保存"}
         </button>
       </form>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-        <span>
-          支持语法：<span translate="no">!高 / !中 / !低 · #标签 · 今天 / 明天 / 后天 / 下周</span>
-        </span>
-        <span translate="no">Esc 关闭 · Enter 保存</span>
-      </div>
-      {error && (
-        <div role="alert" aria-live="assertive" className="text-xs font-medium text-rose-700 dark:text-rose-400">
-          {error}
-        </div>
-      )}
+      <QuickAddFooter raw={text} error={error} />
     </div>
   );
 }
