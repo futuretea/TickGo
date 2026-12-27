@@ -13,6 +13,7 @@ import (
 	"github.com/futuretea/tickgo/internal/client/reminder"
 	"github.com/futuretea/tickgo/internal/client/service"
 	"github.com/futuretea/tickgo/internal/client/store"
+	"github.com/futuretea/tickgo/internal/client/syncer"
 	"github.com/futuretea/tickgo/internal/domain"
 )
 
@@ -36,6 +37,22 @@ func main() {
 		log.Fatalf("open local store: %v", err)
 	}
 
+	secretPrefix := ""
+	if dataDirOverride != "" {
+		secretPrefix = localStore.DeviceID()
+	}
+	syncEngine := syncer.New(appCtx, localStore, syncer.NewKeychainSecrets(secretPrefix), syncer.Callbacks{
+		OnStatusChange: func(st syncer.Status) {
+			_ = service.SyncStatusChanged.Broadcast(st)
+		},
+		OnDataApplied: func(_ int) {
+			_ = service.DataChanged.Broadcast(service.DataChangedEvent{
+				Scope: "sync",
+				AtMs:  time.Now().UnixMilli(),
+			})
+		},
+	})
+
 	shell := platform.NewShell()
 	pomoEngine := pomodoro.NewEngine(pomodoro.DefaultConfig(), nil, pomodoro.Callbacks{
 		OnChange: func(snap pomodoro.Snapshot) {
@@ -47,6 +64,7 @@ func main() {
 				log.Printf("save focus session: %v", err)
 				return
 			}
+			syncEngine.NotifyLocalChange()
 			_ = service.DataChanged.Broadcast(service.DataChangedEvent{
 				Scope: "focus",
 				AtMs:  time.Now().UnixMilli(),
@@ -68,19 +86,33 @@ func main() {
 
 	remSched := reminder.NewScheduler(localStore, shell.Notify, 15*time.Second, nil)
 
+	offNet := mygo.Network.OnChanged(func(st mygo.NetworkStatus) {
+		if st.Online {
+			syncEngine.WakeReconnect()
+		}
+	})
+	offActive := mygo.App.OnDidBecomeActive(func() {
+		syncEngine.WakeReconnect()
+	})
+
 	mygo.App.OnQuit(func() {
+		offNet()
+		offActive()
 		cancelApp()
+		syncEngine.Close()
 		remSched.Close()
 		pomoEngine.Close()
 		shell.Close()
 		_ = localStore.Close()
 	})
 
+	notifyMutated := syncEngine.NotifyLocalChange
 	mygo.Bind(service.NewAppService(localStore, appVersion))
-	mygo.Bind(service.NewTaskService(localStore, shell))
-	mygo.Bind(service.NewListService(localStore))
-	mygo.Bind(service.NewTagService(localStore))
+	mygo.Bind(service.NewTaskService(localStore, shell, notifyMutated))
+	mygo.Bind(service.NewListService(localStore, notifyMutated))
+	mygo.Bind(service.NewTagService(localStore, notifyMutated))
 	mygo.Bind(service.NewPomodoroService(pomoEngine, localStore))
+	mygo.Bind(service.NewSyncService(syncEngine))
 
 	var mainWin *mygo.Window
 	mygo.App.OnSecondInstance(func([]string, string) {
@@ -105,6 +137,7 @@ func main() {
 		shell.Setup(mainWin, pomoEngine)
 		go pomoEngine.RunTicker()
 		go remSched.Run(appCtx)
+		go syncEngine.Run(appCtx)
 	})
 
 	if err := mygo.App.Run(); err != nil {

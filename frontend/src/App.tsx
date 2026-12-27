@@ -4,6 +4,7 @@ import { PomodoroView } from "./features/pomodoro/PomodoroView";
 import { QuadrantView } from "./features/quadrant/QuadrantView";
 import { QuickAddPanel } from "./features/quickadd/QuickAddPanel";
 import { Sidebar, type NavSelection } from "./features/sidebar/Sidebar";
+import { SyncModal } from "./features/sync/SyncModal";
 import { TaskDetailPane } from "./features/tasks/TaskDetailPane";
 import { TaskListPane } from "./features/tasks/TaskListPane";
 import { endOfDayMs, localTimezone } from "./lib/format";
@@ -12,6 +13,7 @@ import {
   events,
   ListService,
   PomodoroService,
+  SyncService,
   TagService,
   TaskService,
   type FocusStats,
@@ -20,6 +22,7 @@ import {
   type SidebarCounts,
   type SmartView,
   type Snapshot,
+  type Status as SyncStatus,
   type Tag,
   type TaskDetail,
   type TaskUpdateInput,
@@ -46,6 +49,8 @@ function MainWorkspace() {
 
   const [pomodoro, setPomodoro] = useState<Snapshot | null>(null);
   const [focusStats, setFocusStats] = useState<FocusStats | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [detail, setDetail] = useState<TaskDetail | null>(null);
@@ -65,7 +70,7 @@ function MainWorkspace() {
           ? "all"
           : selection.view;
 
-      const [nextLists, nextTags, nextCounts, nextTasks, appInfo, nextPomo, nextFocus] =
+      const [nextLists, nextTags, nextCounts, nextTasks, appInfo, nextPomo, nextFocus, nextSync] =
         await Promise.all([
           ListService.list(),
           TagService.list(),
@@ -86,6 +91,7 @@ function MainWorkspace() {
           AppService.info(),
           PomodoroService.state(),
           PomodoroService.stats(nowMs, tz),
+          SyncService.status(),
         ]);
 
       setLists(nextLists);
@@ -95,6 +101,7 @@ function MainWorkspace() {
       setPendingOutbox(appInfo.stats.pendingOutbox);
       setPomodoro(nextPomo);
       setFocusStats(nextFocus);
+      setSyncStatus(nextSync);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -132,9 +139,14 @@ function MainWorkspace() {
     const offPomo = events.pomodoroTick.on((snap) => {
       setPomodoro(snap);
     });
+    const offSync = events.syncStatus.on((st) => {
+      setSyncStatus(st);
+      setPendingOutbox(st.pendingCount);
+    });
     return () => {
       offData();
       offPomo();
+      offSync();
     };
   }, [loadDetail, loadWorkspace, selectedTaskId]);
 
@@ -262,6 +274,11 @@ function MainWorkspace() {
       counts={counts}
       pendingOutbox={pendingOutbox}
       pomodoro={pomodoro}
+      syncStatus={syncStatus}
+      onOpenSync={() => {
+        setMobileDrawerOpen(false);
+        setSyncModalOpen(true);
+      }}
       onCreateList={async (name, color) => {
         const created = await ListService.create({ name, color });
         setSelection({ view: "list", listId: created.id });
@@ -454,6 +471,27 @@ function MainWorkspace() {
           {pomodoro && pomodoro.state !== "idle" ? pomodoro.trayText : "番茄钟"}
         </button>
       </nav>
+      <SyncModal
+        open={syncModalOpen}
+        status={syncStatus}
+        onClose={() => setSyncModalOpen(false)}
+        onLogin={async (url, email, password) => {
+          setSyncStatus(await SyncService.login(url, email, password));
+          await loadWorkspace();
+        }}
+        onRegister={async (url, email, password) => {
+          setSyncStatus(await SyncService.register(url, email, password));
+          await loadWorkspace();
+        }}
+        onSyncNow={async () => {
+          setSyncStatus(await SyncService.syncNow());
+          await loadWorkspace();
+        }}
+        onLogout={async () => {
+          setSyncStatus(await SyncService.logout());
+          await loadWorkspace();
+        }}
+      />
     </div>
   );
 }

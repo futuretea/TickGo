@@ -25,13 +25,26 @@ func TestAppAndDomainServicesEndToEnd(t *testing.T) {
 	}
 	defer srvStore.Close()
 
-	httpSrv := httptest.NewServer(api.New(srvStore, "0.1.0-test"))
+	secret, err := srvStore.EnsureJWTSecret(ctx)
+	if err != nil {
+		t.Fatalf("EnsureJWTSecret: %v", err)
+	}
+	handler, err := api.New(srvStore, api.Config{
+		Version:           "0.1.0-test",
+		AllowRegistration: true,
+		JWTSecret:         secret,
+		DisableRateLimit:  true,
+	})
+	if err != nil {
+		t.Fatalf("api.New: %v", err)
+	}
+	httpSrv := httptest.NewServer(handler)
 	defer httpSrv.Close()
 
 	appSvc := NewAppService(clientStore, "0.1.0-test")
-	listSvc := NewListService(clientStore)
-	tagSvc := NewTagService(clientStore)
-	taskSvc := NewTaskService(clientStore, nil)
+	listSvc := NewListService(clientStore, nil)
+	tagSvc := NewTagService(clientStore, nil)
+	taskSvc := NewTaskService(clientStore, nil, nil)
 
 	list, err := listSvc.Create(ctx, store.ListInput{Name: "Personal"})
 	if err != nil {

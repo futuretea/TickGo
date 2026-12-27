@@ -1,0 +1,261 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/futuretea/tickgo/internal/domain"
+)
+
+var (
+	// ErrUserExists indicates an account with the normalized email already exists.
+	ErrUserExists = errors.New("user already exists")
+	// ErrNotFound indicates a requested record does not exist.
+	ErrNotFound = errors.New("record not found")
+	// ErrInvalidSession indicates an expired, missing, or revoked refresh session.
+	ErrInvalidSession = errors.New("invalid or expired session")
+	// ErrTokenReuse indicates a previously rotated refresh token was replayed.
+	ErrTokenReuse = errors.New("refresh token reuse detected")
+)
+
+// User represents a persisted account on the sync server.
+type User struct {
+	ID           string
+	Email        string
+	PasswordHash string
+	CreatedAtMs  int64
+}
+
+// Session represents a device refresh-token session row.
+type Session struct {
+	ID               string
+	UserID           string
+	DeviceID         string
+	FamilyID         string
+	RefreshTokenHash string
+	ExpiresAtMs      int64
+	RevokedAtMs      *int64
+	CreatedAtMs      int64
+}
+
+// EnsureJWTSecret returns a persistent 32-byte signing key stored in server_meta,
+// generating one cryptographically on first boot when no env secret is supplied.
+func (s *Store) EnsureJWTSecret(ctx context.Context) ([]byte, error) {
+	var rawHex string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM server_meta WHERE key = 'jwt_secret'").Scan(&rawHex)
+	if err == nil {
+		b, decErr := hex.DecodeString(rawHex)
+		if decErr == nil && len(b) >= 32 {
+			return b, nil
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("read jwt_secret: %w", err)
+	}
+
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, fmt.Errorf("generate jwt secret: %w", err)
+	}
+	encoded := hex.EncodeToString(secret)
+	if _, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO server_meta (key, value) VALUES ('jwt_secret', ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		encoded,
+	); err != nil {
+		return nil, fmt.Errorf("persist jwt_secret: %w", err)
+	}
+	return secret, nil
+}
+
+// CreateUser registers a new account with a normalized email and Argon2id password hash.
+func (s *Store) CreateUser(ctx context.Context, email, passwordHash string) (User, error) {
+	now := time.Now().UnixMilli()
+	u := User{
+		ID:           domain.NewIDAt(time.UnixMilli(now)),
+		Email:        email,
+		PasswordHash: passwordHash,
+		CreatedAtMs:  now,
+	}
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO users (id, email, password_hash, created_at_ms) VALUES (?, ?, ?, ?)`,
+		u.ID, u.Email, u.PasswordHash, u.CreatedAtMs,
+	)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return User{}, ErrUserExists
+		}
+		return User{}, fmt.Errorf("insert user: %w", err)
+	}
+	return u, nil
+}
+
+// GetUserByEmail fetches a user account by normalized email.
+func (s *Store) GetUserByEmail(ctx context.Context, email string) (User, error) {
+	var u User
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT id, email, password_hash, created_at_ms FROM users WHERE email = ?`,
+		email,
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.CreatedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	return u, err
+}
+
+// GetUserByID fetches a user account by ID.
+func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
+	var u User
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT id, email, password_hash, created_at_ms FROM users WHERE id = ?`,
+		id,
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.CreatedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	return u, err
+}
+
+// CreateSession stores a newly issued hashed refresh token inside a fresh session family.
+func (s *Store) CreateSession(ctx context.Context, userID, deviceID, refreshHash string, expiresAtMs int64) (Session, error) {
+	now := time.Now().UnixMilli()
+	sess := Session{
+		ID:               domain.NewIDAt(time.UnixMilli(now)),
+		UserID:           userID,
+		DeviceID:         deviceID,
+		FamilyID:         domain.NewIDAt(time.UnixMilli(now)),
+		RefreshTokenHash: refreshHash,
+		ExpiresAtMs:      expiresAtMs,
+		CreatedAtMs:      now,
+	}
+	if _, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO sessions (id, user_id, device_id, family_id, refresh_token_hash, expires_at_ms, revoked_at_ms, created_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+		sess.ID, sess.UserID, sess.DeviceID, sess.FamilyID, sess.RefreshTokenHash, sess.ExpiresAtMs, sess.CreatedAtMs,
+	); err != nil {
+		return Session{}, fmt.Errorf("create session: %w", err)
+	}
+	return sess, nil
+}
+
+// RotateSession validates oldHash, revokes it, and inserts newHash atomically.
+// Presenting an already-revoked token revokes the entire session family and returns ErrTokenReuse.
+func (s *Store) RotateSession(ctx context.Context, oldHash, newHash, deviceID string, nowMs, newExpiresAtMs int64) (Session, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Session{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existing Session
+	var revoked sql.NullInt64
+	err = tx.QueryRowContext(
+		ctx,
+		`SELECT id, user_id, device_id, family_id, refresh_token_hash, expires_at_ms, revoked_at_ms, created_at_ms
+		FROM sessions WHERE refresh_token_hash = ?`,
+		oldHash,
+	).Scan(
+		&existing.ID, &existing.UserID, &existing.DeviceID, &existing.FamilyID,
+		&existing.RefreshTokenHash, &existing.ExpiresAtMs, &revoked, &existing.CreatedAtMs,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, ErrInvalidSession
+	}
+	if err != nil {
+		return Session{}, err
+	}
+
+	if revoked.Valid {
+		// Replay of a rotated refresh token: revoke the entire family immediately.
+		if existing.FamilyID != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE family_id = ? AND revoked_at_ms IS NULL`, nowMs, existing.FamilyID); err != nil {
+				return Session{}, err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL`, nowMs, existing.UserID, existing.DeviceID); err != nil {
+				return Session{}, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return Session{}, err
+		}
+		return existing, ErrTokenReuse
+	}
+
+	if existing.ExpiresAtMs <= nowMs {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE id = ?`, nowMs, existing.ID); err != nil {
+			return Session{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Session{}, err
+		}
+		return Session{}, ErrInvalidSession
+	}
+	if deviceID == "" || existing.DeviceID == "" || deviceID != existing.DeviceID {
+		return Session{}, ErrInvalidSession
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE id = ?`, nowMs, existing.ID); err != nil {
+		return Session{}, err
+	}
+
+	family := existing.FamilyID
+	if family == "" {
+		family = domain.NewIDAt(time.UnixMilli(nowMs))
+	}
+	next := Session{
+		ID:               domain.NewIDAt(time.UnixMilli(nowMs)),
+		UserID:           existing.UserID,
+		DeviceID:         existing.DeviceID,
+		FamilyID:         family,
+		RefreshTokenHash: newHash,
+		ExpiresAtMs:      newExpiresAtMs,
+		CreatedAtMs:      nowMs,
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO sessions (id, user_id, device_id, family_id, refresh_token_hash, expires_at_ms, revoked_at_ms, created_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+		next.ID, next.UserID, next.DeviceID, next.FamilyID, next.RefreshTokenHash, next.ExpiresAtMs, next.CreatedAtMs,
+	); err != nil {
+		return Session{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Session{}, err
+	}
+	return next, nil
+}
+
+// RevokeSessionByHash revokes the session family matching the presented refresh token hash
+// and returns the associated (userID, deviceID) so live sockets can be evicted.
+func (s *Store) RevokeSessionByHash(ctx context.Context, refreshHash string) (userID, deviceID string, err error) {
+	now := time.Now().UnixMilli()
+	var familyID string
+	err = s.db.QueryRowContext(
+		ctx,
+		`SELECT user_id, device_id, family_id FROM sessions WHERE refresh_token_hash = ?`,
+		refreshHash,
+	).Scan(&userID, &deviceID, &familyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if familyID != "" {
+		_, err = s.db.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE family_id = ? AND revoked_at_ms IS NULL`, now, familyID)
+		return userID, deviceID, err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE sessions SET revoked_at_ms = ? WHERE refresh_token_hash = ? AND revoked_at_ms IS NULL`, now, refreshHash)
+	return userID, deviceID, err
+}

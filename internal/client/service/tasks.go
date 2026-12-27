@@ -19,25 +19,32 @@ type DataChangedEvent struct {
 	AtMs  int64  `json:"atMs"`
 }
 
-func emitDataChanged(scope string) {
+// OnLocalMutation is an optional hook invoked whenever local SQLite data is mutated by the user.
+type MutationNotifier func()
+
+func emitDataChanged(scope string, onMutate MutationNotifier) {
 	_ = DataChanged.Broadcast(DataChangedEvent{
 		Scope: scope,
 		AtMs:  time.Now().UnixMilli(),
 	})
+	if onMutate != nil {
+		onMutate()
+	}
 }
 
 // TaskService exposes task, subtask, tag-assignment, quick-add, and sidebar count operations to the WebView.
 type TaskService struct {
-	store *store.Store
-	shell platform.Shell
+	store    *store.Store
+	shell    platform.Shell
+	onMutate MutationNotifier
 }
 
 // NewTaskService constructs a TaskService backed by the local SQLite store.
-func NewTaskService(st *store.Store, sh platform.Shell) *TaskService {
+func NewTaskService(st *store.Store, sh platform.Shell, onMutate MutationNotifier) *TaskService {
 	if sh == nil {
 		sh = platform.NoopShell{}
 	}
-	return &TaskService{store: st, shell: sh}
+	return &TaskService{store: st, shell: sh, onMutate: onMutate}
 }
 
 // Query returns hydrated tasks matching the given smart view, list, tag, or search filter.
@@ -56,7 +63,7 @@ func (s *TaskService) Create(ctx context.Context, in store.TaskCreateInput) (dom
 	if err != nil {
 		return domain.Task{}, err
 	}
-	emitDataChanged("tasks")
+	emitDataChanged("tasks", s.onMutate)
 	return task, nil
 }
 
@@ -66,7 +73,7 @@ func (s *TaskService) Update(ctx context.Context, id string, in store.TaskUpdate
 	if err != nil {
 		return domain.Task{}, err
 	}
-	emitDataChanged("tasks")
+	emitDataChanged("tasks", s.onMutate)
 	return task, nil
 }
 
@@ -81,7 +88,7 @@ func (s *TaskService) ToggleComplete(ctx context.Context, id, timezone string) (
 	} else {
 		s.shell.HapticSelection()
 	}
-	emitDataChanged("tasks")
+	emitDataChanged("tasks", s.onMutate)
 	return res, nil
 }
 
@@ -92,7 +99,7 @@ func (s *TaskService) QuickAdd(ctx context.Context, rawText, timezone string) (d
 		return domain.Task{}, err
 	}
 	s.shell.HapticSuccess()
-	emitDataChanged("tasks")
+	emitDataChanged("tasks", s.onMutate)
 	return task, nil
 }
 
@@ -106,7 +113,7 @@ func (s *TaskService) Delete(ctx context.Context, id string) error {
 	if err := s.store.DeleteTask(ctx, id); err != nil {
 		return err
 	}
-	emitDataChanged("tasks")
+	emitDataChanged("tasks", s.onMutate)
 	return nil
 }
 
@@ -115,7 +122,7 @@ func (s *TaskService) SetTags(ctx context.Context, taskID string, tagIDs []strin
 	if err := s.store.SetTaskTags(ctx, taskID, tagIDs); err != nil {
 		return err
 	}
-	emitDataChanged("tasks")
+	emitDataChanged("tasks", s.onMutate)
 	return nil
 }
 
@@ -125,7 +132,7 @@ func (s *TaskService) CreateSubtask(ctx context.Context, taskID, title string) (
 	if err != nil {
 		return domain.Subtask{}, err
 	}
-	emitDataChanged("subtasks")
+	emitDataChanged("subtasks", s.onMutate)
 	return sub, nil
 }
 
@@ -135,7 +142,7 @@ func (s *TaskService) ToggleSubtask(ctx context.Context, id string) (domain.Subt
 	if err != nil {
 		return domain.Subtask{}, err
 	}
-	emitDataChanged("subtasks")
+	emitDataChanged("subtasks", s.onMutate)
 	return sub, nil
 }
 
@@ -145,7 +152,7 @@ func (s *TaskService) UpdateSubtaskTitle(ctx context.Context, id, title string) 
 	if err != nil {
 		return domain.Subtask{}, err
 	}
-	emitDataChanged("subtasks")
+	emitDataChanged("subtasks", s.onMutate)
 	return sub, nil
 }
 
@@ -154,7 +161,7 @@ func (s *TaskService) DeleteSubtask(ctx context.Context, id string) error {
 	if err := s.store.DeleteSubtask(ctx, id); err != nil {
 		return err
 	}
-	emitDataChanged("subtasks")
+	emitDataChanged("subtasks", s.onMutate)
 	return nil
 }
 
@@ -165,12 +172,13 @@ func (s *TaskService) SidebarCounts(ctx context.Context, nowMs int64, timezone s
 
 // ListService exposes custom list CRUD to the WebView.
 type ListService struct {
-	store *store.Store
+	store    *store.Store
+	onMutate MutationNotifier
 }
 
 // NewListService constructs a ListService backed by the local SQLite store.
-func NewListService(st *store.Store) *ListService {
-	return &ListService{store: st}
+func NewListService(st *store.Store, onMutate MutationNotifier) *ListService {
+	return &ListService{store: st, onMutate: onMutate}
 }
 
 // List returns all active custom lists.
@@ -184,7 +192,7 @@ func (s *ListService) Create(ctx context.Context, in store.ListInput) (domain.Li
 	if err != nil {
 		return domain.List{}, err
 	}
-	emitDataChanged("lists")
+	emitDataChanged("lists", s.onMutate)
 	return list, nil
 }
 
@@ -194,7 +202,7 @@ func (s *ListService) Update(ctx context.Context, id string, in store.ListInput)
 	if err != nil {
 		return domain.List{}, err
 	}
-	emitDataChanged("lists")
+	emitDataChanged("lists", s.onMutate)
 	return list, nil
 }
 
@@ -203,18 +211,19 @@ func (s *ListService) Delete(ctx context.Context, id string) error {
 	if err := s.store.DeleteList(ctx, id); err != nil {
 		return err
 	}
-	emitDataChanged("lists")
+	emitDataChanged("lists", s.onMutate)
 	return nil
 }
 
 // TagService exposes tag CRUD to the WebView.
 type TagService struct {
-	store *store.Store
+	store    *store.Store
+	onMutate MutationNotifier
 }
 
 // NewTagService constructs a TagService backed by the local SQLite store.
-func NewTagService(st *store.Store) *TagService {
-	return &TagService{store: st}
+func NewTagService(st *store.Store, onMutate MutationNotifier) *TagService {
+	return &TagService{store: st, onMutate: onMutate}
 }
 
 // List returns all active tags.
@@ -228,7 +237,7 @@ func (s *TagService) Create(ctx context.Context, in store.TagInput) (domain.Tag,
 	if err != nil {
 		return domain.Tag{}, err
 	}
-	emitDataChanged("tags")
+	emitDataChanged("tags", s.onMutate)
 	return tag, nil
 }
 
@@ -238,7 +247,7 @@ func (s *TagService) Update(ctx context.Context, id string, in store.TagInput) (
 	if err != nil {
 		return domain.Tag{}, err
 	}
-	emitDataChanged("tags")
+	emitDataChanged("tags", s.onMutate)
 	return tag, nil
 }
 
@@ -247,6 +256,6 @@ func (s *TagService) Delete(ctx context.Context, id string) error {
 	if err := s.store.DeleteTag(ctx, id); err != nil {
 		return err
 	}
-	emitDataChanged("tags")
+	emitDataChanged("tags", s.onMutate)
 	return nil
 }

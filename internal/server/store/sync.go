@@ -1,0 +1,255 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+
+	"github.com/futuretea/tickgo/internal/domain"
+	"github.com/futuretea/tickgo/internal/syncproto"
+)
+
+const (
+	// MaxPushBatchSize caps the number of change records accepted in a single push request.
+	MaxPushBatchSize = 500
+	// MaxRecordPayloadBytes caps the JSON payload size of a single synced entity.
+	MaxRecordPayloadBytes = 256 * 1024
+	// DefaultPullLimit is the default page size for GET /api/v1/sync/pull.
+	DefaultPullLimit = 500
+)
+
+var (
+	// ErrResyncRequired signals that a client's cursor fell behind the server's tombstone retention floor.
+	ErrResyncRequired = errors.New("client sync cursor expired; full resync required")
+	// ErrInvalidInput indicates a client-supplied sync payload failed schema or limit validation.
+	ErrInvalidInput = errors.New("invalid sync input")
+)
+
+// ApplyPush merges a batch of client changes for userID using deterministic total-order LWW.
+func (s *Store) ApplyPush(ctx context.Context, userID string, changes []syncproto.ChangeRecord) (syncproto.PushResponse, error) {
+	if len(changes) > MaxPushBatchSize {
+		return syncproto.PushResponse{}, fmt.Errorf("%w: batch exceeds maximum size %d", ErrInvalidInput, MaxPushBatchSize)
+	}
+	resp := syncproto.PushResponse{
+		AcceptedIDs:   make([]string, 0, len(changes)),
+		RejectedStale: make([]string, 0),
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return syncproto.PushResponse{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, c := range changes {
+		if err := validateChangeRecord(c); err != nil {
+			return syncproto.PushResponse{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+
+		var existingUpdatedMs int64
+		var existingDevice string
+		err := tx.QueryRowContext(
+			ctx,
+			`SELECT updated_at_ms, updated_by_device
+			FROM sync_entities
+			WHERE user_id = ? AND entity_type = ? AND entity_id = ?`,
+			userID, string(c.EntityType), c.EntityID,
+		).Scan(&existingUpdatedMs, &existingDevice)
+
+		exists := true
+		if errors.Is(err, sql.ErrNoRows) {
+			exists = false
+		} else if err != nil {
+			return syncproto.PushResponse{}, err
+		}
+
+		if exists && domain.CompareVersion(c.UpdatedAtMs, c.UpdatedByDevice, existingUpdatedMs, existingDevice) <= 0 {
+			resp.RejectedStale = append(resp.RejectedStale, c.EntityID)
+			continue
+		}
+
+		seqRes, err := tx.ExecContext(ctx, `INSERT INTO seq_alloc DEFAULT VALUES`)
+		if err != nil {
+			return syncproto.PushResponse{}, fmt.Errorf("allocate server_seq: %w", err)
+		}
+		seq, err := seqRes.LastInsertId()
+		if err != nil {
+			return syncproto.PushResponse{}, err
+		}
+		// Keep seq_alloc bounded to 1 row; SQLite AUTOINCREMENT persists monotonicity in sqlite_sequence.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM seq_alloc WHERE seq < ?`, seq); err != nil {
+			return syncproto.PushResponse{}, fmt.Errorf("prune seq_alloc: %w", err)
+		}
+
+		var delArg any
+		if c.DeletedAtMs != nil {
+			delArg = *c.DeletedAtMs
+		}
+		var payloadArg any
+		if len(c.Payload) > 0 {
+			payloadArg = string(c.Payload)
+		}
+
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO sync_entities (
+				user_id, entity_type, entity_id,
+				updated_at_ms, updated_by_device, deleted_at_ms, server_seq, payload_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(user_id, entity_type, entity_id) DO UPDATE SET
+				updated_at_ms = excluded.updated_at_ms,
+				updated_by_device = excluded.updated_by_device,
+				deleted_at_ms = excluded.deleted_at_ms,
+				server_seq = excluded.server_seq,
+				payload_json = excluded.payload_json`,
+			userID, string(c.EntityType), c.EntityID,
+			c.UpdatedAtMs, c.UpdatedByDevice, delArg, seq, payloadArg,
+		); err != nil {
+			return syncproto.PushResponse{}, fmt.Errorf("upsert sync entity: %w", err)
+		}
+
+		resp.AcceptedIDs = append(resp.AcceptedIDs, c.EntityID)
+		resp.LatestServerSeq = seq
+	}
+
+	if resp.LatestServerSeq == 0 {
+		_ = tx.QueryRowContext(
+			ctx,
+			`SELECT COALESCE(MAX(server_seq), 0) FROM sync_entities WHERE user_id = ?`,
+			userID,
+		).Scan(&resp.LatestServerSeq)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return syncproto.PushResponse{}, err
+	}
+	return resp, nil
+}
+
+// PullChanges returns ordered latest entity states for userID strictly after afterSeq.
+// When fullSnapshot is true, pagination through sequences below min_available_seq is permitted so
+// initial sync and full resyncs can complete across multiple pages; on the final page, NextSeq is
+// clamped to at least min_available_seq to prevent subsequent incremental pulls from looping.
+func (s *Store) PullChanges(ctx context.Context, userID string, afterSeq int64, limit int, fullSnapshot bool) (syncproto.PullResponse, error) {
+	if limit <= 0 || limit > DefaultPullLimit {
+		limit = DefaultPullLimit
+	}
+	if afterSeq < 0 {
+		afterSeq = 0
+	}
+
+	minSeq, err := s.minAvailableSeq(ctx)
+	if err != nil {
+		return syncproto.PullResponse{}, err
+	}
+	if !fullSnapshot && afterSeq > 0 && afterSeq < minSeq {
+		return syncproto.PullResponse{}, ErrResyncRequired
+	}
+
+	rows, err := s.db.QueryContext(
+		ctx,
+		`SELECT entity_type, entity_id, updated_at_ms, updated_by_device, deleted_at_ms, server_seq, payload_json
+		FROM sync_entities
+		WHERE user_id = ? AND server_seq > ?
+		ORDER BY server_seq ASC
+		LIMIT ?`,
+		userID, afterSeq, limit+1,
+	)
+	if err != nil {
+		return syncproto.PullResponse{}, fmt.Errorf("pull changes: %w", err)
+	}
+	defer rows.Close()
+
+	changes := make([]syncproto.ChangeRecord, 0, min(limit, 64))
+	for rows.Next() {
+		var (
+			et      string
+			rec     syncproto.ChangeRecord
+			del     sql.NullInt64
+			payload sql.NullString
+		)
+		if err := rows.Scan(&et, &rec.EntityID, &rec.UpdatedAtMs, &rec.UpdatedByDevice, &del, &rec.ServerSeq, &payload); err != nil {
+			return syncproto.PullResponse{}, err
+		}
+		rec.EntityType = syncproto.EntityType(et)
+		if del.Valid {
+			v := del.Int64
+			rec.DeletedAtMs = &v
+		}
+		if payload.Valid && payload.String != "" {
+			rec.Payload = json.RawMessage(payload.String)
+		}
+		changes = append(changes, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return syncproto.PullResponse{}, err
+	}
+
+	hasMore := false
+	if len(changes) > limit {
+		hasMore = true
+		changes = changes[:limit]
+	}
+
+	nextSeq := afterSeq
+	if len(changes) > 0 {
+		nextSeq = changes[len(changes)-1].ServerSeq
+	}
+	if !hasMore && nextSeq < minSeq {
+		nextSeq = minSeq
+	}
+
+	return syncproto.PullResponse{
+		Changes: changes,
+		NextSeq: nextSeq,
+		HasMore: hasMore,
+	}, nil
+}
+
+// SetMinAvailableSeq updates the tombstone retention cursor floor (used by GC and tests).
+func (s *Store) SetMinAvailableSeq(ctx context.Context, seq int64) error {
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO server_meta (key, value) VALUES ('min_available_seq', ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		strconv.FormatInt(seq, 10),
+	)
+	return err
+}
+
+func (s *Store) minAvailableSeq(ctx context.Context) (int64, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM server_meta WHERE key = 'min_available_seq'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(raw, 10, 64)
+}
+
+func validateChangeRecord(c syncproto.ChangeRecord) error {
+	if !syncproto.ValidEntityType(c.EntityType) {
+		return fmt.Errorf("unsupported entity type %q", c.EntityType)
+	}
+	if c.EntityID == "" || len(c.EntityID) > 128 {
+		return errors.New("entityId must be 1..128 characters")
+	}
+	if c.UpdatedAtMs <= 0 {
+		return errors.New("updatedAtMs must be positive")
+	}
+	if c.UpdatedByDevice == "" || len(c.UpdatedByDevice) > 128 {
+		return errors.New("updatedByDevice must be 1..128 characters")
+	}
+	if len(c.Payload) > MaxRecordPayloadBytes {
+		return fmt.Errorf("payload exceeds maximum %d bytes", MaxRecordPayloadBytes)
+	}
+	if len(c.Payload) > 0 && !json.Valid(c.Payload) {
+		return errors.New("payload must be valid JSON")
+	}
+	return nil
+}

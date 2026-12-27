@@ -21,8 +21,8 @@ func TestOpenAndMigrateMemory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion failed: %v", err)
 	}
-	if v != 1 {
-		t.Fatalf("SchemaVersion = %d, want 1", v)
+	if v != 2 {
+		t.Fatalf("SchemaVersion = %d, want 2", v)
 	}
 }
 
@@ -45,7 +45,7 @@ func TestOpenFileWALAndIdempotentReopen(t *testing.T) {
 	defer s2.Close()
 
 	v, err := s2.SchemaVersion(ctx)
-	if err != nil || v != 1 {
-		t.Fatalf("SchemaVersion after reopen = (%d, %v), want (1, nil)", v, err)
+	if err != nil || v != 2 {
+		t.Fatalf("SchemaVersion after reopen = (%d, %v), want (2, nil)", v, err)
 	}
 }

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import {
   CalendarIcon,
   CheckCircleIcon,
+  CloudIcon,
   GridIcon,
   InboxIcon,
   ListIcon,
@@ -12,7 +13,7 @@ import {
   TrashIcon,
 } from "../../components/Icons";
 import { LIST_COLORS } from "../../lib/format";
-import type { List, SidebarCounts, SmartView, Snapshot, Tag } from "../../mygo";
+import type { List, SidebarCounts, SmartView, Snapshot, Status as SyncStatus, Tag } from "../../mygo";
 
 export type AppView = SmartView | "quadrant" | "pomodoro";
 
@@ -32,6 +33,8 @@ interface SidebarProps {
   counts: SidebarCounts | null;
   pendingOutbox: number;
   pomodoro: Snapshot | null;
+  syncStatus: SyncStatus | null;
+  onOpenSync: () => void;
   onCreateList: (name: string, color: string) => Promise<void>;
   onDeleteList: (id: string) => Promise<void>;
   onCreateTag: (name: string) => Promise<void>;
@@ -48,6 +51,8 @@ export function Sidebar({
   counts,
   pendingOutbox,
   pomodoro,
+  syncStatus,
+  onOpenSync,
   onCreateList,
   onDeleteList,
   onCreateTag,
@@ -330,9 +335,39 @@ export function Sidebar({
         </div>
       </nav>
 
-      <div className="border-t border-slate-200 px-3 py-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-        离线就绪 · 待同步变更 {pendingOutbox} 条
-      </div>
+      <button
+        type="button"
+        onClick={onOpenSync}
+        className="flex items-center justify-between gap-2 border-t border-slate-200 px-3 py-2.5 text-left text-xs transition hover:bg-slate-200/60 dark:border-slate-800 dark:hover:bg-slate-800/70"
+      >
+        <span className="flex min-w-0 items-center gap-2 text-slate-600 dark:text-slate-300">
+          <CloudIcon
+            className={`h-4 w-4 shrink-0 ${
+              syncStatus?.state === "auth_expired" || syncStatus?.state === "error"
+                ? "text-rose-500"
+                : syncStatus?.loggedIn
+                  ? "text-emerald-500"
+                  : "text-slate-400"
+            }`}
+          />
+          <span className="truncate">
+            {syncStatus?.loggedIn
+              ? syncStatus.state === "syncing"
+                ? "正在同步..."
+                : syncStatus.state === "offline"
+                  ? "离线排队中"
+                  : syncStatus.state === "auth_expired"
+                    ? "登录过期"
+                    : syncStatus.userEmail
+              : "登录云同步"}
+          </span>
+        </span>
+        {pendingOutbox > 0 && (
+          <span className="shrink-0 rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+            {pendingOutbox}
+          </span>
+        )}
+      </button>
     </div>
   );
 }

@@ -130,6 +130,18 @@ export interface Stats {
   pendingOutbox: number;
 }
 
+/** Status describes the current account and sync status shown in the UI. */
+export interface Status {
+  loggedIn: boolean;
+  serverUrl: string;
+  userEmail: string;
+  state: SyncState;
+  pendingCount: number;
+  lastSyncAtMs: number;
+  lastError?: string;
+  insecureHttpWarning: boolean;
+}
+
 /** Subtask is an independent checklist item belonging to a Task. */
 export interface Subtask {
   id: string;
@@ -142,6 +154,9 @@ export interface Subtask {
   deletedAtMs?: number;
   serverSeq: number;
 }
+
+/** SyncState represents the high-level connectivity and sync engine state. */
+export type SyncState = "local_only" | "idle" | "syncing" | "offline" | "auth_expired" | "error";
 
 /** Tag is a label assignable to multiple tasks. */
 export interface Tag {
@@ -369,12 +384,28 @@ export const PomodoroService = {
   stop: bind<[], Snapshot>("PomodoroService.Stop", () => []),
 } as const;
 
+/** SyncService exposes self-hosted sync authentication and manual sync controls to the WebView. */
+export const SyncService = {
+  /** Login authenticates with serverURL, secures tokens in Keychain, and runs initial sync. */
+  login: bind<[string, string, string], Status>("SyncService.Login", (serverURL: string, email: string, password: string) => [serverURL, email, password]),
+  /** Logout signs out from the sync server, clears Keychain tokens, and keeps local tasks intact. */
+  logout: bind<[], Status>("SyncService.Logout", () => []),
+  /** Register creates an account on serverURL, secures tokens in Keychain, and runs initial sync. */
+  register: bind<[string, string, string], Status>("SyncService.Register", (serverURL: string, email: string, password: string) => [serverURL, email, password]),
+  /** Status returns the current account and sync status. */
+  status: bind<[], Status>("SyncService.Status", () => []),
+  /** SyncNow triggers an immediate push/pull sync cycle. */
+  syncNow: bind<[], Status>("SyncService.SyncNow", () => []),
+} as const;
+
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
   /** PomodoroTick streams Pomodoro countdown snapshots to all open windows. */
   pomodoroTick: event<Snapshot>("pomodoro:tick"),
+  /** SyncStatusChanged notifies open windows whenever sync state, pending count, or login status changes. */
+  syncStatus: event<Status>("sync:status"),
   /** DataChanged notifies all open windows when tasks, lists, tags, or subtasks mutate. */
   dataChanged: event<DataChangedEvent>("data:changed"),
 } as const;

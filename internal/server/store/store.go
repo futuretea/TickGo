@@ -25,7 +25,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if !isMemory {
 		dir := filepath.Dir(path)
 		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, fmt.Errorf("create server db directory: %w", err)
 			}
 		}
@@ -47,6 +47,10 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if !isMemory {
+		// Restrict DB file permissions so stored jwt_secret and password hashes are owner-readable only.
+		_ = os.Chmod(path, 0o600)
 	}
 	return s, nil
 }
@@ -180,6 +184,22 @@ CREATE TABLE sync_entities (
 	PRIMARY KEY (user_id, entity_type, entity_id)
 );
 CREATE INDEX idx_sync_entities_user_seq ON sync_entities(user_id, server_seq);
+`,
+	},
+	{
+		version: 2,
+		sql: `
+CREATE TABLE server_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+
+CREATE TABLE seq_alloc (
+	seq INTEGER PRIMARY KEY AUTOINCREMENT
+);
+
+ALTER TABLE sessions ADD COLUMN family_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_sessions_family_id ON sessions(family_id);
 `,
 	},
 }
