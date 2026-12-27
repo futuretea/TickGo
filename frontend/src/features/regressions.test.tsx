@@ -220,11 +220,11 @@ describe("Cross-component & state-ownership regressions", () => {
     });
   });
 
-  test("Sidebar search submitted from Quadrant or Pomodoro preserves searchQuery instead of clearing it via setNavMode", () => {
+  test("Sidebar search submitted from Quadrant, Calendar, or Pomodoro preserves searchQuery instead of clearing it via setNavMode", () => {
     const onCloseMobile = mock(() => {});
 
-    function Harness() {
-      const [navMode, setNavModeState] = useState<NavMode>({ kind: "quadrant" });
+    function Harness({ initialMode }: { initialMode: NavMode }) {
+      const [navMode, setNavModeState] = useState<NavMode>(initialMode);
       const [searchQuery, setSearchQuery] = useState("");
       const setNavMode = (mode: NavMode) => {
         setNavModeState(mode);
@@ -256,12 +256,15 @@ describe("Cross-component & state-ownership regressions", () => {
       );
     }
 
-    const view = render(<Harness />);
-    const searchInput = view.getByLabelText("搜索任务") as HTMLInputElement;
-    fireEvent.change(searchInput, { target: { value: "周报" } });
-    fireEvent.submit(searchInput.closest("form")!);
-    expect(view.getByTestId("query-out").textContent).toBe("周报");
-    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+    for (const mode of [{ kind: "quadrant" }, { kind: "calendar" }] as NavMode[]) {
+      const view = render(<Harness initialMode={mode} />);
+      const searchInput = view.getByLabelText("搜索任务") as HTMLInputElement;
+      fireEvent.change(searchInput, { target: { value: "周报" } });
+      fireEvent.submit(searchInput.closest("form")!);
+      expect(view.getByTestId("query-out").textContent).toBe("周报");
+      view.unmount();
+    }
+    expect(onCloseMobile).toHaveBeenCalledTimes(2);
   });
 
   test("useDialogA11y coordinates topmost Escape stack, respects busy lock, and wraps Tab focus inside modal", () => {

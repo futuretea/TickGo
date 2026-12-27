@@ -184,6 +184,48 @@ function SmartViewRow({
   );
 }
 
+function ToolViewsSection({
+  activeKind,
+  pomodoro,
+  onSelect,
+}: {
+  activeKind: NavMode["kind"] | null;
+  pomodoro: Snapshot | null;
+  onSelect: (mode: NavMode) => void;
+}) {
+  const calendarActive = activeKind === "calendar";
+  const quadrantActive = activeKind === "quadrant";
+  const pomodoroActive = activeKind === "pomodoro";
+
+  return (
+    <div className="space-y-0.5 border-t border-[var(--border-subtle)] pt-3">
+      <button type="button" onClick={() => onSelect({ kind: "calendar" })} aria-current={calendarActive ? "page" : undefined} className={navItemClass(calendarActive)}>
+        <span className="flex items-center gap-2.5">
+          <CalendarIcon className={`h-4 w-4 shrink-0 ${calendarActive ? "text-[var(--accent-text)]" : "text-sky-600 dark:text-sky-400"}`} />
+          <span>日历</span>
+        </span>
+      </button>
+      <button type="button" onClick={() => onSelect({ kind: "quadrant" })} aria-current={quadrantActive ? "page" : undefined} className={navItemClass(quadrantActive)}>
+        <span className="flex items-center gap-2.5">
+          <QuadrantIcon className={`h-4 w-4 shrink-0 ${quadrantActive ? "text-[var(--accent-text)]" : "text-rose-600 dark:text-rose-400"}`} />
+          <span>四象限</span>
+        </span>
+      </button>
+      <button type="button" onClick={() => onSelect({ kind: "pomodoro" })} aria-current={pomodoroActive ? "page" : undefined} className={navItemClass(pomodoroActive)}>
+        <span className="flex items-center gap-2.5">
+          <TimerIcon className={`h-4 w-4 shrink-0 ${pomodoroActive ? "text-[var(--accent-text)]" : "text-[var(--accent)]"}`} />
+          <span>番茄专注</span>
+        </span>
+        {pomodoro?.trayText && (
+          <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--accent-text)]">
+            {pomodoro.trayText}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+}
+
 function SmartViewsNav({
   navMode,
   searchQuery,
@@ -207,8 +249,7 @@ function SmartViewsNav({
 
   const hasSearch = searchQuery.trim().length > 0;
   const activeTaskView = !hasSearch && navMode.kind === "tasks" ? navMode.view : null;
-  const quadrantActive = !hasSearch && navMode.kind === "quadrant";
-  const pomodoroActive = !hasSearch && navMode.kind === "pomodoro";
+  const activeKind = hasSearch ? null : navMode.kind;
 
   return (
     <>
@@ -225,26 +266,7 @@ function SmartViewsNav({
           />
         ))}
       </div>
-
-      <div className="space-y-0.5 border-t border-[var(--border-subtle)] pt-3">
-        <button type="button" onClick={() => onSelect({ kind: "quadrant" })} aria-current={quadrantActive ? "page" : undefined} className={navItemClass(quadrantActive)}>
-          <span className="flex items-center gap-2.5">
-            <QuadrantIcon className={`h-4 w-4 shrink-0 ${quadrantActive ? "text-[var(--accent-text)]" : "text-rose-600 dark:text-rose-400"}`} />
-            <span>四象限</span>
-          </span>
-        </button>
-        <button type="button" onClick={() => onSelect({ kind: "pomodoro" })} aria-current={pomodoroActive ? "page" : undefined} className={navItemClass(pomodoroActive)}>
-          <span className="flex items-center gap-2.5">
-            <TimerIcon className={`h-4 w-4 shrink-0 ${pomodoroActive ? "text-[var(--accent-text)]" : "text-[var(--accent)]"}`} />
-            <span>番茄专注</span>
-          </span>
-          {pomodoro?.trayText && (
-            <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--accent-text)]">
-              {pomodoro.trayText}
-            </span>
-          )}
-        </button>
-      </div>
+      <ToolViewsSection activeKind={activeKind} pomodoro={pomodoro} onSelect={onSelect} />
     </>
   );
 }

@@ -1,0 +1,302 @@
+import { describe, expect, mock, test } from "bun:test";
+import { fireEvent, render, waitFor } from "@testing-library/react";
+import type { List, TaskUpdateInput, TaskView } from "../../generated/mygo";
+import { CalendarView } from "./CalendarView";
+
+const workList: List = {
+  id: "list-work",
+  name: "工作",
+  color: "#1f5fe0",
+  sortOrder: 1,
+  archived: false,
+  updatedAtMs: 1,
+  updatedByDevice: "dev-1",
+  serverSeq: 0,
+};
+
+function makeTask(overrides: Partial<TaskView> = {}): TaskView {
+  return {
+    id: "t-1",
+    title: "示例任务",
+    status: "todo",
+    priority: 2,
+    dueAllDay: true,
+    sortOrder: 1,
+    createdAtMs: 1000,
+    updatedAtMs: 1000,
+    updatedByDevice: "dev-1",
+    serverSeq: 0,
+    tagIds: [],
+    subtaskCount: 0,
+    subtaskDoneCount: 0,
+    ...overrides,
+  };
+}
+
+function localEndMs(y: number, m: number, d: number): number {
+  return new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+}
+
+function makeDropEvent(taskId: string) {
+  return {
+    dataTransfer: {
+      getData: (type: string) => (type === "text/plain" ? taskId : ""),
+    },
+  };
+}
+
+describe("CalendarView interactions, rescheduling, quick-add, and fault invariants", () => {
+  test("navigates month/week scales, respects 回到今天 accessible name, and avoids nested interactive controls", () => {
+    const todayTask = makeTask({ id: "t-today", title: "年度总结", dueAtMs: localEndMs(2026, 12, 27) });
+    const view = render(
+      <CalendarView
+        tasks={[todayTask]}
+        lists={[workList]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={async () => true}
+        onQuickAddToDate={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    expect(view.getByRole("heading", { level: 1 }).textContent).toBe("2026 年 12 月");
+    expect(view.getByRole("button", { name: "回到今天" })).toBeTruthy();
+    expect(view.container.querySelectorAll('[role="button"] button, button button').length).toBe(0);
+
+    fireEvent.click(view.getByRole("button", { name: "下一月" }));
+    expect(view.getByRole("heading", { level: 1 }).textContent).toBe("2027 年 1 月");
+
+    fireEvent.click(view.getByRole("button", { name: "回到今天" }));
+    expect(view.getByRole("heading", { level: 1 }).textContent).toBe("2026 年 12 月");
+
+    fireEvent.click(view.getByRole("button", { name: "周" }));
+    expect(view.getByRole("heading", { level: 1 }).textContent).toBe("2026 年 12 月 21 日 - 27 日");
+
+    fireEvent.click(view.getByRole("button", { name: "下一周" }));
+    expect(view.getByRole("heading", { level: 1 }).textContent).toContain("2027 年 1 月 3 日");
+  });
+
+  test("reschedules via drag-drop and drawer keyboard button, ignores invalid/same-day drops, and clears due only in unscheduled zone", () => {
+    const timedMs = new Date(2026, 11, 27, 9, 15, 0, 0).getTime();
+    const timedTask = makeTask({ id: "t-timed", title: "早会复盘", dueAtMs: timedMs, dueAllDay: false });
+    const overdueTask = makeTask({ id: "t-over", title: "补交报销", dueAtMs: localEndMs(2026, 12, 24) });
+    const unschedTask = makeTask({ id: "t-unsched", title: "阅读设计文档" });
+
+    const onReschedule = mock(async (_id: string, _patch: TaskUpdateInput) => true);
+
+    const view = render(
+      <CalendarView
+        tasks={[timedTask, overdueTask, unschedTask]}
+        lists={[workList]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={onReschedule}
+        onQuickAddToDate={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    // Drawer badge counts both overdue (1) + unscheduled (1) = 2
+    const drawerBtn = view.getByRole("button", { name: "待排期 (2)" });
+    fireEvent.click(drawerBtn);
+
+    // Keyboard/touch accessible button schedules unscheduled task onto selectedDateKey (2026-12-27)
+    fireEvent.click(view.getByRole("button", { name: /将「阅读设计文档」排期到/ }));
+    expect(onReschedule).toHaveBeenCalledWith("t-unsched", {
+      dueAtMs: localEndMs(2026, 12, 27),
+      dueAllDay: true,
+    });
+
+    // Drag timed task onto 2026-12-30 preserves 09:15 local time and dueAllDay: false
+    const targetCell = view.container.querySelector('[data-date-key="2026-12-30"]')!;
+    fireEvent.drop(targetCell, makeDropEvent("t-timed"));
+    expect(onReschedule).toHaveBeenCalledWith("t-timed", {
+      dueAtMs: new Date(2026, 11, 30, 9, 15, 0, 0).getTime(),
+      dueAllDay: false,
+    });
+
+    // Same-day drop and unknown taskId drop are no-ops
+    const callCountBeforeNoops = onReschedule.mock.calls.length;
+    const sameDayCell = view.container.querySelector('[data-date-key="2026-12-27"]')!;
+    fireEvent.drop(sameDayCell, makeDropEvent("t-timed"));
+    fireEvent.drop(targetCell, makeDropEvent("non-existent-id"));
+    expect(onReschedule.mock.calls.length).toBe(callCountBeforeNoops);
+
+    // Dropping a scheduled task onto the "待排期任务" section clears its due date,
+    // while dropping onto "已过期任务" section or dropping an already-unscheduled task does nothing
+    const overdueSection = view.getByLabelText("已过期任务");
+    fireEvent.drop(overdueSection, makeDropEvent("t-timed"));
+    expect(onReschedule.mock.calls.length).toBe(callCountBeforeNoops);
+
+    const unschedSection = view.getByLabelText("待排期任务");
+    fireEvent.drop(unschedSection, makeDropEvent("t-unsched"));
+    expect(onReschedule.mock.calls.length).toBe(callCountBeforeNoops);
+
+    fireEvent.drop(unschedSection, makeDropEvent("t-timed"));
+    expect(onReschedule).toHaveBeenCalledWith("t-timed", { clearDue: true });
+    expect(onReschedule.mock.calls.length).toBe(callCountBeforeNoops + 1);
+  });
+
+  test("selected-date quick-add inherits date & list filter, preserves draft on failed write, and blocks double submit", async () => {
+    let resolveSubmit!: (ok: boolean) => void;
+    const onQuickAdd = mock(
+      (_raw: string, _dueAtMs: number, _listId?: string) =>
+        new Promise<boolean>((resolve) => {
+          resolveSubmit = resolve;
+        })
+    );
+
+    const view = render(
+      <CalendarView
+        tasks={[]}
+        lists={[workList]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={async () => true}
+        onQuickAddToDate={onQuickAdd}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    // Filter to work list and pick 2026-12-29
+    fireEvent.change(view.getByLabelText("按清单筛选日历"), { target: { value: "list-work" } });
+    fireEvent.click(view.getByRole("button", { name: "选择 2026-12-29" }));
+
+    const input = view.getByLabelText(/添加任务到12 月 29 日/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "评审方案 !高 #架构" } });
+    expect(view.getByText("高优先级")).toBeTruthy();
+    expect(view.getByText("#架构")).toBeTruthy();
+
+    // Submit twice while in-flight -> second submit ignored (I2)
+    fireEvent.submit(input.closest("form")!);
+    fireEvent.submit(input.closest("form")!);
+    expect(onQuickAdd).toHaveBeenCalledTimes(1);
+    expect(onQuickAdd).toHaveBeenCalledWith("评审方案 !高 #架构", localEndMs(2026, 12, 29), "list-work");
+
+    // Failed write preserves draft (I2)
+    resolveSubmit(false);
+    await waitFor(() => {
+      expect(input.value).toBe("评审方案 !高 #架构");
+      expect((view.getByRole("button", { name: "添加" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    // Retry succeeds and clears draft
+    fireEvent.submit(input.closest("form")!);
+    resolveSubmit(true);
+    await waitFor(() => expect(input.value).toBe(""));
+  });
+
+  test("filters by list with stale-list reconciliation, opens detail on click, and handles failed reschedule without throwing", async () => {
+    const workTask = makeTask({ id: "t-work", listId: "list-work", title: "工作任务", dueAtMs: localEndMs(2026, 12, 27) });
+    const inboxTask = makeTask({ id: "t-inbox", title: "收集箱任务", dueAtMs: localEndMs(2026, 12, 27) });
+    const onSelectTask = mock(() => {});
+    const onRescheduleFail = mock(async () => false);
+
+    const view = render(
+      <CalendarView
+        tasks={[workTask, inboxTask]}
+        lists={[workList]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={onSelectTask}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={onRescheduleFail}
+        onQuickAddToDate={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    const filter = view.getByLabelText("按清单筛选日历") as HTMLSelectElement;
+    fireEvent.change(filter, { target: { value: "list-work" } });
+    expect(view.queryAllByText("工作任务").length > 0).toBe(true);
+    expect(view.queryByText("收集箱任务")).toBeNull();
+
+    fireEvent.click(view.getAllByRole("button", { name: "工作任务" })[0]);
+    expect(onSelectTask).toHaveBeenCalledWith("t-work");
+
+    // Deleting list reconciles filter back to "all"
+    view.rerender(
+      <CalendarView
+        tasks={[{ ...workTask, listId: undefined }, inboxTask]}
+        lists={[]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={onSelectTask}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={onRescheduleFail}
+        onQuickAddToDate={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    expect((view.getByLabelText("按清单筛选日历") as HTMLSelectElement).value).toBe("all");
+    expect(view.queryAllByText("收集箱任务").length > 0).toBe(true);
+
+    // Failed reschedule returns false cleanly without crashing (I1)
+    const targetCell = view.container.querySelector('[data-date-key="2026-12-28"]')!;
+    fireEvent.drop(targetCell, makeDropEvent("t-inbox"));
+    await waitFor(() => expect(onRescheduleFail).toHaveBeenCalledTimes(1));
+  });
+
+  test("expands +N overflow day agenda with dismiss button and supports WeekGrid drag-drop rescheduling", () => {
+    const fourTasks = [1, 2, 3, 4].map((n) =>
+      makeTask({ id: `t-${n}`, title: `当日任务 ${n}`, priority: (4 - n) as 0 | 1 | 2 | 3, dueAtMs: localEndMs(2026, 12, 27) })
+    );
+    const onReschedule = mock(async (_id: string, _patch: TaskUpdateInput) => true);
+
+    const view = render(
+      <CalendarView
+        tasks={fourTasks}
+        lists={[workList]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={onReschedule}
+        onQuickAddToDate={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    fireEvent.click(view.getByRole("button", { name: "+1 更多" }));
+    expect(view.getByRole("button", { name: "收起当天任务列表" })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "收起当天任务列表" }));
+    expect(view.queryByRole("button", { name: "收起当天任务列表" })).toBeNull();
+
+    // Switch to WeekGrid and drag t-1 from 2026-12-27 to 2026-12-23
+    fireEvent.click(view.getByRole("button", { name: "周" }));
+    const weekTarget = view.container.querySelector('[data-date-key="2026-12-23"]')!;
+    fireEvent.drop(weekTarget, makeDropEvent("t-1"));
+    expect(onReschedule).toHaveBeenCalledWith("t-1", { dueAtMs: localEndMs(2026, 12, 23), dueAllDay: true });
+  });
+});

@@ -4,6 +4,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { PlusIcon } from "./components/Icons";
 import { MobileNav } from "./components/MobileNav";
 import { ToastBanner } from "./components/ToastBanner";
+import { CalendarView } from "./features/calendar/CalendarView";
 import { PomodoroView } from "./features/pomodoro/PomodoroView";
 import { QuadrantView } from "./features/quadrant/QuadrantView";
 import { MobileQuickAddSheet } from "./features/quickadd/MobileQuickAddSheet";
@@ -82,8 +83,74 @@ interface MainContentProps {
   onOpenSync: () => void;
 }
 
+function renderCalendarView(ws: WorkspaceState, mut: ReturnType<typeof useWorkspaceMutations>, onOpenDrawer: () => void, onOpenSync: () => void) {
+  return (
+    <CalendarView
+      tasks={ws.tasks}
+      lists={ws.lists}
+      selectedTaskId={ws.selectedTaskId}
+      includeCompleted={ws.includeCompleted}
+      syncStatus={ws.syncStatus}
+      onSelectTask={ws.selectTask}
+      onToggleComplete={mut.toggleComplete}
+      onToggleIncludeCompleted={() => ws.setIncludeCompleted(!ws.includeCompleted)}
+      onRescheduleTask={(id, patch) => mut.updateTask(id, patch)}
+      onQuickAddToDate={(rawText, dueAtMs, listId) =>
+        mut.quickAddTask(rawText, { defaultDueAtMs: dueAtMs, defaultDueAllDay: true, defaultListId: listId })
+      }
+      onOpenMobileDrawer={onOpenDrawer}
+      onOpenSync={onOpenSync}
+    />
+  );
+}
+
+function renderTaskListView(
+  ws: WorkspaceState,
+  mut: ReturnType<typeof useWorkspaceMutations>,
+  viewHeader: { title: string; subtitle?: string },
+  isSearching: boolean,
+  onOpenDrawer: () => void,
+  onOpenSync: () => void
+) {
+  const taskView = !isSearching && ws.navMode.kind === "tasks" ? ws.navMode.view : null;
+  const viewKey = isSearching
+    ? "search"
+    : ws.navMode.kind === "tasks"
+      ? `${ws.navMode.view}:${ws.navMode.listId ?? ""}:${ws.navMode.tagId ?? ""}`
+      : ws.navMode.kind;
+  return (
+    <TaskListPane
+      viewKey={viewKey}
+      title={viewHeader.title}
+      subtitle={viewHeader.subtitle}
+      isTodayView={taskView === "today"}
+      isCompletedView={taskView === "completed"}
+      searchQuery={ws.searchQuery}
+      onClearSearch={() => ws.setSearchQuery("")}
+      tasks={ws.tasks}
+      lists={ws.lists}
+      tags={ws.tags}
+      selectedTaskId={ws.selectedTaskId}
+      includeCompleted={ws.includeCompleted}
+      showCompletedToggle={isSearching || (taskView !== null && taskView !== "completed")}
+      showInlineQuickAdd={!isSearching && taskView !== null && taskView !== "completed"}
+      loading={ws.loading}
+      syncStatus={ws.syncStatus}
+      onToggleIncludeCompleted={() => ws.setIncludeCompleted(!ws.includeCompleted)}
+      onSelectTask={ws.selectTask}
+      onToggleComplete={mut.toggleComplete}
+      onQuickAddTask={mut.quickAddTask}
+      onOpenMobileDrawer={onOpenDrawer}
+      onOpenSync={onOpenSync}
+    />
+  );
+}
+
 function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }: MainContentProps) {
   const isSearching = ws.searchQuery.trim().length > 0;
+  if (!isSearching && ws.navMode.kind === "calendar") {
+    return renderCalendarView(ws, mut, onOpenDrawer, onOpenSync);
+  }
   if (!isSearching && ws.navMode.kind === "quadrant") {
     return (
       <QuadrantView
@@ -120,38 +187,7 @@ function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }:
       />
     );
   }
-  const taskView = !isSearching && ws.navMode.kind === "tasks" ? ws.navMode.view : null;
-  const viewKey = isSearching
-    ? "search"
-    : ws.navMode.kind === "tasks"
-      ? `${ws.navMode.view}:${ws.navMode.listId ?? ""}:${ws.navMode.tagId ?? ""}`
-      : ws.navMode.kind;
-  return (
-    <TaskListPane
-      viewKey={viewKey}
-      title={viewHeader.title}
-      subtitle={viewHeader.subtitle}
-      isTodayView={taskView === "today"}
-      isCompletedView={taskView === "completed"}
-      searchQuery={ws.searchQuery}
-      onClearSearch={() => ws.setSearchQuery("")}
-      tasks={ws.tasks}
-      lists={ws.lists}
-      tags={ws.tags}
-      selectedTaskId={ws.selectedTaskId}
-      includeCompleted={ws.includeCompleted}
-      showCompletedToggle={isSearching || (taskView !== null && taskView !== "completed")}
-      showInlineQuickAdd={!isSearching && taskView !== null && taskView !== "completed"}
-      loading={ws.loading}
-      syncStatus={ws.syncStatus}
-      onToggleIncludeCompleted={() => ws.setIncludeCompleted(!ws.includeCompleted)}
-      onSelectTask={ws.selectTask}
-      onToggleComplete={mut.toggleComplete}
-      onQuickAddTask={mut.quickAddTask}
-      onOpenMobileDrawer={onOpenDrawer}
-      onOpenSync={onOpenSync}
-    />
-  );
+  return renderTaskListView(ws, mut, viewHeader, isSearching, onOpenDrawer, onOpenSync);
 }
 
 function MobileDrawerDialog({
@@ -250,7 +286,7 @@ function WorkspaceOverlays(props: WorkspaceOverlaysProps) {
           <PlusIcon className="h-6 w-6" />
         </button>
       )}
-      <MobileNav navMode={ws.navMode} mobileDrawerOpen={props.drawerOpen} pomodoro={ws.pomodoro} onSelectToday={() => goNav({ kind: "tasks", view: "today" })} onOpenDrawer={props.onOpenDrawer} onSelectQuadrant={() => goNav({ kind: "quadrant" })} onSelectPomodoro={() => goNav({ kind: "pomodoro" })} />
+      <MobileNav navMode={ws.navMode} mobileDrawerOpen={props.drawerOpen} pomodoro={ws.pomodoro} onSelectToday={() => goNav({ kind: "tasks", view: "today" })} onSelectCalendar={() => goNav({ kind: "calendar" })} onOpenDrawer={props.onOpenDrawer} onSelectQuadrant={() => goNav({ kind: "quadrant" })} onSelectPomodoro={() => goNav({ kind: "pomodoro" })} />
       <MobileQuickAddSheet open={props.quickAddOpen} contextLabel={props.viewTitle || "收集箱"} onClose={props.onCloseQuickAdd} onQuickAdd={(raw) => mut.quickAddTask(raw)} />
       <SyncModal open={props.syncOpen} status={ws.syncStatus} onClose={props.onCloseSync} onLogin={mut.syncLogin} onRegister={mut.syncRegister} onSyncNow={mut.syncNow} onLogout={mut.syncLogout} />
       <ConfirmDialog request={props.confirmReq} busy={props.confirmBusy} onCancel={props.onCancelConfirm} onConfirm={props.onConfirmAction} />

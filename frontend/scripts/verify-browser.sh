@@ -62,6 +62,18 @@ EOF
 )"
 echo "DESKTOP_AUDIT=$DESKTOP_AUDIT"
 
+agent-browser --session "$SESSION" find role button click --name "日历"
+agent-browser --session "$SESSION" wait 250
+capture "desktop-calendar.png"
+DESKTOP_CAL="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ view: "desktop-calendar", overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, nestedInteractive: document.querySelectorAll("[role=\"button\"] button, button button").length })')"
+echo "DESKTOP_CAL=$DESKTOP_CAL"
+
+agent-browser --session "$SESSION" find role button click --name "周" --exact
+agent-browser --session "$SESSION" wait 200
+capture "desktop-calendar-week.png"
+DESKTOP_CAL_WEEK="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ view: "desktop-calendar-week", overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth })')"
+echo "DESKTOP_CAL_WEEK=$DESKTOP_CAL_WEEK"
+
 agent-browser --session "$SESSION" find role button click --name "四象限"
 agent-browser --session "$SESSION" wait 250
 capture "desktop-quadrant.png"
@@ -149,7 +161,29 @@ agent-browser --session "$SESSION" wait 200
 DRAWER_AFTER_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
 echo "DRAWER_AFTER_ESC=$DRAWER_AFTER_ESC"
 
-echo "=== 7. MOBILE QUADRANT & POMODORO ==="
+echo "=== 7. MOBILE CALENDAR, QUADRANT & POMODORO ==="
+agent-browser --session "$SESSION" find role button click --name "日历"
+agent-browser --session "$SESSION" wait 250
+capture "mobile-calendar.png"
+MOBILE_CAL="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  const visibleButtons = Array.from(document.querySelectorAll('button')).filter(b => {
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  });
+  const smallTargets = visibleButtons
+    .map(b => {
+      const r = b.getBoundingClientRect();
+      return { label: (b.getAttribute('aria-label') || b.innerText || '').trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) };
+    })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({ view: "mobile-calendar", overflowX, smallTargetsUnder40px: smallTargets, headerButtons: Array.from(document.querySelectorAll("header button")).map(b => b.getAttribute("aria-label") || b.innerText.trim()) });
+})()
+EOF
+)"
+echo "MOBILE_CAL=$MOBILE_CAL"
+
 agent-browser --session "$SESSION" find role button click --name "四象限"
 agent-browser --session "$SESSION" wait 250
 capture "mobile-quadrant.png"
@@ -166,7 +200,7 @@ echo "=== 8. CONSOLE ERRORS ==="
 ERRORS="$(agent-browser --session "$SESSION" errors 2>&1 || true)"
 echo "PAGE_ERRORS=$ERRORS"
 
-python3 - "$DESKTOP_AUDIT" "$DESKTOP_QUAD" "$DESKTOP_POMO" "$SYNC_OPEN" "$SYNC_AFTER_ESC" "$QUICKADD_AUDIT" "$MOBILE_AUDIT" "$SHEET_OPEN" "$SHEET_AFTER_ESC" "$DRAWER_OPEN" "$MOBILE_COMPLETED" "$DRAWER_AFTER_ESC" "$MOBILE_QUAD" "$MOBILE_POMO" "$ERRORS" <<'PY'
+python3 - "$DESKTOP_AUDIT" "$DESKTOP_CAL" "$DESKTOP_CAL_WEEK" "$DESKTOP_QUAD" "$DESKTOP_POMO" "$SYNC_OPEN" "$SYNC_AFTER_ESC" "$QUICKADD_AUDIT" "$MOBILE_AUDIT" "$SHEET_OPEN" "$SHEET_AFTER_ESC" "$DRAWER_OPEN" "$MOBILE_COMPLETED" "$DRAWER_AFTER_ESC" "$MOBILE_CAL" "$MOBILE_QUAD" "$MOBILE_POMO" "$ERRORS" <<'PY'
 import json, sys
 
 def parse(raw):
@@ -177,11 +211,11 @@ def parse(raw):
     return v
 
 (
-    desktop, desktop_quad, desktop_pomo, sync_open, sync_esc, quickadd,
+    desktop, desktop_cal, desktop_cal_week, desktop_quad, desktop_pomo, sync_open, sync_esc, quickadd,
     mobile, sheet_open, sheet_esc, drawer_open, mobile_completed, drawer_esc,
-    mobile_quad, mobile_pomo,
-) = [parse(a) for a in sys.argv[1:15]]
-errors = sys.argv[15].strip()
+    mobile_cal, mobile_quad, mobile_pomo,
+) = [parse(a) for a in sys.argv[1:18]]
+errors = sys.argv[18].strip()
 
 assert desktop["overflowX"] == 0, f"Desktop overflowX={desktop['overflowX']}"
 assert desktop["unnamedButtons"] == [], f"Unnamed buttons: {desktop['unnamedButtons']}"
@@ -189,6 +223,8 @@ assert desktop["unlabeledInputs"] == [], f"Unlabeled inputs: {desktop['unlabeled
 assert desktop["nestedInteractive"] == 0, f"Nested interactive: {desktop['nestedInteractive']}"
 assert desktop["bareOutlineNone"] == 0, f"Bare outline-none: {desktop['bareOutlineNone']}"
 
+assert desktop_cal["overflowX"] == 0 and desktop_cal["nestedInteractive"] == 0, f"Desktop calendar failed: {desktop_cal}"
+assert desktop_cal_week["overflowX"] == 0, f"Desktop calendar week failed: {desktop_cal_week}"
 assert desktop_quad["overflowX"] == 0, f"Desktop quadrant overflow: {desktop_quad}"
 assert not desktop_quad["hasEmptyDetailPlaceholder"], f"Empty detail pane should not reserve space in Quadrant: {desktop_quad}"
 assert desktop_pomo["overflowX"] == 0, f"Desktop pomodoro overflow: {desktop_pomo}"
@@ -211,6 +247,8 @@ assert drawer_open["bg"] not in ("", "rgba(0, 0, 0, 0)", "transparent"), f"Drawe
 assert not mobile_completed["fabPresent"], f"FAB should be hidden in Completed view: {mobile_completed}"
 assert not drawer_esc["dialogStillOpen"], f"Drawer did not close on Escape: {drawer_esc}"
 
+assert mobile_cal["overflowX"] == 0 and mobile_cal["smallTargetsUnder40px"] == [], f"Mobile calendar failed: {mobile_cal}"
+assert "打开同步设置" in mobile_cal["headerButtons"], f"Mobile calendar missing sync button: {mobile_cal}"
 assert mobile_quad["overflowX"] == 0 and not mobile_quad["fabPresent"], f"Mobile quadrant failed: {mobile_quad}"
 assert "打开同步设置" in mobile_quad["headerButtons"], f"Mobile quadrant missing sync button: {mobile_quad}"
 assert mobile_pomo["overflowX"] == 0 and "打开同步设置" in mobile_pomo["headerButtons"], f"Mobile pomodoro failed: {mobile_pomo}"
@@ -277,7 +315,18 @@ agent-browser --session "$SESSION" wait 250
 QUAD_1024_DETAIL="$(agent-browser --session "$SESSION" eval "$QUAD_CHECK_JS")"
 echo "QUAD_1024_DETAIL=$QUAD_1024_DETAIL"
 
-# Cross-view search from Quadrant preserves query and displays matching results
+# Open a task detail in Calendar at 1024x768 -> @container switches MonthGrid to compact mode with 0 overflow
+agent-browser --session "$SESSION" find role button click --name "日历"
+agent-browser --session "$SESSION" wait 250
+agent-browser --session "$SESSION" find text "准备架构评审材料" click
+agent-browser --session "$SESSION" wait 250
+capture "desktop-calendar-1024-detail.png"
+CAL_1024_DETAIL="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ w: window.innerWidth, overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, hasDetail: !!document.querySelector("textarea[name=taskTitle]") })')"
+echo "CAL_1024_DETAIL=$CAL_1024_DETAIL"
+agent-browser --session "$SESSION" find role button click --name "关闭详情" || true
+agent-browser --session "$SESSION" wait 150
+
+# Cross-view search from Calendar preserves query and displays matching results
 agent-browser --session "$SESSION" set viewport 1280 800
 agent-browser --session "$SESSION" wait 200
 agent-browser --session "$SESSION" fill 'input[name="search"]' "架构评审"
@@ -351,7 +400,7 @@ echo "QUAD_MOBILE=$QUAD_MOBILE"
 E2E_ERRORS="$(agent-browser --session "$SESSION" errors 2>&1 || true)"
 echo "E2E_PAGE_ERRORS=$E2E_ERRORS"
 
-python3 - "$QUAD_1200" "$QUAD_1024" "$QUAD_1024_DETAIL" "$QUAD_MOBILE" "$CROSS_SEARCH" "$MOBILE_LONG" "$STACKED_ESC" "$OVERLAY_ALERT" "$E2E_ERRORS" <<'PY'
+python3 - "$QUAD_1200" "$QUAD_1024" "$QUAD_1024_DETAIL" "$CAL_1024_DETAIL" "$QUAD_MOBILE" "$CROSS_SEARCH" "$MOBILE_LONG" "$STACKED_ESC" "$OVERLAY_ALERT" "$E2E_ERRORS" <<'PY'
 import json, sys
 
 def parse(raw):
@@ -361,8 +410,8 @@ def parse(raw):
         v = json.loads(v)
     return v
 
-q1200, q1024, q1024d, qmob, csearch, mlong, sesc, oalert = [parse(a) for a in sys.argv[1:9]]
-e2e_errors = sys.argv[9].strip()
+q1200, q1024, q1024d, cal1024d, qmob, csearch, mlong, sesc, oalert = [parse(a) for a in sys.argv[1:10]]
+e2e_errors = sys.argv[10].strip()
 
 for name, q in [("1200", q1200), ("1024", q1024), ("1024+detail", q1024d), ("mobile390", qmob)]:
     assert q["overflowX"] == 0, f"Quadrant {name} overflow: {q}"
@@ -371,6 +420,7 @@ for name, q in [("1200", q1200), ("1024", q1024), ("1024+detail", q1024d), ("mob
         assert row["titleW"] >= 140, f"Quadrant {name} title too narrow ({row['titleW']}px): {q}"
         assert not row["selectClipsRight"], f"Quadrant {name} select clipped: {q}"
 
+assert cal1024d["overflowX"] == 0 and cal1024d["hasDetail"], f"Calendar 1024+detail failed: {cal1024d}"
 assert csearch["searchVal"] == "架构评审" and csearch["hasMatch"], f"Cross-view search failed: {csearch}"
 assert mlong["overflowX"] == 0, f"Mobile long text overflow: {mlong}"
 assert sesc["dialogsOpen"] == 1 and sesc["detailStillOpen"], f"Stacked Escape closed underlying detail: {sesc}"

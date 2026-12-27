@@ -1,0 +1,232 @@
+import type { List, TaskView } from "../../generated/mygo";
+import { CloseIcon } from "../../components/Icons";
+import { formatDueBadge, priorityMeta } from "../../lib/format";
+
+interface UnscheduledDrawerProps {
+  open: boolean;
+  overdue: TaskView[];
+  unscheduled: TaskView[];
+  listMap: Map<string, List>;
+  selectedTaskId: string | null;
+  selectedDateLabel: string;
+  todayDate?: Date;
+  isUnscheduleDragOver: boolean;
+  onDragStartTask: (taskId: string) => void;
+  onDragEndTask: () => void;
+  onUnscheduleDragOver: () => void;
+  onUnscheduleDragLeave: () => void;
+  onDropToUnschedule: (taskId: string) => void;
+  onSelectTask: (id: string) => void;
+  onScheduleToSelected: (task: TaskView) => void;
+  onClose: () => void;
+}
+
+function DrawerTaskItem({
+  task,
+  list,
+  selected,
+  showDue,
+  selectedDateLabel,
+  todayDate,
+  onDragStart,
+  onDragEnd,
+  onSelect,
+  onSchedule,
+}: {
+  task: TaskView;
+  list?: List;
+  selected: boolean;
+  showDue: boolean;
+  selectedDateLabel: string;
+  todayDate?: Date;
+  onDragStart: () => void;
+  onDragEnd: () => void;
+  onSelect: () => void;
+  onSchedule: () => void;
+}) {
+  const pMeta = priorityMeta(task.priority);
+  const due = showDue ? formatDueBadge(task.dueAtMs, false, todayDate) : null;
+  return (
+    <div
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData("text/plain", task.id);
+        e.dataTransfer.effectAllowed = "move";
+        onDragStart();
+      }}
+      onDragEnd={onDragEnd}
+      className={`flex items-center gap-1.5 rounded-xl border px-2 py-1.5 transition-colors ${
+        selected
+          ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-default)]"
+      }`}
+    >
+      <span aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 rounded-full border-2 ${pMeta.border}`} />
+      <button type="button" onClick={onSelect} className="min-h-10 min-w-0 flex-1 text-left">
+        <div className="truncate text-xs font-medium text-[var(--text-primary)]">{task.title}</div>
+        {(due || list) && (
+          <div className="mt-0.5 flex items-center gap-1.5 text-[11px]">
+            {due && <span className="font-medium text-[var(--status-danger-text)]">{due.text}</span>}
+            {list && <span className="truncate text-[var(--text-tertiary)]">{list.name}</span>}
+          </div>
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={onSchedule}
+        aria-label={`将「${task.title}」排期到${selectedDateLabel}`}
+        title={`排期到 ${selectedDateLabel}`}
+        className="tg-btn-secondary min-h-10 shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--accent-text)]"
+      >
+        排入此日
+      </button>
+    </div>
+  );
+}
+
+function OverdueSection({
+  overdue,
+  listMap,
+  selectedTaskId,
+  selectedDateLabel,
+  todayDate,
+  onDragStartTask,
+  onDragEndTask,
+  onSelectTask,
+  onScheduleToSelected,
+}: Pick<
+  UnscheduledDrawerProps,
+  "overdue" | "listMap" | "selectedTaskId" | "selectedDateLabel" | "todayDate" | "onDragStartTask" | "onDragEndTask" | "onSelectTask" | "onScheduleToSelected"
+>) {
+  if (overdue.length === 0) return null;
+  return (
+    <section aria-label="已过期任务" className="space-y-1.5">
+      <div className="flex items-center justify-between px-1">
+        <span className="text-[11px] font-semibold text-[var(--status-danger-text)]">已过期</span>
+        <span className="text-[11px] tabular-nums text-[var(--status-danger-text)]">{overdue.length}</span>
+      </div>
+      <div className="space-y-1.5">
+        {overdue.map((task) => (
+          <DrawerTaskItem
+            key={task.id}
+            task={task}
+            list={task.listId ? listMap.get(task.listId) : undefined}
+            selected={task.id === selectedTaskId}
+            showDue={true}
+            selectedDateLabel={selectedDateLabel}
+            todayDate={todayDate}
+            onDragStart={() => onDragStartTask(task.id)}
+            onDragEnd={onDragEndTask}
+            onSelect={() => onSelectTask(task.id)}
+            onSchedule={() => onScheduleToSelected(task)}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function UnscheduledDropSection(props: Omit<UnscheduledDrawerProps, "open" | "overdue" | "onClose">) {
+  return (
+    <section
+      aria-label="待排期任务"
+      onDragOver={(e) => {
+        e.preventDefault();
+        props.onUnscheduleDragOver();
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) props.onUnscheduleDragLeave();
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        props.onUnscheduleDragLeave();
+        const taskId = e.dataTransfer.getData("text/plain");
+        if (taskId) props.onDropToUnschedule(taskId);
+      }}
+      className={`space-y-1.5 rounded-xl p-1.5 transition-colors ${
+        props.isUnscheduleDragOver ? "bg-[var(--accent-soft)] ring-2 ring-[var(--accent-focus)]" : "bg-transparent"
+      }`}
+    >
+      <div className="flex items-center justify-between px-1">
+        <span className="text-[11px] font-semibold text-[var(--text-secondary)]">待排期（拖入此处可取消日期）</span>
+        <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">{props.unscheduled.length}</span>
+      </div>
+      {props.unscheduled.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-[var(--border-default)] px-3 py-4 text-center text-xs text-[var(--text-tertiary)]">
+          暂无未排期任务
+        </p>
+      ) : (
+        <div className="space-y-1.5">
+          {props.unscheduled.map((task) => (
+            <DrawerTaskItem
+              key={task.id}
+              task={task}
+              list={task.listId ? props.listMap.get(task.listId) : undefined}
+              selected={task.id === props.selectedTaskId}
+              showDue={false}
+              selectedDateLabel={props.selectedDateLabel}
+              onDragStart={() => props.onDragStartTask(task.id)}
+              onDragEnd={props.onDragEndTask}
+              onSelect={() => props.onSelectTask(task.id)}
+              onSchedule={() => props.onScheduleToSelected(task)}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function UnscheduledDrawer(props: UnscheduledDrawerProps) {
+  if (!props.open) return null;
+
+  return (
+    <aside
+      aria-label="待排期与已过期任务"
+      className="flex max-h-72 shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] xl:max-h-none xl:w-72 xl:border-t-0 xl:border-l"
+    >
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <div className="min-w-0">
+          <h2 className="truncate text-xs font-semibold text-[var(--text-primary)]">待排期与已过期</h2>
+          <p className="truncate text-[11px] text-[var(--text-tertiary)]">拖拽到日期格，或点击排入选中日期</p>
+        </div>
+        <button
+          type="button"
+          onClick={props.onClose}
+          aria-label="收起待排期面板"
+          className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg"
+        >
+          <CloseIcon className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-3">
+        <OverdueSection
+          overdue={props.overdue}
+          listMap={props.listMap}
+          selectedTaskId={props.selectedTaskId}
+          selectedDateLabel={props.selectedDateLabel}
+          todayDate={props.todayDate}
+          onDragStartTask={props.onDragStartTask}
+          onDragEndTask={props.onDragEndTask}
+          onSelectTask={props.onSelectTask}
+          onScheduleToSelected={props.onScheduleToSelected}
+        />
+        <UnscheduledDropSection
+          unscheduled={props.unscheduled}
+          listMap={props.listMap}
+          selectedTaskId={props.selectedTaskId}
+          selectedDateLabel={props.selectedDateLabel}
+          isUnscheduleDragOver={props.isUnscheduleDragOver}
+          onDragStartTask={props.onDragStartTask}
+          onDragEndTask={props.onDragEndTask}
+          onUnscheduleDragOver={props.onUnscheduleDragOver}
+          onUnscheduleDragLeave={props.onUnscheduleDragLeave}
+          onDropToUnschedule={props.onDropToUnschedule}
+          onSelectTask={props.onSelectTask}
+          onScheduleToSelected={props.onScheduleToSelected}
+        />
+      </div>
+    </aside>
+  );
+}

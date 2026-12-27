@@ -2,6 +2,7 @@ import type { Priority, SmartView } from "../generated/mygo";
 
 export type NavMode =
   | { kind: "tasks"; view: SmartView; listId?: string; tagId?: string }
+  | { kind: "calendar" }
   | { kind: "quadrant" }
   | { kind: "pomodoro" };
 
