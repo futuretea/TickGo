@@ -170,28 +170,75 @@ func (s *Store) MarkReminderFired(ctx context.Context, taskID string, remindAtMs
 	return err
 }
 
-// QuickAddTask parses inline quick-add syntax, auto-creates referenced tags, and saves the task.
-func (s *Store) QuickAddTask(ctx context.Context, rawText string, nowMs int64, tzName string) (domain.Task, error) {
+// QuickAddInput carries raw quick-add text, deterministic clock/timezone context,
+// and optional active-view defaults applied when not overridden by inline tokens.
+type QuickAddInput struct {
+	RawText          string
+	NowMs            int64
+	Timezone         string
+	DefaultListID    *string
+	DefaultPriority  domain.Priority
+	DefaultDueAtMs   *int64
+	DefaultDueAllDay bool
+	DefaultTagIDs    []string
+}
+
+// QuickAddTask parses inline quick-add syntax, merges active-view defaults when not overridden
+// by inline tokens, auto-creates referenced tags, and saves the task.
+func (s *Store) QuickAddTask(ctx context.Context, in QuickAddInput) (domain.Task, error) {
+	nowMs := in.NowMs
 	if nowMs <= 0 {
 		nowMs = time.Now().UnixMilli()
 	}
-	parsed := domain.ParseQuickAdd(rawText, nowMs, tzName)
-	tagIDs := make([]string, 0, len(parsed.TagNames))
-	for _, name := range parsed.TagNames {
-		tag, err := s.CreateTag(ctx, TagInput{Name: name})
-		if err != nil {
-			return domain.Task{}, err
-		}
-		tagIDs = append(tagIDs, tag.ID)
+	parsed := domain.ParseQuickAdd(in.RawText, nowMs, in.Timezone)
+	if _, err := domain.ValidateTaskTitle(parsed.Title); err != nil {
+		return domain.Task{}, err
 	}
+	tagIDs, err := s.resolveQuickAddTagIDs(ctx, in.DefaultTagIDs, parsed.TagNames)
+	if err != nil {
+		return domain.Task{}, err
+	}
+
+	priority := parsed.Priority
+	if priority == domain.PriorityNone && in.DefaultPriority != domain.PriorityNone {
+		priority = in.DefaultPriority
+	}
+	dueAtMs, dueAllDay := parsed.DueAtMs, parsed.DueAllDay
+	if dueAtMs == nil && in.DefaultDueAtMs != nil {
+		dueAtMs, dueAllDay = in.DefaultDueAtMs, in.DefaultDueAllDay
+	}
+
 	return s.CreateTaskWithInput(ctx, TaskCreateInput{
+		ListID:    in.DefaultListID,
 		Title:     parsed.Title,
-		Priority:  parsed.Priority,
-		DueAtMs:   parsed.DueAtMs,
-		DueAllDay: parsed.DueAllDay,
-		DueTZ:     tzName,
+		Priority:  priority,
+		DueAtMs:   dueAtMs,
+		DueAllDay: dueAllDay,
+		DueTZ:     in.Timezone,
 		TagIDs:    tagIDs,
 	})
+}
+
+func (s *Store) resolveQuickAddTagIDs(ctx context.Context, defaultTagIDs, inlineTagNames []string) ([]string, error) {
+	tagIDs := make([]string, 0, len(defaultTagIDs)+len(inlineTagNames))
+	seen := make(map[string]bool, len(defaultTagIDs)+len(inlineTagNames))
+	for _, id := range defaultTagIDs {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			tagIDs = append(tagIDs, id)
+		}
+	}
+	for _, name := range inlineTagNames {
+		tag, err := s.CreateTag(ctx, TagInput{Name: name})
+		if err != nil {
+			return nil, err
+		}
+		if !seen[tag.ID] {
+			seen[tag.ID] = true
+			tagIDs = append(tagIDs, tag.ID)
+		}
+	}
+	return tagIDs, nil
 }
 
 func scanFocusSession(r []any) domain.FocusSession {

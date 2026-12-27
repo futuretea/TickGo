@@ -117,49 +117,15 @@ func (s *TaskService) QuickAdd(ctx context.Context, rawText, timezone string) (d
 // QuickAddInContext parses inline quick-add syntax while inheriting active view defaults
 // (list, priority, due date, tags) when not overridden by inline tokens.
 func (s *TaskService) QuickAddInContext(ctx context.Context, in QuickAddContextInput) (domain.Task, error) {
-	parsed := domain.ParseQuickAdd(in.RawText, time.Now().UnixMilli(), in.Timezone)
-	if _, err := domain.ValidateTaskTitle(parsed.Title); err != nil {
-		return domain.Task{}, err
-	}
-
-	tagIDs := make([]string, 0, len(in.DefaultTagIDs)+len(parsed.TagNames))
-	seenTagID := make(map[string]bool, len(in.DefaultTagIDs)+len(parsed.TagNames))
-	for _, id := range in.DefaultTagIDs {
-		if id != "" && !seenTagID[id] {
-			seenTagID[id] = true
-			tagIDs = append(tagIDs, id)
-		}
-	}
-	for _, name := range parsed.TagNames {
-		tag, err := s.store.CreateTag(ctx, store.TagInput{Name: name})
-		if err != nil {
-			return domain.Task{}, err
-		}
-		if !seenTagID[tag.ID] {
-			seenTagID[tag.ID] = true
-			tagIDs = append(tagIDs, tag.ID)
-		}
-	}
-
-	priority := parsed.Priority
-	if priority == domain.PriorityNone && in.DefaultPriority != domain.PriorityNone {
-		priority = in.DefaultPriority
-	}
-	dueAtMs := parsed.DueAtMs
-	dueAllDay := parsed.DueAllDay
-	if dueAtMs == nil && in.DefaultDueAtMs != nil {
-		dueAtMs = in.DefaultDueAtMs
-		dueAllDay = in.DefaultDueAllDay
-	}
-
-	task, err := s.store.CreateTaskWithInput(ctx, store.TaskCreateInput{
-		ListID:    in.DefaultListID,
-		Title:     parsed.Title,
-		Priority:  priority,
-		DueAtMs:   dueAtMs,
-		DueAllDay: dueAllDay,
-		DueTZ:     in.Timezone,
-		TagIDs:    tagIDs,
+	task, err := s.store.QuickAddTask(ctx, store.QuickAddInput{
+		RawText:          in.RawText,
+		NowMs:            time.Now().UnixMilli(),
+		Timezone:         in.Timezone,
+		DefaultListID:    in.DefaultListID,
+		DefaultPriority:  in.DefaultPriority,
+		DefaultDueAtMs:   in.DefaultDueAtMs,
+		DefaultDueAllDay: in.DefaultDueAllDay,
+		DefaultTagIDs:    in.DefaultTagIDs,
 	})
 	if err != nil {
 		return domain.Task{}, err
