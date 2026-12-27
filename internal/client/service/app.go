@@ -10,14 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/futuretea/tickgo/internal/client/store"
-	"github.com/futuretea/tickgo/internal/domain"
 	"github.com/futuretea/tickgo/internal/syncproto"
 )
-
-// TasksChanged notifies open pages whenever local task state mutates.
-var TasksChanged = mygo.NewEvent[int64]("tasks:changed")
 
 // AppInfo exposes runtime and local database diagnostics to the frontend.
 type AppInfo struct {
@@ -32,7 +27,7 @@ type AppInfo struct {
 	Stats         store.Stats `json:"stats"`
 }
 
-// AppService is bound to the MyGo WebView for Slice 0 diagnostics and smoke persistence.
+// AppService is bound to the MyGo WebView for runtime diagnostics and server connectivity checks.
 type AppService struct {
 	store      *store.Store
 	version    string
@@ -71,23 +66,6 @@ func (a *AppService) Info(ctx context.Context) (AppInfo, error) {
 		SchemaVersion: ver,
 		Stats:         stats,
 	}, nil
-}
-
-// CreateSmokeTask persists a quick task locally and emits a tasks:changed event to the calling window.
-func (a *AppService) CreateSmokeTask(ctx context.Context, title string) (domain.Task, error) {
-	task, err := a.store.CreateTask(ctx, title)
-	if err != nil {
-		return domain.Task{}, err
-	}
-	if win := mygo.CallerWindow(ctx); win != nil {
-		_ = TasksChanged.Emit(win, task.UpdatedAtMs)
-	}
-	return task, nil
-}
-
-// ListSmokeTasks returns locally persisted tasks ordered newest first.
-func (a *AppService) ListSmokeTasks(ctx context.Context) ([]domain.Task, error) {
-	return a.store.ListTasks(ctx)
 }
 
 // CheckServerHealth validates a self-hosted server URL and queries its GET /healthz endpoint.

@@ -1,0 +1,322 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/futuretea/tickgo/internal/domain"
+)
+
+// TaskFilter specifies smart view, list, tag, search, and completion visibility filters.
+type TaskFilter struct {
+	View             domain.SmartView `json:"view"`
+	ListID           string           `json:"listId,omitempty"`
+	TagID            string           `json:"tagId,omitempty"`
+	SearchQuery      string           `json:"searchQuery,omitempty"`
+	IncludeCompleted bool             `json:"includeCompleted,omitempty"`
+	NowMs            int64            `json:"nowMs,omitempty"`
+	Timezone         string           `json:"timezone,omitempty"`
+}
+
+// TaskView enriches a Task with its tag IDs and subtask progress counters.
+type TaskView struct {
+	domain.Task
+	TagIDs           []string `json:"tagIds"`
+	SubtaskCount     int64    `json:"subtaskCount"`
+	SubtaskDoneCount int64    `json:"subtaskDoneCount"`
+}
+
+// TaskDetail holds a single task view along with its ordered checklist subtasks.
+type TaskDetail struct {
+	TaskView
+	Subtasks []domain.Subtask `json:"subtasks"`
+}
+
+// SidebarCounts provides live badge counts for smart views, custom lists, and tags.
+type SidebarCounts struct {
+	Inbox     int64            `json:"inbox"`
+	Today     int64            `json:"today"`
+	Next7Days int64            `json:"next7Days"`
+	All       int64            `json:"all"`
+	Completed int64            `json:"completed"`
+	ByList    map[string]int64 `json:"byList"`
+	ByTag     map[string]int64 `json:"byTag"`
+}
+
+// QueryTasks returns hydrated task views matching filter.
+func (s *Store) QueryTasks(ctx context.Context, f TaskFilter) ([]TaskView, error) {
+	nowMs := f.NowMs
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+
+	var conds []string
+	var args []any
+	conds = append(conds, "t.deleted_at_ms IS NULL")
+
+	switch f.View {
+	case domain.ViewInbox:
+		conds = append(conds, "t.list_id IS NULL")
+	case domain.ViewToday:
+		endToday := domain.EndOfDayMs(nowMs, f.Timezone, 0)
+		conds = append(conds, "t.due_at_ms IS NOT NULL AND t.due_at_ms <= ?")
+		args = append(args, endToday)
+	case domain.ViewNext7Days:
+		end7 := domain.EndOfDayMs(nowMs, f.Timezone, 6)
+		conds = append(conds, "t.due_at_ms IS NOT NULL AND t.due_at_ms <= ?")
+		args = append(args, end7)
+	case domain.ViewCompleted:
+		conds = append(conds, "t.status = 'done'")
+	case domain.ViewList:
+		conds = append(conds, "t.list_id = ?")
+		args = append(args, f.ListID)
+	case domain.ViewTag:
+		conds = append(conds, `EXISTS (
+			SELECT 1 FROM task_tags tt
+			WHERE tt.task_id = t.id AND tt.tag_id = ? AND tt.deleted_at_ms IS NULL
+		)`)
+		args = append(args, f.TagID)
+	case domain.ViewAll, "":
+		// All active (or all including completed) tasks.
+	}
+
+	if f.View != domain.ViewCompleted && !f.IncludeCompleted {
+		conds = append(conds, "t.status != 'done'")
+	}
+
+	q := strings.TrimSpace(f.SearchQuery)
+	if q != "" {
+		likePattern := "%" + escapeLike(q) + "%"
+		ftsQuery := buildFTSPrefixQuery(q)
+		if ftsQuery != "" {
+			conds = append(conds, `(
+				t.id IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?)
+				OR t.title LIKE ? ESCAPE '\'
+				OR t.notes LIKE ? ESCAPE '\'
+			)`)
+			args = append(args, ftsQuery, likePattern, likePattern)
+		} else {
+			conds = append(conds, `(t.title LIKE ? ESCAPE '\' OR t.notes LIKE ? ESCAPE '\')`)
+			args = append(args, likePattern, likePattern)
+		}
+	}
+
+	orderBy := `
+		CASE WHEN t.status = 'done' THEN 1 ELSE 0 END ASC,
+		t.priority DESC,
+		CASE WHEN t.due_at_ms IS NULL THEN 1 ELSE 0 END ASC,
+		t.due_at_ms ASC,
+		t.created_at_ms DESC`
+	if f.View == domain.ViewCompleted {
+		orderBy = `COALESCE(t.completed_at_ms, t.updated_at_ms) DESC, t.id DESC`
+	}
+
+	query := `
+		SELECT
+			t.id, t.list_id, t.title, t.notes, t.status, t.priority,
+			t.due_at_ms, t.due_all_day, t.due_tz, t.remind_at_ms, t.recurrence_rule,
+			t.completed_at_ms, t.sort_order, t.created_at_ms,
+			t.updated_at_ms, t.updated_by_device, t.deleted_at_ms, t.server_seq
+		FROM tasks t
+		WHERE ` + strings.Join(conds, " AND ") + `
+		ORDER BY ` + orderBy
+
+	var out []TaskView
+	err := s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		tasks := make([]domain.Task, 0, len(rows.Values))
+		for _, r := range rows.Values {
+			tasks = append(tasks, scanTask(r))
+		}
+		out, err = hydrateTaskViewsTx(tx, tasks)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("query tasks: %w", err)
+	}
+	return out, nil
+}
+
+// GetTaskDetail returns a single task with its tags and ordered subtasks.
+func (s *Store) GetTaskDetail(ctx context.Context, id string) (TaskDetail, error) {
+	var detail TaskDetail
+	err := s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		task, err := getTaskTx(tx, id)
+		if err != nil {
+			return err
+		}
+		views, err := hydrateTaskViewsTx(tx, []domain.Task{task})
+		if err != nil {
+			return err
+		}
+		subRows, err := tx.Query(
+			`SELECT id, task_id, title, done, sort_order, updated_at_ms, updated_by_device, deleted_at_ms, server_seq
+			FROM subtasks WHERE task_id = ? AND deleted_at_ms IS NULL ORDER BY sort_order ASC, id ASC`,
+			id,
+		)
+		if err != nil {
+			return err
+		}
+		subs := make([]domain.Subtask, 0, len(subRows.Values))
+		for _, r := range subRows.Values {
+			subs = append(subs, scanSubtask(r))
+		}
+		detail = TaskDetail{
+			TaskView: views[0],
+			Subtasks: subs,
+		}
+		return nil
+	})
+	if err != nil {
+		return TaskDetail{}, fmt.Errorf("get task detail: %w", err)
+	}
+	return detail, nil
+}
+
+// SidebarCounts computes active task counts for all smart views, lists, and tags in one transaction.
+func (s *Store) SidebarCounts(ctx context.Context, nowMs int64, tzName string) (SidebarCounts, error) {
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	endToday := domain.EndOfDayMs(nowMs, tzName, 0)
+	end7 := domain.EndOfDayMs(nowMs, tzName, 6)
+
+	counts := SidebarCounts{
+		ByList: make(map[string]int64),
+		ByTag:  make(map[string]int64),
+	}
+
+	err := s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		r, err := tx.Query(`
+			SELECT
+				COALESCE(SUM(CASE WHEN status != 'done' AND list_id IS NULL THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN status != 'done' AND due_at_ms IS NOT NULL AND due_at_ms <= ? THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN status != 'done' AND due_at_ms IS NOT NULL AND due_at_ms <= ? THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN status != 'done' THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END), 0)
+			FROM tasks
+			WHERE deleted_at_ms IS NULL
+		`, endToday, end7)
+		if err != nil {
+			return err
+		}
+		if len(r.Values) > 0 {
+			row := r.Values[0]
+			counts.Inbox = asInt64(row[0])
+			counts.Today = asInt64(row[1])
+			counts.Next7Days = asInt64(row[2])
+			counts.All = asInt64(row[3])
+			counts.Completed = asInt64(row[4])
+		}
+
+		listRows, err := tx.Query(`
+			SELECT list_id, COUNT(*)
+			FROM tasks
+			WHERE deleted_at_ms IS NULL AND status != 'done' AND list_id IS NOT NULL
+			GROUP BY list_id
+		`)
+		if err != nil {
+			return err
+		}
+		for _, row := range listRows.Values {
+			counts.ByList[asString(row[0])] = asInt64(row[1])
+		}
+
+		tagRows, err := tx.Query(`
+			SELECT tt.tag_id, COUNT(*)
+			FROM task_tags tt
+			JOIN tasks t ON t.id = tt.task_id
+			WHERE tt.deleted_at_ms IS NULL AND t.deleted_at_ms IS NULL AND t.status != 'done'
+			GROUP BY tt.tag_id
+		`)
+		if err != nil {
+			return err
+		}
+		for _, row := range tagRows.Values {
+			counts.ByTag[asString(row[0])] = asInt64(row[1])
+		}
+		return nil
+	})
+	return counts, err
+}
+
+func hydrateTaskViewsTx(tx *sqlite.Tx, tasks []domain.Task) ([]TaskView, error) {
+	views := make([]TaskView, len(tasks))
+	if len(tasks) == 0 {
+		return views, nil
+	}
+
+	placeholders := make([]string, len(tasks))
+	args := make([]any, len(tasks))
+	indexByID := make(map[string]int, len(tasks))
+	for i, t := range tasks {
+		placeholders[i] = "?"
+		args[i] = t.ID
+		indexByID[t.ID] = i
+		views[i] = TaskView{
+			Task:   t,
+			TagIDs: []string{},
+		}
+	}
+	inClause := strings.Join(placeholders, ",")
+
+	tagRows, err := tx.Query(
+		`SELECT task_id, tag_id FROM task_tags WHERE deleted_at_ms IS NULL AND task_id IN (`+inClause+`) ORDER BY tag_id ASC`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range tagRows.Values {
+		if idx, ok := indexByID[asString(r[0])]; ok {
+			views[idx].TagIDs = append(views[idx].TagIDs, asString(r[1]))
+		}
+	}
+
+	subRows, err := tx.Query(
+		`SELECT task_id, COUNT(*), COALESCE(SUM(CASE WHEN done != 0 THEN 1 ELSE 0 END), 0)
+		FROM subtasks WHERE deleted_at_ms IS NULL AND task_id IN (`+inClause+`)
+		GROUP BY task_id`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range subRows.Values {
+		if idx, ok := indexByID[asString(r[0])]; ok {
+			views[idx].SubtaskCount = asInt64(r[1])
+			views[idx].SubtaskDoneCount = asInt64(r[2])
+		}
+	}
+	return views, nil
+}
+
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
+func buildFTSPrefixQuery(raw string) string {
+	tokens := strings.Fields(raw)
+	parts := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		cleaned := strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+				return r
+			}
+			return -1
+		}, tok)
+		if cleaned != "" {
+			parts = append(parts, cleaned+"*")
+		}
+	}
+	return strings.Join(parts, " AND ")
+}

@@ -6,11 +6,12 @@ import (
 	"testing"
 
 	"github.com/futuretea/tickgo/internal/client/store"
+	"github.com/futuretea/tickgo/internal/domain"
 	"github.com/futuretea/tickgo/internal/server/api"
 	serverstore "github.com/futuretea/tickgo/internal/server/store"
 )
 
-func TestAppServiceInfoTasksAndServerHealth(t *testing.T) {
+func TestAppAndDomainServicesEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	clientStore, err := store.Open(ctx, ":memory:")
 	if err != nil {
@@ -27,28 +28,50 @@ func TestAppServiceInfoTasksAndServerHealth(t *testing.T) {
 	httpSrv := httptest.NewServer(api.New(srvStore, "0.1.0-test"))
 	defer httpSrv.Close()
 
-	svc := NewAppService(clientStore, "0.1.0-test")
+	appSvc := NewAppService(clientStore, "0.1.0-test")
+	listSvc := NewListService(clientStore)
+	tagSvc := NewTagService(clientStore)
+	taskSvc := NewTaskService(clientStore)
 
-	if _, err := svc.CreateSmokeTask(ctx, "First smoke task"); err != nil {
-		t.Fatalf("CreateSmokeTask failed: %v", err)
+	list, err := listSvc.Create(ctx, store.ListInput{Name: "Personal"})
+	if err != nil {
+		t.Fatalf("ListService.Create failed: %v", err)
 	}
-	info, err := svc.Info(ctx)
+	tag, err := tagSvc.Create(ctx, store.TagInput{Name: "Focus"})
+	if err != nil {
+		t.Fatalf("TagService.Create failed: %v", err)
+	}
+	task, err := taskSvc.Create(ctx, store.TaskCreateInput{
+		ListID:   &list.ID,
+		Title:    "Ship Slice 1",
+		Priority: domain.PriorityHigh,
+		TagIDs:   []string{tag.ID},
+	})
+	if err != nil {
+		t.Fatalf("TaskService.Create failed: %v", err)
+	}
+	if _, err := taskSvc.CreateSubtask(ctx, task.ID, "Write tests"); err != nil {
+		t.Fatalf("TaskService.CreateSubtask failed: %v", err)
+	}
+
+	detail, err := taskSvc.GetDetail(ctx, task.ID)
+	if err != nil || len(detail.Subtasks) != 1 || len(detail.TagIDs) != 1 {
+		t.Fatalf("TaskService.GetDetail = (%+v, %v)", detail, err)
+	}
+
+	info, err := appSvc.Info(ctx)
 	if err != nil {
 		t.Fatalf("Info failed: %v", err)
 	}
-	if info.Stats.TasksCount != 1 || info.Stats.PendingOutbox != 1 || info.SchemaVersion != 1 {
-		t.Fatalf("unexpected Info: %+v", info)
+	if info.Stats.ListsCount != 1 || info.Stats.TasksCount != 1 {
+		t.Fatalf("unexpected Info stats: %+v", info.Stats)
 	}
 
-	health, err := svc.CheckServerHealth(ctx, httpSrv.URL)
-	if err != nil {
-		t.Fatalf("CheckServerHealth failed: %v", err)
+	health, err := appSvc.CheckServerHealth(ctx, httpSrv.URL)
+	if err != nil || health.Status != "ok" || health.DB != "ok" {
+		t.Fatalf("CheckServerHealth = (%+v, %v)", health, err)
 	}
-	if health.Status != "ok" || health.DB != "ok" {
-		t.Fatalf("unexpected health: %+v", health)
-	}
-
-	if _, err := svc.CheckServerHealth(ctx, "ftp://example.com"); err == nil {
+	if _, err := appSvc.CheckServerHealth(ctx, "ftp://example.com"); err == nil {
 		t.Fatal("expected non-http(s) URL to fail")
 	}
 }

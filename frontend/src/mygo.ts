@@ -17,6 +17,12 @@ export interface AppInfo {
   stats: Stats;
 }
 
+/** DataChangedEvent identifies which domain slice changed. */
+export interface DataChangedEvent {
+  scope: string;
+  atMs: number;
+}
+
 /** HealthResponse is returned by GET /healthz. */
 export interface HealthResponse {
   status: string;
@@ -25,14 +31,81 @@ export interface HealthResponse {
   timeMs: number;
 }
 
+/** List is a user-defined task container. Tasks with nil ListID belong to the built-in Inbox. */
+export interface List {
+  id: string;
+  name: string;
+  color?: string;
+  icon?: string;
+  sortOrder: number;
+  archived: boolean;
+  updatedAtMs: number;
+  updatedByDevice: string;
+  deletedAtMs?: number;
+  serverSeq: number;
+}
+
+/** ListInput carries fields for creating or updating a user list. */
+export interface ListInput {
+  name: string;
+  color?: string;
+  icon?: string;
+  sortOrder?: number;
+  archived?: boolean;
+}
+
 /** Priority represents the four task priority levels, mapped directly to Eisenhower quadrants. */
 export type Priority = 0 | 1 | 2 | 3;
+
+/** SidebarCounts provides live badge counts for smart views, custom lists, and tags. */
+export interface SidebarCounts {
+  inbox: number;
+  today: number;
+  next7Days: number;
+  all: number;
+  completed: number;
+  byList: Record<string, number>;
+  byTag: Record<string, number>;
+}
+
+/** SmartView identifies the built-in and custom task filters. */
+export type SmartView = "inbox" | "today" | "next7" | "all" | "completed" | "list" | "tag";
 
 /** Stats summarizes local database counts for diagnostics and UI indicators. */
 export interface Stats {
   listsCount: number;
   tasksCount: number;
   pendingOutbox: number;
+}
+
+/** Subtask is an independent checklist item belonging to a Task. */
+export interface Subtask {
+  id: string;
+  taskId: string;
+  title: string;
+  done: boolean;
+  sortOrder: number;
+  updatedAtMs: number;
+  updatedByDevice: string;
+  deletedAtMs?: number;
+  serverSeq: number;
+}
+
+/** Tag is a label assignable to multiple tasks. */
+export interface Tag {
+  id: string;
+  name: string;
+  color?: string;
+  updatedAtMs: number;
+  updatedByDevice: string;
+  deletedAtMs?: number;
+  serverSeq: number;
+}
+
+/** TagInput holds fields for creating or renaming a tag. */
+export interface TagInput {
+  name: string;
+  color?: string;
 }
 
 /** Task is the primary todo entity. */
@@ -57,27 +130,175 @@ export interface Task {
   serverSeq: number;
 }
 
+/** TaskCreateInput carries parameters for creating a new task locally. */
+export interface TaskCreateInput {
+  listId?: string;
+  title: string;
+  notes?: string;
+  priority: Priority;
+  dueAtMs?: number;
+  dueAllDay: boolean;
+  dueTz?: string;
+  remindAtMs?: number;
+  recurrenceRule?: string;
+  tagIds?: string[];
+}
+
+/** TaskDetail holds a single task view along with its ordered checklist subtasks. */
+export interface TaskDetail {
+  id: string;
+  listId?: string;
+  title: string;
+  notes?: string;
+  status: TaskStatus;
+  priority: Priority;
+  dueAtMs?: number;
+  dueAllDay: boolean;
+  dueTz?: string;
+  remindAtMs?: number;
+  recurrenceRule?: string;
+  completedAtMs?: number;
+  sortOrder: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  updatedByDevice: string;
+  deletedAtMs?: number;
+  serverSeq: number;
+  tagIds: string[];
+  subtaskCount: number;
+  subtaskDoneCount: number;
+  subtasks: Subtask[];
+}
+
+/** TaskFilter specifies smart view, list, tag, search, and completion visibility filters. */
+export interface TaskFilter {
+  view: SmartView;
+  listId?: string;
+  tagId?: string;
+  searchQuery?: string;
+  includeCompleted?: boolean;
+  nowMs?: number;
+  timezone?: string;
+}
+
 /** TaskStatus represents the lifecycle state of a task. */
 export type TaskStatus = "todo" | "done" | "wont_do";
 
+/** TaskUpdateInput applies partial updates to an existing task. */
+export interface TaskUpdateInput {
+  listId?: string;
+  clearList?: boolean;
+  title?: string;
+  notes?: string;
+  status?: TaskStatus;
+  priority?: Priority;
+  dueAtMs?: number;
+  clearDue?: boolean;
+  dueAllDay?: boolean;
+  dueTz?: string;
+  remindAtMs?: number;
+  clearRemind?: boolean;
+  recurrenceRule?: string;
+  sortOrder?: number;
+}
+
+/** TaskView enriches a Task with its tag IDs and subtask progress counters. */
+export interface TaskView {
+  id: string;
+  listId?: string;
+  title: string;
+  notes?: string;
+  status: TaskStatus;
+  priority: Priority;
+  dueAtMs?: number;
+  dueAllDay: boolean;
+  dueTz?: string;
+  remindAtMs?: number;
+  recurrenceRule?: string;
+  completedAtMs?: number;
+  sortOrder: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  updatedByDevice: string;
+  deletedAtMs?: number;
+  serverSeq: number;
+  tagIds: string[];
+  subtaskCount: number;
+  subtaskDoneCount: number;
+}
+
+/** ToggleCompleteResult reports the toggled task and an optionally spawned next occurrence. */
+export interface ToggleCompleteResult {
+  task: Task;
+  spawnedTask?: Task;
+}
+
 // ---- Services ----
 
-/** AppService is bound to the MyGo WebView for Slice 0 diagnostics and smoke persistence. */
+/** AppService is bound to the MyGo WebView for runtime diagnostics and server connectivity checks. */
 export const AppService = {
   /** CheckServerHealth validates a self-hosted server URL and queries its GET /healthz endpoint. */
   checkServerHealth: bind<[string], HealthResponse>("AppService.CheckServerHealth", (rawURL: string) => [rawURL]),
-  /** CreateSmokeTask persists a quick task locally and emits a tasks:changed event to the calling window. */
-  createSmokeTask: bind<[string], Task>("AppService.CreateSmokeTask", (title: string) => [title]),
   /** Info returns application runtime metadata and local SQLite statistics. */
   info: bind<[], AppInfo>("AppService.Info", () => []),
-  /** ListSmokeTasks returns locally persisted tasks ordered newest first. */
-  listSmokeTasks: bind<[], Task[]>("AppService.ListSmokeTasks", () => []),
+} as const;
+
+/** TaskService exposes task, subtask, tag-assignment, and sidebar count operations to the WebView. */
+export const TaskService = {
+  /** Create creates a new local task and broadcasts a data change event. */
+  create: bind<[TaskCreateInput], Task>("TaskService.Create", (in_: TaskCreateInput) => [in_]),
+  /** CreateSubtask adds a checklist item under taskID. */
+  createSubtask: bind<[string, string], Subtask>("TaskService.CreateSubtask", (taskID: string, title: string) => [taskID, title]),
+  /** Delete soft-deletes a task. */
+  delete: bind<[string], void>("TaskService.Delete", (id: string) => [id]),
+  /** DeleteSubtask soft-deletes a subtask. */
+  deleteSubtask: bind<[string], void>("TaskService.DeleteSubtask", (id: string) => [id]),
+  /** GetDetail returns a single task with its tag IDs and ordered subtasks. */
+  getDetail: bind<[string], TaskDetail>("TaskService.GetDetail", (id: string) => [id]),
+  /** Query returns hydrated tasks matching the given smart view, list, tag, or search filter. */
+  query: bind<[TaskFilter], TaskView[]>("TaskService.Query", (filter: TaskFilter) => [filter]),
+  /** SetTags reconciles a task's assigned tag IDs. */
+  setTags: bind<[string, string[]], void>("TaskService.SetTags", (taskID: string, tagIDs: string[]) => [taskID, tagIDs]),
+  /** SidebarCounts returns active counts for smart views, lists, and tags. */
+  sidebarCounts: bind<[number, string], SidebarCounts>("TaskService.SidebarCounts", (nowMs: number, timezone: string) => [nowMs, timezone]),
+  /** ToggleComplete marks a task done/todo and spawns the next occurrence when recurring. */
+  toggleComplete: bind<[string, string], ToggleCompleteResult>("TaskService.ToggleComplete", (id: string, timezone: string) => [id, timezone]),
+  /** ToggleSubtask flips a subtask's completion state. */
+  toggleSubtask: bind<[string], Subtask>("TaskService.ToggleSubtask", (id: string) => [id]),
+  /** Update applies partial edits to an existing task. */
+  update: bind<[string, TaskUpdateInput], Task>("TaskService.Update", (id: string, in_: TaskUpdateInput) => [id, in_]),
+  /** UpdateSubtaskTitle renames a subtask. */
+  updateSubtaskTitle: bind<[string, string], Subtask>("TaskService.UpdateSubtaskTitle", (id: string, title: string) => [id, title]),
+} as const;
+
+/** ListService exposes custom list CRUD to the WebView. */
+export const ListService = {
+  /** Create adds a custom list. */
+  create: bind<[ListInput], List>("ListService.Create", (in_: ListInput) => [in_]),
+  /** Delete soft-deletes a custom list and returns its tasks to Inbox. */
+  delete: bind<[string], void>("ListService.Delete", (id: string) => [id]),
+  /** List returns all active custom lists. */
+  list: bind<[], List[]>("ListService.List", () => []),
+  /** Update modifies a custom list. */
+  update: bind<[string, ListInput], List>("ListService.Update", (id: string, in_: ListInput) => [id, in_]),
+} as const;
+
+/** TagService exposes tag CRUD to the WebView. */
+export const TagService = {
+  /** Create adds a tag or returns an existing case-insensitive match. */
+  create: bind<[TagInput], Tag>("TagService.Create", (in_: TagInput) => [in_]),
+  /** Delete soft-deletes a tag and its task associations. */
+  delete: bind<[string], void>("TagService.Delete", (id: string) => [id]),
+  /** List returns all active tags. */
+  list: bind<[], Tag[]>("TagService.List", () => []),
+  /** Update renames or recolors a tag. */
+  update: bind<[string, TagInput], Tag>("TagService.Update", (id: string, in_: TagInput) => [id, in_]),
 } as const;
 
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
-  /** TasksChanged notifies open pages whenever local task state mutates. */
-  tasksChanged: event<number>("tasks:changed"),
+  /** DataChanged notifies all open windows when tasks, lists, tags, or subtasks mutate. */
+  dataChanged: event<DataChangedEvent>("data:changed"),
 } as const;

@@ -33,6 +33,9 @@ func main() {
 	})
 
 	mygo.Bind(service.NewAppService(localStore, appVersion))
+	mygo.Bind(service.NewTaskService(localStore))
+	mygo.Bind(service.NewListService(localStore))
+	mygo.Bind(service.NewTagService(localStore))
 
 	var mainWin *mygo.Window
 	mygo.App.OnSecondInstance(func([]string, string) {
@@ -45,8 +48,8 @@ func main() {
 	mygo.App.WhenReady(func() {
 		mainWin = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "TickGo",
-			Width:           1120,
-			Height:          740,
+			Width:           1180,
+			Height:          760,
 			MinWidth:        360,
 			MinHeight:       540,
 			BackgroundColor: "light-dark(#f8fafc, #020617)",

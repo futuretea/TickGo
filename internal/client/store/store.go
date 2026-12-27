@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/futuretea/tickgo/internal/domain"
-	"github.com/futuretea/tickgo/internal/syncproto"
 )
 
 // Stats summarizes local database counts for diagnostics and UI indicators.
@@ -123,70 +121,9 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	return st, err
 }
 
-// CreateTask creates an Inbox task locally, indexes it in FTS5, and enqueues an outbox record.
+// CreateTask creates a default Inbox task locally, indexes it in FTS5, and enqueues an outbox record.
 func (s *Store) CreateTask(ctx context.Context, rawTitle string) (domain.Task, error) {
-	title, err := domain.ValidateTaskTitle(rawTitle)
-	if err != nil {
-		return domain.Task{}, err
-	}
-	now := s.nextTimestampMs()
-	task := domain.Task{
-		ID:          domain.NewIDAt(time.UnixMilli(now)),
-		Title:       title,
-		Status:      domain.StatusTodo,
-		Priority:    domain.PriorityNone,
-		CreatedAtMs: now,
-		SyncEnvelope: domain.SyncEnvelope{
-			UpdatedAtMs:     now,
-			UpdatedByDevice: s.deviceID,
-		},
-	}
-
-	payload, err := json.Marshal(task)
-	if err != nil {
-		return domain.Task{}, fmt.Errorf("marshal task for outbox: %w", err)
-	}
-
-	err = s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
-		if _, err := tx.Execute(
-			`INSERT INTO tasks (
-				id, list_id, title, notes, status, priority,
-				due_at_ms, due_all_day, due_tz, remind_at_ms, recurrence_rule,
-				completed_at_ms, sort_order, created_at_ms,
-				updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			task.ID, nil, task.Title, task.Notes, string(task.Status), int64(task.Priority),
-			nil, int64(0), task.DueTZ, nil, task.RecurrenceRule,
-			nil, task.SortOrder, task.CreatedAtMs,
-			task.UpdatedAtMs, task.UpdatedByDevice, nil, task.ServerSeq,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Execute(
-			"INSERT INTO tasks_fts (task_id, title, notes) VALUES (?, ?, ?)",
-			task.ID, task.Title, task.Notes,
-		); err != nil {
-			return err
-		}
-		_, err := tx.Execute(
-			`INSERT INTO sync_outbox (
-				entity_type, entity_id, updated_at_ms, updated_by_device,
-				deleted_at_ms, payload_json, created_at_ms
-			) VALUES (?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(entity_type, entity_id) DO UPDATE SET
-				updated_at_ms = excluded.updated_at_ms,
-				updated_by_device = excluded.updated_by_device,
-				deleted_at_ms = excluded.deleted_at_ms,
-				payload_json = excluded.payload_json`,
-			string(syncproto.EntityTask), task.ID, task.UpdatedAtMs, task.UpdatedByDevice,
-			nil, string(payload), now,
-		)
-		return err
-	})
-	if err != nil {
-		return domain.Task{}, fmt.Errorf("insert task: %w", err)
-	}
-	return task, nil
+	return s.CreateTaskWithInput(ctx, TaskCreateInput{Title: rawTitle})
 }
 
 // ListTasks returns all non-deleted tasks ordered newest first.
