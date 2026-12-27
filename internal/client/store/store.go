@@ -75,6 +75,41 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// OpenReadOnly opens an existing local SQLite database in read-only mode without creating files or running migrations.
+func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
+	if path == "" || path == ":memory:" || strings.HasPrefix(path, "file::memory:") {
+		return nil, fmt.Errorf("read-only open requires an existing database file path")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat client sqlite %q: %w", path, err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("client sqlite path %q is a directory", path)
+	}
+	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("open client sqlite read-only: %w", err)
+	}
+	s := &Store{db: db, path: path}
+	if rows, qErr := db.Query(ctx, "SELECT value FROM sync_meta WHERE key = 'device_id'"); qErr == nil && len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
+		s.deviceID = asString(rows.Values[0][0])
+	}
+	return s, nil
+}
+
+// DataVersion returns SQLite's PRAGMA data_version, which increments whenever another connection commits to the database.
+func (s *Store) DataVersion(ctx context.Context) (int64, error) {
+	rows, err := s.db.Query(ctx, "PRAGMA data_version")
+	if err != nil {
+		return 0, fmt.Errorf("query data_version: %w", err)
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return asInt64(rows.Values[0][0]), nil
+}
+
 // Path returns the configured SQLite database path.
 func (s *Store) Path() string {
 	return s.path

@@ -86,6 +86,17 @@ func (s *Store) QueryTasks(ctx context.Context, f TaskFilter) ([]TaskView, error
 func buildTaskFilterClause(f TaskFilter, nowMs int64) (whereSQL, orderBy string, args []any) {
 	conds := []string{"t.deleted_at_ms IS NULL"}
 	conds, args = appendViewCondition(conds, args, f, nowMs)
+	if f.View != domain.ViewList && f.ListID != "" {
+		conds = append(conds, "t.list_id = ?")
+		args = append(args, f.ListID)
+	}
+	if f.View != domain.ViewTag && f.TagID != "" {
+		conds = append(conds, `EXISTS (
+			SELECT 1 FROM task_tags tt
+			WHERE tt.task_id = t.id AND tt.tag_id = ? AND tt.deleted_at_ms IS NULL
+		)`)
+		args = append(args, f.TagID)
+	}
 	if f.View != domain.ViewCompleted && !f.IncludeCompleted {
 		conds = append(conds, "t.status != 'done'")
 	}
@@ -315,7 +326,7 @@ func buildFTSPrefixQuery(raw string) string {
 			return -1
 		}, tok)
 		if cleaned != "" {
-			parts = append(parts, cleaned+"*")
+			parts = append(parts, `"`+cleaned+`"*`)
 		}
 	}
 	return strings.Join(parts, " AND ")

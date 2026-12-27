@@ -82,9 +82,20 @@ func startRuntime(services *service.Bundle, dataDirOverride string) *mygo.Window
 		newPomodoroCallbacks(appCtx, localStore, syncEngine, shell),
 	)
 	remSched := reminder.NewScheduler(localStore, shell.Notify, 15*time.Second, nil)
+	extWatcher := newExternalChangeWatcher(
+		localStore.DataVersion,
+		func() {
+			_ = service.DataChanged.Broadcast(service.DataChangedEvent{
+				Scope: "external",
+				AtMs:  time.Now().UnixMilli(),
+			})
+			syncEngine.NotifyLocalChange()
+		},
+		1500*time.Millisecond,
+	)
 
 	service.Attach(services, localStore, shell, pomoEngine, syncEngine)
-	registerLifecycleHooks(appCtx, cancelApp, localStore, syncEngine, remSched, pomoEngine, shell)
+	registerLifecycleHooks(appCtx, cancelApp, localStore, syncEngine, remSched, pomoEngine, shell, extWatcher)
 
 	mainWin := mygo.NewWindow(mygo.WindowOptions{
 		Title:           "TickGo",
@@ -100,6 +111,7 @@ func startRuntime(services *service.Bundle, dataDirOverride string) *mygo.Window
 	go pomoEngine.RunTicker()
 	go remSched.Run(appCtx)
 	go syncEngine.Run(appCtx)
+	go extWatcher.Run(appCtx)
 	return mainWin
 }
 
@@ -164,6 +176,7 @@ func registerLifecycleHooks(
 	remSched *reminder.Scheduler,
 	pomoEngine *pomodoro.Engine,
 	shell platform.Shell,
+	extWatcher *externalChangeWatcher,
 ) {
 	offNet := mygo.Network.OnChanged(func(st mygo.NetworkStatus) {
 		if st.Online {
@@ -172,6 +185,7 @@ func registerLifecycleHooks(
 	})
 	offActive := mygo.App.OnDidBecomeActive(func() {
 		syncEngine.WakeReconnect()
+		extWatcher.Wake()
 	})
 	offResign := mygo.App.OnDidResignActive(func() {
 		// Skip OS background keep-alive when operating in local-only offline mode.

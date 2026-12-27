@@ -118,3 +118,57 @@ func TestValidationHelpersAndStatus(t *testing.T) {
 		t.Errorf("EndOfDayMs = %v, want %v", gotEnd, wantEnd)
 	}
 }
+
+func TestParseLocalDueInput(t *testing.T) {
+	ms, allDay, err := ParseLocalDueInput("2026-12-28", "Asia/Shanghai")
+	if err != nil {
+		t.Fatalf("ParseLocalDueInput date failed: %v", err)
+	}
+	if !allDay {
+		t.Fatalf("expected allDay=true for YYYY-MM-DD")
+	}
+	shanghai := ResolveLocation("Asia/Shanghai")
+	got := time.UnixMilli(ms).In(shanghai)
+	want := time.Date(2026, 12, 28, 23, 59, 59, 999_000_000, shanghai)
+	if !got.Equal(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	// Leap year valid date.
+	if _, allDayLeap, err := ParseLocalDueInput("2024-02-29", "UTC"); err != nil || !allDayLeap {
+		t.Fatalf("expected leap date 2024-02-29 to parse as all-day, got (%v, %v)", allDayLeap, err)
+	}
+
+	// Timed inputs (space and T separator).
+	for _, raw := range []string{"2026-12-28 14:30", "2026-12-28T14:30"} {
+		timedMs, timedAllDay, err := ParseLocalDueInput(raw, "UTC")
+		if err != nil {
+			t.Fatalf("ParseLocalDueInput(%q) failed: %v", raw, err)
+		}
+		if timedAllDay {
+			t.Fatalf("expected allDay=false for %q", raw)
+		}
+		gotTimed := time.UnixMilli(timedMs).UTC()
+		wantTimed := time.Date(2026, 12, 28, 14, 30, 0, 0, time.UTC)
+		if !gotTimed.Equal(wantTimed) {
+			t.Fatalf("ParseLocalDueInput(%q) = %v, want %v", raw, gotTimed, wantTimed)
+		}
+	}
+
+	invalidCases := []string{
+		"",
+		"   ",
+		"2026-02-30",
+		"2025-02-29",
+		"2026-13-01",
+		"2026-12-28 25:00",
+		"2026-12-28 14:60",
+		"tomorrow",
+		"2026/12/28",
+	}
+	for _, bad := range invalidCases {
+		if _, _, err := ParseLocalDueInput(bad, "UTC"); err == nil {
+			t.Errorf("expected error for invalid due input %q", bad)
+		}
+	}
+}

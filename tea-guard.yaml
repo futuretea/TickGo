@@ -31,7 +31,7 @@ graph:
       why: "Server packages must stay decoupled from client runtime and local SQLite store."
       hint: "Move shared domain or protocol types to internal/domain or internal/syncproto."
     - name: client-no-server
-      from: ["cmd/app/**", "internal/client/**"]
+      from: ["cmd/app/**", "cmd/tickgo/**", "internal/client/**"]
       except_from: ["**/*_test.go"]
       to: ["github.com/futuretea/tickgo/internal/server"]
       why: "Client production code must communicate with the sync server only over internal/syncproto."

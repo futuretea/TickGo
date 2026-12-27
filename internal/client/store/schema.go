@@ -1,7 +1,7 @@
 package store
 
 // CurrentSchemaVersion is the latest client SQLite schema version applied by Open.
-const CurrentSchemaVersion int64 = 2
+const CurrentSchemaVersion int64 = 3
 
 type migration struct {
 	version    int64
@@ -123,6 +123,22 @@ var migrations = []migration{
 				remind_at_ms INTEGER NOT NULL,
 				fired_at_ms INTEGER NOT NULL
 			)`,
+		},
+	},
+	{
+		version: 3,
+		statements: []string{
+			`CREATE TABLE ai_action_batches (
+				id TEXT PRIMARY KEY,
+				source TEXT NOT NULL,
+				summary TEXT NOT NULL,
+				op_count INTEGER NOT NULL DEFAULT 0,
+				ops_json TEXT NOT NULL,
+				undo_json TEXT NOT NULL,
+				created_at_ms INTEGER NOT NULL,
+				undone_at_ms INTEGER
+			)`,
+			`CREATE INDEX idx_ai_action_batches_created ON ai_action_batches(created_at_ms DESC)`,
 		},
 	},
 }

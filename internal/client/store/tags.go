@@ -43,6 +43,22 @@ func (s *Store) ListTags(ctx context.Context) ([]domain.Tag, error) {
 
 // CreateTag creates a tag or returns the existing active tag with the same normalized name.
 func (s *Store) CreateTag(ctx context.Context, in TagInput) (domain.Tag, error) {
+	var result domain.Tag
+	err := s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		tag, err := createTagTx(tx, s, in)
+		if err != nil {
+			return err
+		}
+		result = tag
+		return nil
+	})
+	if err != nil {
+		return domain.Tag{}, fmt.Errorf("create tag: %w", err)
+	}
+	return result, nil
+}
+
+func createTagTx(tx *sqlite.Tx, s *Store, in TagInput) (domain.Tag, error) {
 	display, norm, err := domain.ValidateTagName(in.Name)
 	if err != nil {
 		return domain.Tag{}, err
@@ -51,49 +67,42 @@ func (s *Store) CreateTag(ctx context.Context, in TagInput) (domain.Tag, error) 
 	if color == "" {
 		color = "#0ea5e9"
 	}
-
-	var result domain.Tag
-	err = s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
-		existingRows, err := tx.Query(
-			`SELECT id, name, color, updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-			FROM tags WHERE normalized_name = ? AND deleted_at_ms IS NULL`,
-			norm,
-		)
-		if err != nil {
-			return err
-		}
-		if len(existingRows.Values) > 0 {
-			result = scanTag(existingRows.Values[0])
-			return nil
-		}
-
-		now := s.nextTimestampMs()
-		tag := domain.Tag{
-			ID:    domain.NewIDAt(time.UnixMilli(now)),
-			Name:  display,
-			Color: color,
-			SyncEnvelope: domain.SyncEnvelope{
-				UpdatedAtMs:     now,
-				UpdatedByDevice: s.deviceID,
-			},
-		}
-		if _, err := tx.Execute(
-			`INSERT INTO tags (
-				id, name, normalized_name, color,
-				updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			tag.ID, tag.Name, norm, tag.Color,
-			tag.UpdatedAtMs, tag.UpdatedByDevice, nil, tag.ServerSeq,
-		); err != nil {
-			return err
-		}
-		result = tag
-		return enqueueOutboxTx(tx, syncproto.EntityTag, tag.ID, tag.UpdatedAtMs, tag.UpdatedByDevice, nil, tag)
-	})
+	existingRows, err := tx.Query(
+		`SELECT id, name, color, updated_at_ms, updated_by_device, deleted_at_ms, server_seq
+		FROM tags WHERE normalized_name = ? AND deleted_at_ms IS NULL`,
+		norm,
+	)
 	if err != nil {
-		return domain.Tag{}, fmt.Errorf("create tag: %w", err)
+		return domain.Tag{}, err
 	}
-	return result, nil
+	if len(existingRows.Values) > 0 {
+		return scanTag(existingRows.Values[0]), nil
+	}
+
+	now := s.nextTimestampMs()
+	tag := domain.Tag{
+		ID:    domain.NewIDAt(time.UnixMilli(now)),
+		Name:  display,
+		Color: color,
+		SyncEnvelope: domain.SyncEnvelope{
+			UpdatedAtMs:     now,
+			UpdatedByDevice: s.deviceID,
+		},
+	}
+	if _, err := tx.Execute(
+		`INSERT INTO tags (
+			id, name, normalized_name, color,
+			updated_at_ms, updated_by_device, deleted_at_ms, server_seq
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		tag.ID, tag.Name, norm, tag.Color,
+		tag.UpdatedAtMs, tag.UpdatedByDevice, nil, tag.ServerSeq,
+	); err != nil {
+		return domain.Tag{}, err
+	}
+	if err := enqueueOutboxTx(tx, syncproto.EntityTag, tag.ID, tag.UpdatedAtMs, tag.UpdatedByDevice, nil, tag); err != nil {
+		return domain.Tag{}, err
+	}
+	return tag, nil
 }
 
 // UpdateTag renames or recolors an existing active tag.

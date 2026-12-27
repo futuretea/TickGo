@@ -19,6 +19,16 @@ const (
 	ViewTag       SmartView = "tag"
 )
 
+// Valid reports whether v is a supported smart view identifier.
+func (v SmartView) Valid() bool {
+	switch v {
+	case ViewInbox, ViewToday, ViewNext7Days, ViewAll, ViewCompleted, ViewList, ViewTag:
+		return true
+	default:
+		return false
+	}
+}
+
 // ValidateListName normalizes and checks a custom list name.
 func ValidateListName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)
@@ -53,4 +63,31 @@ func EndOfDayMs(nowMs int64, tzName string, addDays int) int64 {
 	t := time.UnixMilli(nowMs).In(loc)
 	nextMidnight := time.Date(t.Year(), t.Month(), t.Day()+1+addDays, 0, 0, 0, 0, loc)
 	return nextMidnight.UnixMilli() - 1
+}
+
+// ParseLocalDueInput parses a local calendar date ("YYYY-MM-DD") or date-time
+// ("YYYY-MM-DD HH:MM" / "YYYY-MM-DDTHH:MM") in tzName into Unix milliseconds and all-day flag.
+func ParseLocalDueInput(raw, tzName string) (dueAtMs int64, allDay bool, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false, errors.New("due date cannot be empty")
+	}
+	loc := ResolveLocation(tzName)
+	if len(s) == 10 {
+		t, parseErr := time.ParseInLocation("2006-01-02", s, loc)
+		if parseErr != nil {
+			return 0, false, errors.New("invalid due date, expected YYYY-MM-DD or YYYY-MM-DD HH:MM")
+		}
+		nextMidnight := time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+		return nextMidnight.UnixMilli() - 1, true, nil
+	}
+	if len(s) == 16 && (s[10] == ' ' || s[10] == 'T') {
+		normalized := s[:10] + " " + s[11:]
+		t, parseErr := time.ParseInLocation("2006-01-02 15:04", normalized, loc)
+		if parseErr != nil {
+			return 0, false, errors.New("invalid due date-time, expected YYYY-MM-DD HH:MM")
+		}
+		return t.UnixMilli(), false, nil
+	}
+	return 0, false, errors.New("invalid due date format, expected YYYY-MM-DD or YYYY-MM-DD HH:MM")
 }

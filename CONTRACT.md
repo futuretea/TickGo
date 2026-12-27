@@ -12,6 +12,9 @@
 graph TB
     subgraph GoBackend["Go 模块边界（dir 粒度无环：graph/no-cycles）"]
         CmdApp["cmd/app"] --> ClientPkg["internal/client/{platform,service,pomodoro,reminder,syncer,store}"]
+        CmdTickgo["cmd/tickgo"] --> MCPPkg["internal/client/mcp"]
+        CmdTickgo --> ClientPkg
+        MCPPkg --> ClientPkg
         CmdSrv["cmd/server"] --> ServerPkg["internal/server/{api,auth,hub,store}"]
         ClientPkg --> SharedLeaf["internal/domain & internal/syncproto（零出度叶包）"]
         ServerPkg --> SharedLeaf
@@ -41,7 +44,7 @@ graph TB
 | 边界 | 约束 | 强制门禁规则 |
 |------|------|-------------|
 | 服务端无头独立 | `cmd/server/**` 与 `internal/server/**` 禁止依赖 `github.com/egoist/mygo` 与 `internal/client`，保障 `CGO_ENABLED=0` 无头单二进制构建 | `graph/forbid/server-no-mygo`、`graph/forbid/server-no-client` |
-| 客户端与服务端解耦 | `cmd/app/**` 与 `internal/client/**` 非测试代码禁止依赖 `internal/server`，跨端通信仅经 `internal/syncproto`（测试文件通过 `except_from` 豁免以支持进程内 `httptest` 联调） | `graph/forbid/client-no-server` |
+| 客户端与服务端解耦 | `cmd/app/**`、`cmd/tickgo/**` 与 `internal/client/**` 非测试代码禁止依赖 `internal/server`，跨端通信仅经 `internal/syncproto`（测试文件通过 `except_from` 豁免以支持进程内 `httptest` 联调） | `graph/forbid/client-no-server` |
 | 前端 6 层单向依赖 | 严格遵循 `generated` ← `lib` ← `hooks` ← `components` ← `features` ← `app`，禁止反向依赖 | `graph/layer/frontend-layers` |
 | 前端特性子域隔离 | `frontend/src/features/*/**` 兄弟目录禁止互相引用，共享类型下沉至 `frontend/src/lib/types.ts`，共享 UI 放入 `frontend/src/components/` | `graph/isolate/frontend-features` |
 | 全仓目录级无环 | Go（`cmd/**`、`internal/**`）与前端非测试源码（`frontend/src/**`）均保持 `dir` 粒度零循环 | `graph/no-cycles` |
@@ -56,7 +59,9 @@ graph TB
 | 原语 / 能力 | 唯一入口路径 | 守住的不变量 | 禁止绕过的底层方式 / 门禁 |
 |------------|-------------|-------------|--------------------------|
 | 客户端凭据存储 | `internal/client/syncer/secrets.go`（`SecretStore` / `KeychainSecrets`） | Access/Refresh Token 仅存系统 Keychain/Keystore（多实例按 `deviceID` 前缀隔离），不落明文文件、不写入 SQLite、不暴露给 WebView | 禁止将 token/password 写入 `sync_meta`、日志文件或经 IPC 传回前端 |
-| 快速添加持久化 | `internal/client/store/focus.go`（`Store.QuickAddTask`） | 唯一解析内联语法、前置 `domain.ValidateTaskTitle`、去重合并默认/内联标签并继承当前视图默认上下文的入口；`TaskService.QuickAddInContext` 仅做薄适配与事件广播 | 禁止在 `internal/client/service/` 或其他入口重复拼装 `domain.ParseQuickAdd` + `CreateTag` + `CreateTaskWithInput` |
+| 快速添加持久化 | `internal/client/store/focus.go`（`Store.QuickAddTask` / `quickAddTaskTx`） | 唯一解析内联语法、前置 `domain.ValidateTaskTitle`、去重合并默认/内联标签并继承当前视图默认上下文的入口；`TaskService.QuickAddInContext` 与批次 `quick_add` 均复用本闸口 | 禁止在 `internal/client/service/`、`actions*.go` 或其他入口重复拼装 `domain.ParseQuickAdd` + `CreateTag` + `CreateTaskWithInput` |
+| AI / CLI 原子批次写与撤销账本 | `internal/client/store/{actions.go,actions_ops.go,actions_undo.go,context.go,review.go,paths.go}` | 闭集 7 种非删除动作（删除在类型与校验边界不可表达）；`PreviewActionBatch` 经真实事务 `ROLLBACK` 零副作用试算；`ApplyActionBatch` 单事务原子写业务表、`tasks_fts`、`sync_outbox` 与纯本地 `ai_action_batches`（保留最新 50 批、不入同步）；`UndoActionBatch` 覆盖 `tasks`/`task_tags`/`subtasks`/`lists` 冲突检测、按防孤儿顺序写回且严格使用单调递增 `updated_at_ms` 兼容 LWW；`OpenReadOnly` 与 `ResolveDBPath` 对缺失库零建库 | 禁止在批次动作中暴露永久删除操作、禁止将 `ai_action_batches` 写入 `sync_outbox`、禁止在撤销时倒退 `updated_at_ms` 或绕过跨实体冲突检查静默覆盖 |
+| 本机 CLI / `stdio` MCP 与跨进程刷新 | `cmd/tickgo/`、`internal/client/mcp/`、`cmd/app/watcher.go` | 零外部依赖 JSON-RPC 2.0 `stdio` MCP（`stdout` 严禁混入日志、4 MiB 限流）；`build:cli` 禁用 `-trimpath` 以保持 `mygo/plugins/sqlite` `libSqlitecore` 原生库定位（`MYGO_NATIVE_SQLITECORE` / 可执行文件同目录 / 本机缓存）；`cmd/app` 仅在 `WhenReady` 后由单协程轮询 `PRAGMA data_version` 并借 `wakeCh` 非阻塞激活检查，检测到外部提交后广播 `DataChanged` 并唤醒同步 | 禁止向 `mcp` `stdout` 输出非协议文本、禁止给 `build:cli` 添加 `-trimpath`、禁止在 `WhenReady` 前或在 UI 主线程直接执行外部 SQLite 轮询 |
 | 客户端本地写与全量快照裁剪 | `internal/client/store/lists.go`（`enqueueOutboxTx`）、各实体写入事务（`s.db.TransactionFunc`：`lists.go`/`tasks.go`/`tags.go`/`subtasks.go`/`focus.go`）与 `internal/client/store/sync_apply.go`（`pruneMissingSnapshotRowsTx`） | 本地变更与 `tasks_fts`、`sync_outbox` 在同一 SQLite 事务内原子提交；全量快照裁剪按子表先于父表外键顺序执行、同步清 `tasks_fts`、且绝不误删仍在 `sync_outbox` 等待推送的本地记录 | 禁止绕过 `enqueueOutboxTx` 直写业务表，禁止打乱快照裁剪外键顺序或跳过 `sync_outbox` 保护 |
 | 客户端同步并发与生命周期 | `internal/client/syncer/{syncer.go,http.go,ws.go}` | 严格遵守 `syncMu` → `refreshMu` → `mu` 锁序；首次登录须先 `EnqueueAllForInitialSync` 再落盘 `owner_user_id`；登录写凭据（`storeAuthTokensAndResetWS`）与 `Logout` 递增 `sessionEpoch` 并取消 `wsCancel`，`Close` 取消 `wsCancel`、置 `stopped=true` 并关闭 `stopCh`；旧协程经 `sessionEpoch`/`stopped` 校验（含 `http.go` 的 `isEpochCurrent`）不得覆写新会话状态 | 禁止在持 `mu` 期间反向获取 `refreshMu`/`syncMu`，禁止绕过 `sessionEpoch`/`stopped` 校验直接改写连接状态或跳过跨账号本地库所有权拦截 |
 | 服务端会话轮换与重放防护 | `internal/server/store/auth.go`（`RotateSession`）与 `internal/server/auth/{jwt.go,password.go}` | 单事务校验 `deviceID`、过期时间与吊销标记；收到已吊销 refresh token（重放）立即在同事务内吊销整个会话家族并返回 `ErrTokenReuse`；密码统一 Argon2id，令牌在库中仅存哈希 | 禁止在事务外拆步执行查旧/吊销/签新，禁止跳过 `deviceID` 绑定或明文存储 refresh token |

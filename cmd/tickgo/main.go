@@ -1,0 +1,306 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/futuretea/tickgo/internal/client/store"
+)
+
+const (
+	cliVersion         = "0.1.0"
+	maxBatchInputBytes = 4 << 20
+
+	exitOK       = 0
+	exitRuntime  = 1
+	exitUsage    = 2
+	exitConflict = 3
+	exitNotFound = 4
+)
+
+type runEnv struct {
+	stdin         io.Reader
+	stdout        io.Writer
+	stderr        io.Writer
+	getenv        func(string) string
+	userConfigDir string
+}
+
+type globalOpts struct {
+	dbFlag      string
+	dataDirFlag string
+	devFlag     bool
+	initFlag    bool
+	tzFlag      string
+}
+
+type cliError struct {
+	exitCode int
+	code     string
+	message  string
+	hint     string
+}
+
+func (e *cliError) Error() string { return e.message }
+
+func main() {
+	os.Exit(run(context.Background(), os.Args[1:], runEnv{
+		stdin:  os.Stdin,
+		stdout: os.Stdout,
+		stderr: os.Stderr,
+		getenv: os.Getenv,
+	}))
+}
+
+func run(ctx context.Context, args []string, env runEnv) int {
+	g, subArgs, showHelp, err := parseGlobalOpts(args)
+	if err != nil {
+		writeCLIError(env.stderr, hasJSONFlag(args), &cliError{exitCode: exitUsage, code: "usage_error", message: err.Error(), hint: "Run `tickgo --help` for usage."})
+		return exitUsage
+	}
+	if showHelp || len(subArgs) == 0 || subArgs[0] == "help" {
+		printRootUsage(env.stdout)
+		return exitOK
+	}
+
+	jsonErr := hasJSONFlag(subArgs)
+	cmdErr := dispatchCommand(ctx, g, subArgs, env)
+	if cmdErr == nil {
+		return exitOK
+	}
+	ce := classifyError(cmdErr)
+	writeCLIError(env.stderr, jsonErr, ce)
+	return ce.exitCode
+}
+
+func parseGlobalOpts(args []string) (globalOpts, []string, bool, error) {
+	var g globalOpts
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == "--" {
+			return g, args[i+1:], false, nil
+		}
+		if a == "-h" || a == "--help" {
+			return g, nil, true, nil
+		}
+		if !strings.HasPrefix(a, "-") {
+			return g, args[i:], false, nil
+		}
+		consumed, err := applyGlobalFlag(&g, args[i:])
+		if err != nil {
+			return g, nil, false, err
+		}
+		i += consumed
+	}
+	return g, nil, false, nil
+}
+
+func applyGlobalFlag(g *globalOpts, rest []string) (int, error) {
+	flagName, inlineVal, hasInline := strings.Cut(rest[0], "=")
+	nextVal := func() (string, int, error) {
+		if hasInline {
+			return inlineVal, 1, nil
+		}
+		if len(rest) < 2 {
+			return "", 0, fmt.Errorf("flag %s requires a value", flagName)
+		}
+		return rest[1], 2, nil
+	}
+	switch flagName {
+	case "--db":
+		v, n, err := nextVal()
+		g.dbFlag = v
+		return n, err
+	case "--data-dir":
+		v, n, err := nextVal()
+		g.dataDirFlag = v
+		return n, err
+	case "--dev":
+		if !hasInline {
+			g.devFlag = true
+			return 1, nil
+		}
+		v, err := strconv.ParseBool(inlineVal)
+		if err != nil {
+			return 0, fmt.Errorf("invalid boolean value %q for --dev", inlineVal)
+		}
+		g.devFlag = v
+		return 1, nil
+	case "--init":
+		if !hasInline {
+			g.initFlag = true
+			return 1, nil
+		}
+		v, err := strconv.ParseBool(inlineVal)
+		if err != nil {
+			return 0, fmt.Errorf("invalid boolean value %q for --init", inlineVal)
+		}
+		g.initFlag = v
+		return 1, nil
+	case "--tz":
+		v, n, err := nextVal()
+		g.tzFlag = v
+		return n, err
+	default:
+		return 0, fmt.Errorf("unknown global flag %q", flagName)
+	}
+}
+
+func resolveDB(g globalOpts, env runEnv) (store.ResolvedDBPath, error) {
+	getenv := env.getenv
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	res, err := store.ResolveDBPath(store.DBPathOptions{
+		DBFlag:        g.dbFlag,
+		DataDirFlag:   g.dataDirFlag,
+		DevFlag:       g.devFlag,
+		EnvDB:         getenv("TICKGO_DB"),
+		EnvDataDir:    getenv("TICKGO_DATA_DIR"),
+		UserConfigDir: env.userConfigDir,
+	})
+	if err != nil {
+		return store.ResolvedDBPath{}, &cliError{exitCode: exitUsage, code: "invalid_db_flags", message: err.Error(), hint: "Pass only one of --db, --data-dir, or --dev."}
+	}
+	return res, nil
+}
+
+func openReadOnlyDB(ctx context.Context, g globalOpts, env runEnv) (*store.Store, store.ResolvedDBPath, error) {
+	res, err := resolveDB(g, env)
+	if err != nil {
+		return nil, res, err
+	}
+	if !res.Exists {
+		return nil, res, missingDBError(res)
+	}
+	st, err := store.OpenReadOnly(ctx, res.Path)
+	if err != nil {
+		return nil, res, err
+	}
+	return st, res, nil
+}
+
+func openExistingWritableDB(ctx context.Context, g globalOpts, env runEnv) (*store.Store, store.ResolvedDBPath, error) {
+	res, err := resolveDB(g, env)
+	if err != nil {
+		return nil, res, err
+	}
+	if !res.Exists {
+		return nil, res, missingDBError(res)
+	}
+	st, err := store.Open(ctx, res.Path)
+	if err != nil {
+		return nil, res, err
+	}
+	return st, res, nil
+}
+
+func openWritableDB(ctx context.Context, g globalOpts, env runEnv) (*store.Store, store.ResolvedDBPath, error) {
+	res, err := resolveDB(g, env)
+	if err != nil {
+		return nil, res, err
+	}
+	if !res.Exists && res.DevDBExistsHint && !g.initFlag {
+		return nil, res, &cliError{
+			exitCode: exitUsage,
+			code:     "dev_db_exists_hint",
+			message:  fmt.Sprintf("production database not found at %s, while dev database exists at %s", res.Path, res.DevDBPath),
+			hint:     "Pass --dev to use the dev database, --db <path> for an explicit path, or --init to create a new production database.",
+		}
+	}
+	st, err := store.Open(ctx, res.Path)
+	if err != nil {
+		return nil, res, err
+	}
+	return st, res, nil
+}
+
+func missingDBError(res store.ResolvedDBPath) *cliError {
+	hint := "Launch TickGo first or pass --db <path> / --data-dir <dir>."
+	if res.DevDBExistsHint {
+		hint = fmt.Sprintf("A dev database exists at %s. Re-run with --dev or pass --db <path>.", res.DevDBPath)
+	}
+	return &cliError{
+		exitCode: exitNotFound,
+		code:     "db_not_found",
+		message:  fmt.Sprintf("database not found at %s", res.Path),
+		hint:     hint,
+	}
+}
+
+// reorderArgs moves flags (including trailing flags after positional args) before positional arguments
+// while honoring "--" as end-of-flags, so Go's stdlib flag.FlagSet parses them predictably.
+func reorderArgs(args []string, valueFlags map[string]bool) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			name, _, hasEq := strings.Cut(a, "=")
+			if !hasEq && valueFlags[name] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	if len(pos) > 0 {
+		flags = append(flags, "--")
+		flags = append(flags, pos...)
+	}
+	return flags
+}
+
+func hasJSONFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--json" || a == "--json=true" {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyError(err error) *cliError {
+	var ce *cliError
+	if errors.As(err, &ce) {
+		return ce
+	}
+	var conflictErr *store.UndoConflictError
+	if errors.As(err, &conflictErr) {
+		return &cliError{
+			exitCode: exitConflict,
+			code:     "undo_conflict",
+			message:  conflictErr.Error(),
+			hint:     "Review conflicting entities or re-run with --force to override.",
+		}
+	}
+	switch {
+	case errors.Is(err, store.ErrUnsupportedActionOp):
+		return &cliError{exitCode: exitUsage, code: "forbidden_action", message: err.Error(), hint: "Permanent deletion ops are forbidden; use non-destructive batch ops or `tickgo batch undo`."}
+	case errors.Is(err, store.ErrActionValidation):
+		return &cliError{exitCode: exitUsage, code: "validation_error", message: err.Error()}
+	case errors.Is(err, store.ErrBatchAlreadyUndone):
+		return &cliError{exitCode: exitConflict, code: "already_undone", message: err.Error()}
+	case errors.Is(err, store.ErrNoUndoableBatch), errors.Is(err, store.ErrBatchNotFound):
+		return &cliError{exitCode: exitNotFound, code: "not_found", message: err.Error()}
+	default:
+		if strings.Contains(err.Error(), "not found") {
+			return &cliError{exitCode: exitNotFound, code: "not_found", message: err.Error()}
+		}
+		return &cliError{exitCode: exitRuntime, code: "runtime_error", message: err.Error()}
+	}
+}
