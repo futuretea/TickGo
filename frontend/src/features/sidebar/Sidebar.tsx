@@ -1,373 +1,325 @@
-import { useState, type FormEvent } from "react";
+import type { FormEvent } from "react";
+import type { List, SidebarCounts, SmartView, Snapshot, Status as SyncStatus, Tag } from "../../mygo";
 import {
   CalendarIcon,
   CheckCircleIcon,
+  CloseIcon,
   CloudIcon,
-  GridIcon,
   InboxIcon,
   ListIcon,
-  PlusIcon,
+  QuadrantIcon,
   SearchIcon,
   SunIcon,
   TimerIcon,
-  TrashIcon,
 } from "../../components/Icons";
-import { LIST_COLORS } from "../../lib/format";
-import type { List, SidebarCounts, SmartView, Snapshot, Status as SyncStatus, Tag } from "../../mygo";
+import { syncIconColorClass } from "../../components/MobileSyncButton";
+import { ListSection } from "./ListSection";
+import { TagSection } from "./TagSection";
 
-export type AppView = SmartView | "quadrant" | "pomodoro";
-
-export interface NavSelection {
-  view: AppView;
-  listId?: string;
-  tagId?: string;
-}
+export type NavMode =
+  | { kind: "tasks"; view: SmartView; listId?: string; tagId?: string }
+  | { kind: "quadrant" }
+  | { kind: "pomodoro" };
 
 interface SidebarProps {
-  selection: NavSelection;
-  onSelect: (next: NavSelection) => void;
+  navMode: NavMode;
+  onSelectNav: (mode: NavMode) => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  counts: SidebarCounts | null;
   lists: List[];
   tags: Tag[];
-  counts: SidebarCounts | null;
-  pendingOutbox: number;
   pomodoro: Snapshot | null;
   syncStatus: SyncStatus | null;
   onOpenSync: () => void;
-  onCreateList: (name: string, color: string) => Promise<void>;
-  onDeleteList: (id: string) => Promise<void>;
-  onCreateTag: (name: string) => Promise<void>;
-  onDeleteTag: (id: string) => Promise<void>;
+  onCreateList: (name: string, color: string) => Promise<boolean>;
+  onUpdateList: (id: string, name: string, color: string) => Promise<boolean>;
+  onRequestDeleteList: (id: string, name: string, count: number) => void;
+  onCreateTag: (name: string) => Promise<Tag | undefined>;
+  onUpdateTag: (id: string, name: string) => Promise<boolean>;
+  onRequestDeleteTag: (id: string, name: string, count: number) => void;
+  onCloseMobile?: () => void;
 }
 
-export function Sidebar({
-  selection,
-  onSelect,
-  searchQuery,
-  onSearchChange,
-  lists,
-  tags,
-  counts,
-  pendingOutbox,
-  pomodoro,
+const SYNC_PILL_BY_STATE: Record<string, { text: string; tone: string }> = {
+  syncing: { text: "同步中", tone: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300" },
+  auth_expired: { text: "需重登", tone: "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300" },
+  error: { text: "同步异常", tone: "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300" },
+  offline: { text: "离线", tone: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" },
+};
+
+const SYNC_FOOTER_BY_STATE: Record<string, string> = {
+  syncing: "正在同步…",
+  auth_expired: "登录已过期，点击重登",
+  offline: "已登录（离线）",
+  error: "同步异常",
+};
+
+function resolveStatusPill(syncStatus: SyncStatus | null): { text: string; tone: string } {
+  if (!syncStatus?.loggedIn) {
+    return { text: "本地", tone: "bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300" };
+  }
+  return (
+    SYNC_PILL_BY_STATE[syncStatus.state] ?? {
+      text: "已同步",
+      tone: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
+    }
+  );
+}
+
+function resolveSyncFooterLabel(syncStatus: SyncStatus | null): string {
+  if (!syncStatus?.loggedIn) return "登录云同步";
+  return SYNC_FOOTER_BY_STATE[syncStatus.state] ?? (syncStatus.userEmail || "已开启云同步");
+}
+
+function navItemClass(active: boolean): string {
+  return `flex min-h-10 w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
+    active
+      ? "bg-indigo-600/12 font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
+      : "text-slate-700 hover:bg-slate-200/70 active:bg-slate-200 dark:text-slate-200 dark:hover:bg-slate-800/80"
+  }`;
+}
+
+function SidebarHeader({
   syncStatus,
-  onOpenSync,
-  onCreateList,
-  onDeleteList,
-  onCreateTag,
-  onDeleteTag,
-}: SidebarProps) {
-  const [addingList, setAddingList] = useState(false);
-  const [listName, setListName] = useState("");
-  const [listColor, setListColor] = useState<string>(LIST_COLORS[0]);
-  const [addingTag, setAddingTag] = useState(false);
-  const [tagName, setTagName] = useState("");
+  onCloseMobile,
+}: {
+  syncStatus: SyncStatus | null;
+  onCloseMobile?: () => void;
+}) {
+  const pill = resolveStatusPill(syncStatus);
+  return (
+    <div className="flex items-center justify-between px-4 pt-4 pb-2">
+      <div className="flex min-w-0 items-center gap-2">
+        <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-xs font-bold text-white shadow-xs">
+          T
+        </span>
+        <span translate="no" className="truncate text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          TickGo
+        </span>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${pill.tone}`}>{pill.text}</span>
+        {onCloseMobile && (
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="关闭侧边栏"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800 md:hidden"
+          >
+            <CloseIcon className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
-  async function submitList(e: FormEvent) {
-    e.preventDefault();
-    if (!listName.trim()) return;
-    await onCreateList(listName.trim(), listColor);
-    setListName("");
-    setAddingList(false);
-  }
+function SidebarSearchBox({
+  value,
+  onChange,
+  onSubmit,
+}: {
+  value: string;
+  onChange: (q: string) => void;
+  onSubmit: (e: FormEvent) => void;
+}) {
+  return (
+    <form onSubmit={onSubmit} className="px-3 py-2" role="search">
+      <div className="relative flex items-center">
+        <SearchIcon className="pointer-events-none absolute left-2.5 h-4 w-4 text-slate-500 dark:text-slate-400" />
+        <input
+          type="search"
+          name="search"
+          autoComplete="off"
+          aria-label="搜索任务"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="搜索任务…"
+          className="min-h-10 w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-8 pl-8 text-sm text-slate-900 placeholder:text-slate-500 focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-400"
+        />
+        {value && (
+          <button
+            type="button"
+            onClick={() => onChange("")}
+            aria-label="清空搜索"
+            className="absolute right-1 flex h-8 w-8 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <CloseIcon className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
 
-  async function submitTag(e: FormEvent) {
-    e.preventDefault();
-    if (!tagName.trim()) return;
-    await onCreateTag(tagName.trim());
-    setTagName("");
-    setAddingTag(false);
-  }
+function SmartViewRow({
+  label,
+  count,
+  active,
+  icon: Icon,
+  color,
+  onClick,
+}: {
+  label: string;
+  count: number;
+  active: boolean;
+  icon: typeof SunIcon;
+  color: string;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" onClick={onClick} aria-current={active ? "page" : undefined} className={navItemClass(active)}>
+      <span className="flex min-w-0 items-center gap-2.5">
+        <Icon className={`h-4 w-4 shrink-0 ${active ? "text-indigo-700 dark:text-indigo-300" : color}`} />
+        <span className="truncate">{label}</span>
+      </span>
+      {count > 0 && <span className="shrink-0 text-xs tabular-nums text-slate-600 dark:text-slate-400">{count}</span>}
+    </button>
+  );
+}
 
-  const smartItems: Array<{
-    view: SmartView;
-    label: string;
-    count: number;
-    icon: typeof InboxIcon;
-    accent: string;
-  }> = [
-    { view: "today", label: "今天", count: counts?.today ?? 0, icon: SunIcon, accent: "text-amber-500" },
-    { view: "next7", label: "最近 7 天", count: counts?.next7Days ?? 0, icon: CalendarIcon, accent: "text-indigo-500" },
-    { view: "inbox", label: "收集箱", count: counts?.inbox ?? 0, icon: InboxIcon, accent: "text-sky-500" },
-    { view: "all", label: "全部", count: counts?.all ?? 0, icon: ListIcon, accent: "text-slate-500" },
-    { view: "completed", label: "已完成", count: counts?.completed ?? 0, icon: CheckCircleIcon, accent: "text-emerald-500" },
+function SmartViewsNav({
+  navMode,
+  searchQuery,
+  counts,
+  pomodoro,
+  onSelect,
+}: {
+  navMode: NavMode;
+  searchQuery: string;
+  counts: SidebarCounts | null;
+  pomodoro: Snapshot | null;
+  onSelect: (mode: NavMode) => void;
+}) {
+  const smartItems: Array<{ view: SmartView; label: string; count: number; icon: typeof SunIcon; color: string }> = [
+    { view: "today", label: "今天", count: counts?.today ?? 0, icon: SunIcon, color: "text-amber-600 dark:text-amber-400" },
+    { view: "next7", label: "最近 7 天", count: counts?.next7Days ?? 0, icon: CalendarIcon, color: "text-indigo-600 dark:text-indigo-400" },
+    { view: "inbox", label: "收集箱", count: counts?.inbox ?? 0, icon: InboxIcon, color: "text-sky-600 dark:text-sky-400" },
+    { view: "all", label: "全部", count: counts?.all ?? 0, icon: ListIcon, color: "text-slate-600 dark:text-slate-400" },
+    { view: "completed", label: "已完成", count: counts?.completed ?? 0, icon: CheckCircleIcon, color: "text-emerald-600 dark:text-emerald-400" },
   ];
 
-  return (
-    <div className="flex h-full flex-col bg-slate-100/80 dark:bg-slate-900/90">
-      <div className="p-3">
-        <div className="mb-3 flex items-center justify-between px-1">
-          <div className="flex items-center gap-2">
-            <span className="flex h-6 w-6 items-center justify-center rounded-md bg-indigo-600 text-xs font-bold text-white">
-              T
-            </span>
-            <span className="text-sm font-semibold tracking-tight">TickGo</span>
-          </div>
-          <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-400">
-            本地
-          </span>
-        </div>
+  const hasSearch = searchQuery.trim().length > 0;
+  const activeTaskView = !hasSearch && navMode.kind === "tasks" ? navMode.view : null;
+  const quadrantActive = !hasSearch && navMode.kind === "quadrant";
+  const pomodoroActive = !hasSearch && navMode.kind === "pomodoro";
 
-        <label className="relative block">
-          <SearchIcon className="pointer-events-none absolute top-2.5 left-2.5 h-4 w-4 text-slate-400" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="搜索任务..."
-            className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-3 pl-8 text-sm outline-none focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950"
+  return (
+    <>
+      <div className="space-y-0.5">
+        {smartItems.map((item) => (
+          <SmartViewRow
+            key={item.view}
+            label={item.label}
+            count={item.count}
+            active={activeTaskView === item.view}
+            icon={item.icon}
+            color={item.color}
+            onClick={() => onSelect({ kind: "tasks", view: item.view })}
           />
-        </label>
+        ))}
       </div>
 
-      <nav className="flex-1 space-y-5 overflow-y-auto px-2 pb-4">
-        <ul className="space-y-0.5">
-          {smartItems.map((item) => {
-            const Icon = item.icon;
-            const active = selection.view === item.view && !searchQuery.trim();
-            return (
-              <li key={item.view}>
-                <button
-                  type="button"
-                  onClick={() => onSelect({ view: item.view })}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm transition ${
-                    active
-                      ? "bg-indigo-600/10 font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
-                      : "text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/70"
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className={`h-4 w-4 ${active ? "text-indigo-600 dark:text-indigo-300" : item.accent}`} />
-                    {item.label}
-                  </span>
-                  {item.count > 0 && (
-                    <span className="text-xs tabular-nums text-slate-400">{item.count}</span>
-                  )}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-
-        <ul className="space-y-0.5 border-t border-slate-200/70 pt-3 dark:border-slate-800/70">
-          <li>
-            <button
-              type="button"
-              onClick={() => onSelect({ view: "quadrant" })}
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm transition ${
-                selection.view === "quadrant" && !searchQuery.trim()
-                  ? "bg-indigo-600/10 font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
-                  : "text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/70"
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <GridIcon className="h-4 w-4 text-rose-500" />
-                四象限
-              </span>
-            </button>
-          </li>
-          <li>
-            <button
-              type="button"
-              onClick={() => onSelect({ view: "pomodoro" })}
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm transition ${
-                selection.view === "pomodoro" && !searchQuery.trim()
-                  ? "bg-indigo-600/10 font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
-                  : "text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/70"
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <TimerIcon className="h-4 w-4 text-indigo-500" />
-                番茄专注
-              </span>
-              {pomodoro && pomodoro.state !== "idle" && (
-                <span className="rounded bg-indigo-600 px-1.5 py-0.5 font-mono text-[11px] font-medium text-white tabular-nums">
-                  {pomodoro.trayText}
-                </span>
-              )}
-            </button>
-          </li>
-        </ul>
-
-        <div>
-          <div className="mb-1 flex items-center justify-between px-2.5">
-            <span className="text-xs font-semibold tracking-wider text-slate-400 uppercase">清单</span>
-            <button
-              type="button"
-              onClick={() => setAddingList((v) => !v)}
-              title="新建清单"
-              className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-            >
-              <PlusIcon className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {addingList && (
-            <form onSubmit={submitList} className="mb-2 space-y-2 rounded-lg bg-white p-2.5 shadow-xs dark:bg-slate-950">
-              <input
-                type="text"
-                value={listName}
-                onChange={(e) => setListName(e.target.value)}
-                placeholder="清单名称"
-                autoFocus
-                className="w-full rounded border border-slate-200 bg-transparent px-2 py-1 text-sm outline-none focus:border-indigo-500 dark:border-slate-700"
-              />
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex gap-1.5">
-                  {LIST_COLORS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => setListColor(c)}
-                      style={{ backgroundColor: c }}
-                      className={`h-4 w-4 rounded-full ${listColor === c ? "ring-2 ring-slate-900 ring-offset-1 dark:ring-white" : ""}`}
-                    />
-                  ))}
-                </div>
-                <button type="submit" className="rounded bg-indigo-600 px-2 py-0.5 text-xs font-medium text-white">
-                  添加
-                </button>
-              </div>
-            </form>
+      <div className="space-y-0.5 border-t border-slate-200 pt-3 dark:border-slate-800">
+        <button type="button" onClick={() => onSelect({ kind: "quadrant" })} aria-current={quadrantActive ? "page" : undefined} className={navItemClass(quadrantActive)}>
+          <span className="flex items-center gap-2.5">
+            <QuadrantIcon className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <span>四象限</span>
+          </span>
+        </button>
+        <button type="button" onClick={() => onSelect({ kind: "pomodoro" })} aria-current={pomodoroActive ? "page" : undefined} className={navItemClass(pomodoroActive)}>
+          <span className="flex items-center gap-2.5">
+            <TimerIcon className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <span>番茄专注</span>
+          </span>
+          {pomodoro?.trayText && (
+            <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
+              {pomodoro.trayText}
+            </span>
           )}
+        </button>
+      </div>
+    </>
+  );
+}
 
-          <ul className="space-y-0.5">
-            {lists.map((list) => {
-              const active = selection.view === "list" && selection.listId === list.id;
-              const count = counts?.byList[list.id] ?? 0;
-              return (
-                <li key={list.id} className="group flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => onSelect({ view: "list", listId: list.id })}
-                    className={`flex min-w-0 flex-1 items-center justify-between rounded-lg px-2.5 py-2 text-sm transition ${
-                      active
-                        ? "bg-indigo-600/10 font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
-                        : "text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/70"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: list.color || "#6366f1" }}
-                      />
-                      <span className="truncate">{list.name}</span>
-                    </span>
-                    {count > 0 && <span className="ml-2 text-xs tabular-nums text-slate-400">{count}</span>}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onDeleteList(list.id)}
-                    title="删除清单（任务将回到收集箱）"
-                    className="mr-1 inline-flex rounded p-1.5 text-slate-400 hover:text-rose-500 md:hidden md:group-hover:inline-flex"
-                  >
-                    <TrashIcon className="h-3.5 w-3.5" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-
-        <div>
-          <div className="mb-1 flex items-center justify-between px-2.5">
-            <span className="text-xs font-semibold tracking-wider text-slate-400 uppercase">标签</span>
-            <button
-              type="button"
-              onClick={() => setAddingTag((v) => !v)}
-              title="新建标签"
-              className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-            >
-              <PlusIcon className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {addingTag && (
-            <form onSubmit={submitTag} className="mb-2 flex gap-1.5 rounded-lg bg-white p-2 shadow-xs dark:bg-slate-950">
-              <input
-                type="text"
-                value={tagName}
-                onChange={(e) => setTagName(e.target.value)}
-                placeholder="标签名"
-                autoFocus
-                className="min-w-0 flex-1 rounded border border-slate-200 bg-transparent px-2 py-1 text-sm outline-none focus:border-indigo-500 dark:border-slate-700"
-              />
-              <button type="submit" className="rounded bg-indigo-600 px-2 py-1 text-xs font-medium text-white">
-                添加
-              </button>
-            </form>
-          )}
-
-          <div className="flex flex-wrap gap-1.5 px-2">
-            {tags.map((tag) => {
-              const active = selection.view === "tag" && selection.tagId === tag.id;
-              const count = counts?.byTag[tag.id] ?? 0;
-              return (
-                <div
-                  key={tag.id}
-                  className={`group inline-flex items-center rounded-full border text-xs transition ${
-                    active
-                      ? "border-indigo-500 bg-indigo-600 text-white"
-                      : "border-slate-200 bg-white text-slate-600 hover:border-indigo-300 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelect({ view: "tag", tagId: tag.id })}
-                    className="px-2.5 py-1"
-                  >
-                    #{tag.name}
-                    {count > 0 ? ` · ${count}` : ""}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onDeleteTag(tag.id)}
-                    title="删除标签"
-                    className="inline pr-2 text-xs opacity-70 hover:opacity-100 md:hidden md:group-hover:inline"
-                  >
-                    ×
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </nav>
-
+function SidebarSyncFooter({
+  syncStatus,
+  onClick,
+}: {
+  syncStatus: SyncStatus | null;
+  onClick: () => void;
+}) {
+  const showPending = Boolean(syncStatus?.loggedIn && syncStatus.pendingCount > 0);
+  return (
+    <div className="border-t border-slate-200 p-2.5 dark:border-slate-800">
       <button
         type="button"
-        onClick={onOpenSync}
-        className="flex items-center justify-between gap-2 border-t border-slate-200 px-3 py-2.5 text-left text-xs transition hover:bg-slate-200/60 dark:border-slate-800 dark:hover:bg-slate-800/70"
+        onClick={onClick}
+        className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200/80 active:bg-slate-200 dark:text-slate-200 dark:hover:bg-slate-800"
       >
-        <span className="flex min-w-0 items-center gap-2 text-slate-600 dark:text-slate-300">
-          <CloudIcon
-            className={`h-4 w-4 shrink-0 ${
-              syncStatus?.state === "auth_expired" || syncStatus?.state === "error"
-                ? "text-rose-500"
-                : syncStatus?.loggedIn
-                  ? "text-emerald-500"
-                  : "text-slate-400"
-            }`}
-          />
-          <span className="truncate">
-            {syncStatus?.loggedIn
-              ? syncStatus.state === "syncing"
-                ? "正在同步..."
-                : syncStatus.state === "offline"
-                  ? "离线排队中"
-                  : syncStatus.state === "auth_expired"
-                    ? "登录过期"
-                    : syncStatus.userEmail
-              : "登录云同步"}
-          </span>
+        <span className="flex min-w-0 items-center gap-2">
+          <CloudIcon className={`h-4 w-4 shrink-0 ${syncIconColorClass(syncStatus)}`} />
+          <span className="truncate">{resolveSyncFooterLabel(syncStatus)}</span>
         </span>
-        {pendingOutbox > 0 && (
-          <span className="shrink-0 rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
-            {pendingOutbox}
+        {showPending && syncStatus && (
+          <span className="shrink-0 rounded-full bg-indigo-100 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
+            {syncStatus.pendingCount}
           </span>
         )}
       </button>
     </div>
+  );
+}
+
+export function Sidebar(props: SidebarProps) {
+  const selectAndClose = (mode: NavMode) => {
+    props.onSelectNav(mode);
+    props.onCloseMobile?.();
+  };
+
+  const handleSearchSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    props.onCloseMobile?.();
+  };
+
+  const hasSearch = props.searchQuery.trim().length > 0;
+  const activeListId = !hasSearch && props.navMode.kind === "tasks" && props.navMode.view === "list" ? props.navMode.listId : undefined;
+  const activeTagId = !hasSearch && props.navMode.kind === "tasks" && props.navMode.view === "tag" ? props.navMode.tagId : undefined;
+
+  return (
+    <aside className="flex h-full w-full shrink-0 flex-col border-r border-slate-200 bg-slate-100 md:w-64 dark:border-slate-800 dark:bg-slate-900">
+      <SidebarHeader syncStatus={props.syncStatus} onCloseMobile={props.onCloseMobile} />
+      <SidebarSearchBox value={props.searchQuery} onChange={props.onSearchChange} onSubmit={handleSearchSubmit} />
+      <nav aria-label="主导航" className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-2.5 pb-4">
+        <SmartViewsNav navMode={props.navMode} searchQuery={props.searchQuery} counts={props.counts} pomodoro={props.pomodoro} onSelect={selectAndClose} />
+        <ListSection
+          lists={props.lists}
+          counts={props.counts}
+          activeListId={activeListId}
+          onSelectList={(id) => selectAndClose({ kind: "tasks", view: "list", listId: id })}
+          onCreateList={props.onCreateList}
+          onUpdateList={props.onUpdateList}
+          onRequestDeleteList={props.onRequestDeleteList}
+        />
+        <TagSection
+          tags={props.tags}
+          counts={props.counts}
+          activeTagId={activeTagId}
+          onSelectTag={(id) => selectAndClose({ kind: "tasks", view: "tag", tagId: id })}
+          onCreateTag={props.onCreateTag}
+          onUpdateTag={props.onUpdateTag}
+          onRequestDeleteTag={props.onRequestDeleteTag}
+        />
+      </nav>
+      <SidebarSyncFooter
+        syncStatus={props.syncStatus}
+        onClick={() => {
+          props.onOpenSync();
+          props.onCloseMobile?.();
+        }}
+      />
+    </aside>
   );
 }

@@ -1,522 +1,284 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { GridIcon, ListIcon, PlusIcon, SunIcon, TimerIcon } from "./components/Icons";
+import { useEffect, useState } from "react";
+import { PomodoroService, type List, type Tag } from "./mygo";
+import { ConfirmDialog, type ConfirmRequest } from "./components/ConfirmDialog";
+import { PlusIcon } from "./components/Icons";
+import { MobileNav } from "./components/MobileNav";
+import { ToastBanner } from "./components/ToastBanner";
+import { useDialogA11y } from "./components/useDialogA11y";
 import { PomodoroView } from "./features/pomodoro/PomodoroView";
 import { QuadrantView } from "./features/quadrant/QuadrantView";
 import { MobileQuickAddSheet } from "./features/quickadd/MobileQuickAddSheet";
 import { QuickAddPanel } from "./features/quickadd/QuickAddPanel";
-import { Sidebar, type NavSelection } from "./features/sidebar/Sidebar";
+import { Sidebar, type NavMode } from "./features/sidebar/Sidebar";
 import { SyncModal } from "./features/sync/SyncModal";
 import { TaskDetailPane } from "./features/tasks/TaskDetailPane";
 import { TaskListPane } from "./features/tasks/TaskListPane";
-import { endOfDayMs, localTimezone } from "./lib/format";
-import {
-  AppService,
-  events,
-  ListService,
-  PomodoroService,
-  SyncService,
-  TagService,
-  TaskService,
-  type FocusStats,
-  type List,
-  type Priority,
-  type SidebarCounts,
-  type SmartView,
-  type Snapshot,
-  type Status as SyncStatus,
-  type Tag,
-  type TaskDetail,
-  type TaskUpdateInput,
-  type TaskView,
-} from "./mygo";
+import { useWorkspace, type WorkspaceState } from "./hooks/useWorkspace";
+import { useWorkspaceMutations } from "./hooks/useWorkspaceMutations";
+
+const VIEW_HEADERS: Record<string, { title: string; subtitle: string }> = {
+  today: { title: "今天", subtitle: "今日到期与已过期任务" },
+  next7: { title: "最近 7 天", subtitle: "未来 7 天日程安排" },
+  inbox: { title: "收集箱", subtitle: "尚未归类清单的快速收集任务" },
+  all: { title: "全部任务", subtitle: "所有活跃清单与收集箱任务" },
+  completed: { title: "已完成", subtitle: "已归档完成的任务记录" },
+};
+
+function computeViewHeader(
+  navMode: NavMode,
+  searchQuery: string,
+  lists: List[],
+  tags: Tag[]
+): { title: string; subtitle?: string } {
+  if (searchQuery.trim()) {
+    return { title: `搜索 “${searchQuery.trim()}”`, subtitle: "跨清单本地实时全文检索" };
+  }
+  if (navMode.kind !== "tasks") return { title: "" };
+  if (navMode.view === "list") {
+    return { title: lists.find((l) => l.id === navMode.listId)?.name ?? "清单", subtitle: "自定义清单" };
+  }
+  if (navMode.view === "tag") {
+    const tag = tags.find((t) => t.id === navMode.tagId);
+    return { title: tag ? `#${tag.name}` : "标签", subtitle: "标签筛选" };
+  }
+  return VIEW_HEADERS[navMode.view] ?? { title: "" };
+}
+
+function useCompactViewport(): boolean {
+  const [compact, setCompact] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 1023px)").matches
+      : false
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia("(max-width: 1023px)");
+    const update = () => setCompact(mql.matches);
+    update();
+    mql.addEventListener("change", update);
+    return () => mql.removeEventListener("change", update);
+  }, []);
+  return compact;
+}
 
 export function App() {
-  if (typeof window !== "undefined" && window.location.hash === "#quickadd") {
-    return <QuickAddPanel />;
+  const [isQuickAdd, setIsQuickAdd] = useState(
+    () => typeof window !== "undefined" && window.location.hash === "#quickadd"
+  );
+  useEffect(() => {
+    const onHashChange = () => setIsQuickAdd(window.location.hash === "#quickadd");
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+  return isQuickAdd ? <QuickAddPanel /> : <MainWorkspace />;
+}
+
+interface MainContentProps {
+  ws: WorkspaceState;
+  mut: ReturnType<typeof useWorkspaceMutations>;
+  viewHeader: { title: string; subtitle?: string };
+  onOpenDrawer: () => void;
+  onOpenSync: () => void;
+}
+
+function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }: MainContentProps) {
+  const isSearching = ws.searchQuery.trim().length > 0;
+  if (!isSearching && ws.navMode.kind === "quadrant") {
+    return (
+      <QuadrantView
+        tasks={ws.allActiveTasks}
+        lists={ws.lists}
+        selectedTaskId={ws.selectedTaskId}
+        syncStatus={ws.syncStatus}
+        onSelectTask={ws.selectTask}
+        onToggleComplete={mut.toggleComplete}
+        onMovePriority={(id, priority) => mut.updateTask(id, { priority })}
+        onQuickAddToQuadrant={(priority, rawText, listId) =>
+          mut.quickAddTask(rawText, { defaultPriority: priority, defaultListId: listId })
+        }
+        onOpenMobileDrawer={onOpenDrawer}
+        onOpenSync={onOpenSync}
+      />
+    );
   }
-  return <MainWorkspace />;
+  if (!isSearching && ws.navMode.kind === "pomodoro") {
+    return (
+      <PomodoroView
+        snapshot={ws.pomodoro}
+        stats={ws.focusStats}
+        tasks={ws.allActiveTasks}
+        syncStatus={ws.syncStatus}
+        onStartFocus={(id, min) => mut.runPomodoroAction("启动番茄专注失败", () => PomodoroService.startFocus(id, min))}
+        onStartBreak={(long) => mut.runPomodoroAction("开始休息失败", () => PomodoroService.startBreak(long))}
+        onPause={() => mut.runPomodoroAction("暂停计时失败", () => PomodoroService.pause())}
+        onResume={() => mut.runPomodoroAction("继续计时失败", () => PomodoroService.resume())}
+        onStop={() => mut.runPomodoroAction("结束计时失败", () => PomodoroService.stop())}
+        onOpenMobileDrawer={onOpenDrawer}
+        onOpenSync={onOpenSync}
+      />
+    );
+  }
+  const taskView = !isSearching && ws.navMode.kind === "tasks" ? ws.navMode.view : null;
+  return (
+    <TaskListPane
+      title={viewHeader.title}
+      subtitle={viewHeader.subtitle}
+      isTodayView={taskView === "today"}
+      isCompletedView={taskView === "completed"}
+      searchQuery={ws.searchQuery}
+      onClearSearch={() => ws.setSearchQuery("")}
+      tasks={ws.tasks}
+      lists={ws.lists}
+      tags={ws.tags}
+      selectedTaskId={ws.selectedTaskId}
+      includeCompleted={ws.includeCompleted}
+      showCompletedToggle={taskView !== null && taskView !== "completed"}
+      loading={ws.loading}
+      syncStatus={ws.syncStatus}
+      onToggleIncludeCompleted={() => ws.setIncludeCompleted(!ws.includeCompleted)}
+      onSelectTask={ws.selectTask}
+      onToggleComplete={mut.toggleComplete}
+      onQuickAddTask={mut.quickAddTask}
+      onOpenMobileDrawer={onOpenDrawer}
+      onOpenSync={onOpenSync}
+    />
+  );
+}
+
+function MobileDrawerDialog({
+  open,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const ref = useDialogA11y(open, onClose);
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-40 flex bg-black/45 md:hidden"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-label="导航菜单"
+        tabIndex={-1}
+        className="safe-top safe-bottom h-full w-72 max-w-[85vw] bg-slate-100 shadow-2xl dark:bg-slate-900"
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function DetailPaneHost({
+  showDetailPane,
+  isCompact,
+  hasDetail,
+  onClose,
+  children,
+}: {
+  showDetailPane: boolean;
+  isCompact: boolean;
+  hasDetail: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const mobileOpen = Boolean(showDetailPane && isCompact && hasDetail);
+  const mobileRef = useDialogA11y(mobileOpen, onClose);
+  if (!showDetailPane) return null;
+  if (!isCompact) return <div className="flex h-full">{children}</div>;
+  if (!mobileOpen) return null;
+  return (
+    <div
+      ref={mobileRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="任务详情"
+      tabIndex={-1}
+      className="safe-top safe-bottom fixed inset-0 z-30 flex bg-white dark:bg-slate-950"
+    >
+      {children}
+    </div>
+  );
 }
 
 function MainWorkspace() {
-  const [selection, setSelection] = useState<NavSelection>({ view: "today" });
-  const [searchQuery, setSearchQuery] = useState("");
-  const [includeCompleted, setIncludeCompleted] = useState(false);
+  const ws = useWorkspace();
+  const isCompact = useCompactViewport();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
-  const [lists, setLists] = useState<List[]>([]);
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [tasks, setTasks] = useState<TaskView[]>([]);
-  const [counts, setCounts] = useState<SidebarCounts | null>(null);
-  const [pendingOutbox, setPendingOutbox] = useState(0);
-
-  const [pomodoro, setPomodoro] = useState<Snapshot | null>(null);
-  const [focusStats, setFocusStats] = useState<FocusStats | null>(null);
-  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
-  const [syncModalOpen, setSyncModalOpen] = useState(false);
-  const [mobileQuickAddOpen, setMobileQuickAddOpen] = useState(false);
-
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<TaskDetail | null>(null);
-  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const tz = useMemo(() => localTimezone(), []);
-  const listsById = useMemo(() => new Map(lists.map((l) => [l.id, l])), [lists]);
-  const tagsById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
-
-  const loadWorkspace = useCallback(async () => {
-    try {
-      const nowMs = Date.now();
-      const trimmedSearch = searchQuery.trim();
-      const queryView: SmartView =
-        trimmedSearch || selection.view === "quadrant" || selection.view === "pomodoro"
-          ? "all"
-          : selection.view;
-
-      const [nextLists, nextTags, nextCounts, nextTasks, appInfo, nextPomo, nextFocus, nextSync] =
-        await Promise.all([
-          ListService.list(),
-          TagService.list(),
-          TaskService.sidebarCounts(nowMs, tz),
-          TaskService.query({
-            view: queryView,
-            listId: queryView === "list" ? selection.listId : undefined,
-            tagId: queryView === "tag" ? selection.tagId : undefined,
-            searchQuery: trimmedSearch || undefined,
-            includeCompleted: trimmedSearch
-              ? true
-              : selection.view === "quadrant" || selection.view === "pomodoro"
-                ? false
-                : includeCompleted,
-            nowMs,
-            timezone: tz,
-          }),
-          AppService.info(),
-          PomodoroService.state(),
-          PomodoroService.stats(nowMs, tz),
-          SyncService.status(),
-        ]);
-
-      setLists(nextLists);
-      setTags(nextTags);
-      setCounts(nextCounts);
-      setTasks(nextTasks);
-      setPendingOutbox(appInfo.stats.pendingOutbox);
-      setPomodoro(nextPomo);
-      setFocusStats(nextFocus);
-      setSyncStatus(nextSync);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [includeCompleted, searchQuery, selection.listId, selection.tagId, selection.view, tz]);
-
-  const loadDetail = useCallback(async (id: string | null) => {
-    if (!id) {
-      setDetail(null);
-      return;
-    }
-    try {
-      setDetail(await TaskService.getDetail(id));
-    } catch {
-      setDetail(null);
-      setSelectedTaskId(null);
-    }
-  }, []);
+  const mut = useWorkspaceMutations(ws, setConfirmReq);
+  const viewHeader = computeViewHeader(ws.navMode, ws.searchQuery, ws.lists, ws.tags);
+  const isSearching = ws.searchQuery.trim().length > 0;
+  const showDetailPane =
+    isSearching || ws.navMode.kind === "tasks" || (ws.navMode.kind === "quadrant" && Boolean(ws.detail));
+  const canQuickAddInView = !isSearching && ws.navMode.kind === "tasks" && ws.navMode.view !== "completed";
+  const showFab = canQuickAddInView && !(isCompact && Boolean(ws.detail));
 
   useEffect(() => {
-    void loadWorkspace();
-  }, [loadWorkspace]);
+    if (!canQuickAddInView) setQuickAddOpen(false);
+  }, [canQuickAddInView]);
 
-  useEffect(() => {
-    void loadDetail(selectedTaskId);
-  }, [loadDetail, selectedTaskId]);
-
-  useEffect(() => {
-    const offData = events.dataChanged.on(() => {
-      void loadWorkspace();
-      if (selectedTaskId) {
-        void loadDetail(selectedTaskId);
-      }
-    });
-    const offPomo = events.pomodoroTick.on((snap) => {
-      setPomodoro(snap);
-    });
-    const offSync = events.syncStatus.on((st) => {
-      setSyncStatus(st);
-      setPendingOutbox(st.pendingCount);
-    });
-    return () => {
-      offData();
-      offPomo();
-      offSync();
-    };
-  }, [loadDetail, loadWorkspace, selectedTaskId]);
-
-  const currentHeading = useMemo(() => {
-    if (searchQuery.trim()) {
-      return { title: `搜索 “${searchQuery.trim()}”`, subtitle: `共 ${tasks.length} 条结果` };
-    }
-    switch (selection.view) {
-      case "today":
-        return { title: "今天", subtitle: "今日到期与已过期任务" };
-      case "next7":
-        return { title: "最近 7 天", subtitle: "未来一周日程" };
-      case "inbox":
-        return { title: "收集箱", subtitle: "未归类的快速收集任务" };
-      case "all":
-        return { title: "全部任务" };
-      case "completed":
-        return { title: "已完成" };
-      case "list": {
-        const list = selection.listId ? listsById.get(selection.listId) : undefined;
-        return { title: list?.name ?? "清单" };
-      }
-      case "tag": {
-        const tag = selection.tagId ? tagsById.get(selection.tagId) : undefined;
-        return { title: tag ? `#${tag.name}` : "标签" };
-      }
-      default:
-        return { title: "TickGo" };
-    }
-  }, [listsById, searchQuery, selection.listId, selection.tagId, selection.view, tagsById, tasks.length]);
-
-  async function handleQuickCreate(payload: { title: string; priority: Priority; dueAtMs?: number }) {
-    const dueAtMs =
-      payload.dueAtMs ?? (selection.view === "today" ? endOfDayMs(0) : undefined);
-    const created = await TaskService.create({
-      title: payload.title,
-      priority: payload.priority,
-      listId: selection.view === "list" ? selection.listId : undefined,
-      tagIds: selection.view === "tag" && selection.tagId ? [selection.tagId] : undefined,
-      dueAtMs,
-      dueAllDay: Boolean(dueAtMs),
-      dueTz: tz,
-    });
-    setSelectedTaskId(created.id);
-    await loadWorkspace();
-  }
-
-  async function handleToggleComplete(id: string) {
-    await TaskService.toggleComplete(id, tz);
-    await loadWorkspace();
-    if (selectedTaskId === id) {
-      await loadDetail(id);
-    }
-  }
-
-  async function handleUpdateTask(id: string, patch: TaskUpdateInput) {
-    await TaskService.update(id, patch);
-    await Promise.all([loadWorkspace(), loadDetail(id)]);
-  }
-
-  async function handleDeleteTask(id: string) {
-    await TaskService.delete(id);
-    if (selectedTaskId === id) {
-      setSelectedTaskId(null);
-      setDetail(null);
-    }
-    await loadWorkspace();
-  }
-
-  async function handleStartFocusTask(taskId: string) {
-    const snap = await PomodoroService.startFocus(taskId, 25);
-    setPomodoro(snap);
-    setSelection({ view: "pomodoro" });
-    setSelectedTaskId(null);
-  }
-
-  const showDetailInspector =
-    selection.view !== "pomodoro" || Boolean(detail);
-
-  const detailPane = (
-    <TaskDetailPane
-      detail={detail}
-      lists={lists}
-      tags={tags}
-      onClose={() => setSelectedTaskId(null)}
-      onUpdate={handleUpdateTask}
-      onToggleComplete={handleToggleComplete}
-      onDelete={handleDeleteTask}
-      onStartFocusTask={handleStartFocusTask}
-      onSetTags={async (tid, tids) => {
-        await TaskService.setTags(tid, tids);
-        await Promise.all([loadWorkspace(), loadDetail(tid)]);
-      }}
-      onCreateSubtask={async (tid, title) => {
-        await TaskService.createSubtask(tid, title);
-        await Promise.all([loadWorkspace(), loadDetail(tid)]);
-      }}
-      onToggleSubtask={async (sid) => {
-        await TaskService.toggleSubtask(sid);
-        if (selectedTaskId) {
-          await Promise.all([loadWorkspace(), loadDetail(selectedTaskId)]);
-        }
-      }}
-      onDeleteSubtask={async (sid) => {
-        await TaskService.deleteSubtask(sid);
-        if (selectedTaskId) {
-          await Promise.all([loadWorkspace(), loadDetail(selectedTaskId)]);
-        }
-      }}
-    />
-  );
-
-  const sidebarNode = (
+  const sidebarEl = (onCloseMobile?: () => void) => (
     <Sidebar
-      selection={selection}
-      onSelect={(next) => {
-        setSelection(next);
-        setSearchQuery("");
-        setMobileDrawerOpen(false);
-      }}
-      searchQuery={searchQuery}
-      onSearchChange={setSearchQuery}
-      lists={lists}
-      tags={tags}
-      counts={counts}
-      pendingOutbox={pendingOutbox}
-      pomodoro={pomodoro}
-      syncStatus={syncStatus}
-      onOpenSync={() => {
-        setMobileDrawerOpen(false);
-        setSyncModalOpen(true);
-      }}
-      onCreateList={async (name, color) => {
-        const created = await ListService.create({ name, color });
-        setSelection({ view: "list", listId: created.id });
-        setMobileDrawerOpen(false);
-        await loadWorkspace();
-      }}
-      onDeleteList={async (id) => {
-        await ListService.delete(id);
-        if (selection.view === "list" && selection.listId === id) {
-          setSelection({ view: "inbox" });
-        }
-        await loadWorkspace();
-      }}
-      onCreateTag={async (name) => {
-        const created = await TagService.create({ name });
-        setSelection({ view: "tag", tagId: created.id });
-        setMobileDrawerOpen(false);
-        await loadWorkspace();
-      }}
-      onDeleteTag={async (id) => {
-        await TagService.delete(id);
-        if (selection.view === "tag" && selection.tagId === id) {
-          setSelection({ view: "all" });
-        }
-        await loadWorkspace();
-      }}
+      navMode={ws.navMode}
+      onSelectNav={ws.setNavMode}
+      searchQuery={ws.searchQuery}
+      onSearchChange={ws.setSearchQuery}
+      counts={ws.counts}
+      lists={ws.lists}
+      tags={ws.tags}
+      pomodoro={ws.pomodoro}
+      syncStatus={ws.syncStatus}
+      onOpenSync={() => setSyncOpen(true)}
+      onCreateList={mut.createList}
+      onUpdateList={mut.updateList}
+      onRequestDeleteList={mut.deleteListConfirmed}
+      onCreateTag={mut.createTag}
+      onUpdateTag={mut.updateTag}
+      onRequestDeleteTag={mut.deleteTagConfirmed}
+      onCloseMobile={onCloseMobile}
     />
   );
 
   return (
-    <div className="safe-top flex h-full flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {error && <div className="bg-rose-600 px-4 py-1.5 text-xs text-white">{error}</div>}
-
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <aside className="hidden w-60 shrink-0 border-r border-slate-200 md:block dark:border-slate-800">
-          {sidebarNode}
-        </aside>
-
-        {mobileDrawerOpen && (
-          <div className="fixed inset-0 z-40 flex md:hidden">
-            <div className="w-72 max-w-[82vw] shadow-xl">{sidebarNode}</div>
-            <button
-              type="button"
-              aria-label="关闭侧边栏"
-              onClick={() => setMobileDrawerOpen(false)}
-              className="flex-1 bg-slate-950/40"
-            />
-          </div>
-        )}
-
-        <main className="min-w-0 flex-1">
-          {selection.view === "quadrant" && !searchQuery.trim() ? (
-            <QuadrantView
-              tasks={tasks}
-              lists={lists}
-              selectedTaskId={selectedTaskId}
-              onSelectTask={setSelectedTaskId}
-              onToggleComplete={handleToggleComplete}
-              onMovePriority={async (taskId, priority) => {
-                await handleUpdateTask(taskId, { priority });
-              }}
-              onQuickAddInQuadrant={async (title, priority, listId) => {
-                const created = await TaskService.create({
-                  title,
-                  priority,
-                  listId,
-                  dueAllDay: false,
-                  dueTz: tz,
-                });
-                setSelectedTaskId(created.id);
-                await loadWorkspace();
-              }}
-              onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
-            />
-          ) : selection.view === "pomodoro" && !searchQuery.trim() ? (
-            <PomodoroView
-              snapshot={pomodoro}
-              stats={focusStats}
-              tasks={tasks}
-              onStartFocus={async (taskId, min) => {
-                setPomodoro(await PomodoroService.startFocus(taskId, min));
-              }}
-              onStartBreak={async (longBreak) => {
-                setPomodoro(await PomodoroService.startBreak(longBreak));
-              }}
-              onPause={async () => setPomodoro(await PomodoroService.pause())}
-              onResume={async () => setPomodoro(await PomodoroService.resume())}
-              onStop={async () => {
-                setPomodoro(await PomodoroService.stop());
-                await loadWorkspace();
-              }}
-              onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
-            />
-          ) : (
-            <TaskListPane
-              title={currentHeading.title}
-              subtitle={currentHeading.subtitle}
-              tasks={tasks}
-              selectedTaskId={selectedTaskId}
-              onSelectTask={setSelectedTaskId}
-              onToggleComplete={handleToggleComplete}
-              onQuickCreate={handleQuickCreate}
-              includeCompleted={includeCompleted}
-              onToggleIncludeCompleted={() => setIncludeCompleted((v) => !v)}
-              showCompletedToggle={selection.view !== "completed" && !searchQuery.trim()}
-              listsById={listsById}
-              tagsById={tagsById}
-              syncStatus={syncStatus}
-              onOpenSync={() => setSyncModalOpen(true)}
-              onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
-            />
-          )}
+    <div className="safe-top flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-indigo-600 focus:px-3 focus:py-2 focus:text-xs focus:font-medium focus:text-white">
+        跳到主内容
+      </a>
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="hidden h-full md:flex">{sidebarEl()}</div>
+        <MobileDrawerDialog open={drawerOpen} onClose={() => setDrawerOpen(false)}>
+          {sidebarEl(() => setDrawerOpen(false))}
+        </MobileDrawerDialog>
+        <main id="main-content" className="flex min-w-0 flex-1 overflow-hidden">
+          <WorkspaceMainContent ws={ws} mut={mut} viewHeader={viewHeader} onOpenDrawer={() => setDrawerOpen(true)} onOpenSync={() => setSyncOpen(true)} />
         </main>
-
-        {showDetailInspector && (
-          <aside className="hidden w-[360px] shrink-0 border-l border-slate-200 lg:block dark:border-slate-800">
-            {detailPane}
-          </aside>
-        )}
-
-        {detail && (
-          <div className="fixed inset-0 z-30 flex justify-end lg:hidden">
-            <button
-              type="button"
-              aria-label="关闭详情"
-              onClick={() => setSelectedTaskId(null)}
-              className="hidden flex-1 bg-slate-950/30 sm:block"
-            />
-            <div className="h-full w-full shadow-xl sm:max-w-md">{detailPane}</div>
-          </div>
-        )}
+        <DetailPaneHost showDetailPane={showDetailPane} isCompact={isCompact} hasDetail={Boolean(ws.detail)} onClose={() => ws.selectTask(null)}>
+          <TaskDetailPane detail={ws.detail} lists={ws.lists} tags={ws.tags} onClose={() => ws.selectTask(null)} onUpdateTask={mut.updateTask} onToggleComplete={mut.toggleComplete} onRequestDeleteTask={mut.deleteTaskConfirmed} onSetTags={mut.setTaskTags} onCreateTag={mut.createTag} onCreateSubtask={mut.createSubtask} onToggleSubtask={mut.toggleSubtask} onUpdateSubtaskTitle={mut.updateSubtaskTitle} onRequestDeleteSubtask={mut.deleteSubtaskConfirmed} onStartFocus={(id) => mut.startFocusForTask(id)} />
+        </DetailPaneHost>
       </div>
-
-      {/* Mobile floating quick-add button */}
-      {selection.view !== "pomodoro" && !detail && !mobileDrawerOpen && (
-        <button
-          type="button"
-          onClick={() => setMobileQuickAddOpen(true)}
-          aria-label="快速添加任务"
-          className="fixed right-4 bottom-20 z-20 flex h-13 w-13 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg shadow-indigo-600/30 active:scale-95 md:hidden"
-        >
+      {showFab && (
+        <button type="button" onClick={() => setQuickAddOpen(true)} aria-label="快速添加任务" className="fab-safe-bottom fixed right-4 z-20 flex h-14 w-14 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg shadow-indigo-600/30 transition-transform hover:bg-indigo-700 active:scale-95 md:hidden">
           <PlusIcon className="h-6 w-6" />
         </button>
       )}
-
-      {/* Mobile bottom tab bar: 今天 / 清单 / 四象限 / 番茄钟 */}
-      <nav className="safe-bottom grid grid-cols-4 border-t border-slate-200 bg-white md:hidden dark:border-slate-800 dark:bg-slate-950">
-        <button
-          type="button"
-          onClick={() => {
-            setSelection({ view: "today" });
-            setSearchQuery("");
-            setMobileDrawerOpen(false);
-          }}
-          className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${
-            selection.view === "today" && !mobileDrawerOpen
-              ? "font-medium text-indigo-600 dark:text-indigo-400"
-              : "text-slate-500"
-          }`}
-        >
-          <SunIcon className="h-5 w-5" />
-          今天
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobileDrawerOpen(true)}
-          className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${
-            mobileDrawerOpen ? "font-medium text-indigo-600 dark:text-indigo-400" : "text-slate-500"
-          }`}
-        >
-          <ListIcon className="h-5 w-5" />
-          清单
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setSelection({ view: "quadrant" });
-            setSearchQuery("");
-            setMobileDrawerOpen(false);
-          }}
-          className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${
-            selection.view === "quadrant" && !mobileDrawerOpen
-              ? "font-medium text-indigo-600 dark:text-indigo-400"
-              : "text-slate-500"
-          }`}
-        >
-          <GridIcon className="h-5 w-5" />
-          四象限
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setSelection({ view: "pomodoro" });
-            setSearchQuery("");
-            setMobileDrawerOpen(false);
-          }}
-          className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${
-            selection.view === "pomodoro" && !mobileDrawerOpen
-              ? "font-medium text-indigo-600 dark:text-indigo-400"
-              : "text-slate-500"
-          }`}
-        >
-          <TimerIcon className="h-5 w-5" />
-          {pomodoro && pomodoro.state !== "idle" ? pomodoro.trayText : "番茄钟"}
-        </button>
-      </nav>
-      <MobileQuickAddSheet
-        open={mobileQuickAddOpen}
-        onClose={() => setMobileQuickAddOpen(false)}
-        onCreated={async (id) => {
-          setSelectedTaskId(id);
-          await loadWorkspace();
-        }}
-      />
-
-      <SyncModal
-        open={syncModalOpen}
-        status={syncStatus}
-        onClose={() => setSyncModalOpen(false)}
-        onLogin={async (url, email, password) => {
-          setSyncStatus(await SyncService.login(url, email, password));
-          await loadWorkspace();
-        }}
-        onRegister={async (url, email, password) => {
-          setSyncStatus(await SyncService.register(url, email, password));
-          await loadWorkspace();
-        }}
-        onSyncNow={async () => {
-          setSyncStatus(await SyncService.syncNow());
-          await loadWorkspace();
-        }}
-        onLogout={async () => {
-          setSyncStatus(await SyncService.logout());
-          await loadWorkspace();
-        }}
-      />
+      <MobileNav navMode={ws.navMode} mobileDrawerOpen={drawerOpen} pomodoro={ws.pomodoro} onSelectToday={() => { setDrawerOpen(false); ws.setNavMode({ kind: "tasks", view: "today" }); }} onOpenDrawer={() => setDrawerOpen(true)} onSelectQuadrant={() => { setDrawerOpen(false); ws.setNavMode({ kind: "quadrant" }); }} onSelectPomodoro={() => { setDrawerOpen(false); ws.setNavMode({ kind: "pomodoro" }); }} />
+      <MobileQuickAddSheet open={quickAddOpen} contextLabel={viewHeader.title || "收集箱"} onClose={() => setQuickAddOpen(false)} onQuickAdd={(raw) => mut.quickAddTask(raw)} />
+      <SyncModal open={syncOpen} status={ws.syncStatus} onClose={() => setSyncOpen(false)} onLogin={mut.syncLogin} onRegister={mut.syncRegister} onSyncNow={mut.syncNow} onLogout={mut.syncLogout} />
+      <ConfirmDialog request={confirmReq} busy={confirmBusy} onCancel={() => { if (!confirmBusy) setConfirmReq(null); }} onConfirm={async () => { if (!confirmReq || confirmBusy) return; setConfirmBusy(true); try { await confirmReq.onConfirm(); setConfirmReq(null); } finally { setConfirmBusy(false); } }} />
+      <ToastBanner error={ws.error} toast={ws.toast} onDismissError={() => ws.setError(null)} onRetry={() => void ws.refreshNow()} onDismissToast={ws.dismissToast} />
     </div>
   );
 }
