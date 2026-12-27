@@ -1,0 +1,73 @@
+version: 1
+extends_defaults: true
+
+exclude:
+  - ".tea-guard/tests/**"
+
+governance:
+  on_empty_rule: error
+  on_stale_ignore: error
+  on_stale_override: error
+  fixtures_dir: ".tea-guard/tests"
+
+size:
+  exclude_tests: true
+  max_file_lines: 600
+  max_func_lines: 80
+  max_cyclomatic: 15
+  exclude:
+    - "frontend/src/generated/**"
+
+graph:
+  forbid_imports:
+    - name: server-no-mygo
+      from: ["cmd/server/**", "internal/server/**"]
+      to: ["github.com/egoist/mygo"]
+      why: "cmd/server must remain a headless CGO_ENABLED=0 binary with zero mygo dependency."
+      hint: "Keep server packages dependent only on stdlib, internal/domain, internal/syncproto, and server-side libraries."
+    - name: server-no-client
+      from: ["cmd/server/**", "internal/server/**"]
+      to: ["github.com/futuretea/tickgo/internal/client"]
+      why: "Server packages must stay decoupled from client runtime and local SQLite store."
+      hint: "Move shared domain or protocol types to internal/domain or internal/syncproto."
+    - name: client-no-server
+      from: ["cmd/app/**", "internal/client/**"]
+      except_from: ["**/*_test.go"]
+      to: ["github.com/futuretea/tickgo/internal/server"]
+      why: "Client production code must communicate with the sync server only over internal/syncproto."
+      hint: "Move shared wire types into internal/syncproto instead of importing internal/server."
+  layer_stacks:
+    - name: frontend-layers
+      scope: "frontend/src/**"
+      exclude:
+        - "frontend/src/test/**"
+        - "**/*.test.ts"
+        - "**/*.test.tsx"
+        - "frontend/src/vite-env.d.ts"
+      layers:
+        - name: generated
+          paths: ["frontend/src/generated/**"]
+          can_import: ["generated"]
+        - name: lib
+          paths: ["frontend/src/lib/**"]
+        - name: hooks
+          paths: ["frontend/src/hooks/**"]
+        - name: components
+          paths: ["frontend/src/components/**"]
+        - name: features
+          paths: ["frontend/src/features/**"]
+        - name: app
+          paths: ["frontend/src/*.tsx"]
+  isolate:
+    - name: frontend-features
+      pattern: "frontend/src/features/*/**"
+      exclude: ["**/*.test.ts", "**/*.test.tsx"]
+      why: "Frontend feature domains must stay independent and communicate through shared hooks, components, or App."
+  no_cycles:
+    - name: go-dir-cycles
+      paths: ["cmd/**", "internal/**"]
+      granularity: dir
+    - name: frontend-dir-cycles
+      paths: ["frontend/src/**"]
+      exclude: ["frontend/src/test/**", "**/*.test.ts", "**/*.test.tsx"]
+      granularity: dir

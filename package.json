@@ -20,6 +20,7 @@
     "typecheck": "bun run --cwd frontend typecheck",
     "test:web": "bun run --cwd frontend test",
     "test": "go test -race -count=1 ./... && go vet ./... && bun run typecheck && bun run test:web",
+    "guard": "tea-guard check --all --format agent && tea-guard test --format agent",
     "verify:browser": "bash frontend/scripts/verify-browser.sh",
     "doctor": "mygo doctor"
   },
