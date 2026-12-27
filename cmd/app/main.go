@@ -21,111 +21,19 @@ const appVersion = "0.1.0"
 
 func main() {
 	dataDirOverride := os.Getenv("TICKGO_DATA_DIR")
-	if dataDirOverride == "" && !mygo.App.RequestSingleInstanceLock() {
+	// Skip single-instance lock during `mygo generate` / `mygo dev` binding extraction.
+	if os.Getenv("MYGO_GENERATE") == "" && dataDirOverride == "" && !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
 
-	dbPath, err := resolveDBPath(dataDirOverride)
-	if err != nil {
-		log.Fatalf("resolve database path: %v", err)
-	}
-
-	appCtx, cancelApp := context.WithCancel(context.Background())
-	localStore, err := store.Open(appCtx, dbPath)
-	if err != nil {
-		cancelApp()
-		log.Fatalf("open local store: %v", err)
-	}
-
-	secretPrefix := ""
-	if dataDirOverride != "" {
-		secretPrefix = localStore.DeviceID()
-	}
-	syncEngine := syncer.New(appCtx, localStore, syncer.NewKeychainSecrets(secretPrefix), syncer.Callbacks{
-		OnStatusChange: func(st syncer.Status) {
-			_ = service.SyncStatusChanged.Broadcast(st)
-		},
-		OnDataApplied: func(_ int) {
-			_ = service.DataChanged.Broadcast(service.DataChangedEvent{
-				Scope: "sync",
-				AtMs:  time.Now().UnixMilli(),
-			})
-		},
-	})
-
-	shell := platform.NewShell()
-	pomoEngine := pomodoro.NewEngine(pomodoro.DefaultConfig(), nil, pomodoro.Callbacks{
-		OnChange: func(snap pomodoro.Snapshot) {
-			shell.SetTrayTitle(snap.TrayText)
-			_ = service.PomodoroTick.Broadcast(snap)
-		},
-		OnRecord: func(session domain.FocusSession) {
-			if _, err := localStore.SaveFocusSession(context.Background(), session); err != nil {
-				log.Printf("save focus session: %v", err)
-				return
-			}
-			syncEngine.NotifyLocalChange()
-			_ = service.DataChanged.Broadcast(service.DataChangedEvent{
-				Scope: "focus",
-				AtMs:  time.Now().UnixMilli(),
-			})
-		},
-		OnComplete: func(phase pomodoro.Phase, taskTitle string) {
-			shell.HapticSuccess()
-			if phase == pomodoro.PhaseFocus {
-				body := "本轮番茄专注已完成，休息一下吧。"
-				if taskTitle != "" {
-					body = "已完成「" + taskTitle + "」本轮专注，休息一下吧。"
-				}
-				shell.Notify("pomodoro-complete", "番茄钟完成", body)
-			} else {
-				shell.Notify("pomodoro-break-complete", "休息结束", "准备好开始下一轮专注了吗？")
-			}
-		},
-	})
-
-	remSched := reminder.NewScheduler(localStore, shell.Notify, 15*time.Second, nil)
-
-	offNet := mygo.Network.OnChanged(func(st mygo.NetworkStatus) {
-		if st.Online {
-			syncEngine.WakeReconnect()
-		}
-	})
-	offActive := mygo.App.OnDidBecomeActive(func() {
-		syncEngine.WakeReconnect()
-	})
-	offResign := mygo.App.OnDidResignActive(func() {
-		// Flush pending offline outbox changes cleanly while OS grants background time.
-		shell.RunBackgroundTask("tickgo-sync-flush", func() {
-			flushCtx, cancel := context.WithTimeout(appCtx, 5*time.Second)
-			defer cancel()
-			_ = syncEngine.SyncNow(flushCtx)
-		})
-	})
-	offResume := mygo.Power.OnResume(func() {
-		syncEngine.WakeReconnect()
-	})
-
-	mygo.App.OnQuit(func() {
-		offNet()
-		offActive()
-		offResign()
-		offResume()
-		cancelApp()
-		syncEngine.Close()
-		remSched.Close()
-		pomoEngine.Close()
-		shell.Close()
-		_ = localStore.Close()
-	})
-
-	notifyMutated := syncEngine.NotifyLocalChange
-	mygo.Bind(service.NewAppService(localStore, appVersion))
-	mygo.Bind(service.NewTaskService(localStore, shell, notifyMutated))
-	mygo.Bind(service.NewListService(localStore, notifyMutated))
-	mygo.Bind(service.NewTagService(localStore, notifyMutated))
-	mygo.Bind(service.NewPomodoroService(pomoEngine, localStore))
-	mygo.Bind(service.NewSyncService(syncEngine))
+	// Bind services before App.Run() without touching SQLite/FFI yet so binding generation stays side-effect free.
+	services := service.NewBundle(appVersion)
+	mygo.Bind(services.App)
+	mygo.Bind(services.Tasks)
+	mygo.Bind(services.Lists)
+	mygo.Bind(services.Tags)
+	mygo.Bind(services.Pomodoro)
+	mygo.Bind(services.Sync)
 
 	var mainWin *mygo.Window
 	mygo.App.OnSecondInstance(func([]string, string) {
@@ -137,6 +45,100 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
+		dbPath, err := resolveDBPath(dataDirOverride)
+		if err != nil {
+			log.Fatalf("resolve database path: %v", err)
+		}
+
+		appCtx, cancelApp := context.WithCancel(context.Background())
+		localStore, err := store.Open(appCtx, dbPath)
+		if err != nil {
+			cancelApp()
+			log.Fatalf("open local store: %v", err)
+		}
+
+		secretPrefix := ""
+		if dataDirOverride != "" {
+			secretPrefix = localStore.DeviceID()
+		}
+		syncEngine := syncer.New(appCtx, localStore, syncer.NewKeychainSecrets(secretPrefix), syncer.Callbacks{
+			OnStatusChange: func(st syncer.Status) {
+				_ = service.SyncStatusChanged.Broadcast(st)
+			},
+			OnDataApplied: func(_ int) {
+				_ = service.DataChanged.Broadcast(service.DataChangedEvent{
+					Scope: "sync",
+					AtMs:  time.Now().UnixMilli(),
+				})
+			},
+		})
+
+		shell := platform.NewShell()
+		pomoEngine := pomodoro.NewEngine(pomodoro.DefaultConfig(), nil, pomodoro.Callbacks{
+			OnChange: func(snap pomodoro.Snapshot) {
+				shell.SetTrayTitle(snap.TrayText)
+				_ = service.PomodoroTick.Broadcast(snap)
+			},
+			OnRecord: func(session domain.FocusSession) {
+				if _, err := localStore.SaveFocusSession(context.Background(), session); err != nil {
+					log.Printf("save focus session: %v", err)
+					return
+				}
+				syncEngine.NotifyLocalChange()
+				_ = service.DataChanged.Broadcast(service.DataChangedEvent{
+					Scope: "focus",
+					AtMs:  time.Now().UnixMilli(),
+				})
+			},
+			OnComplete: func(phase pomodoro.Phase, taskTitle string) {
+				shell.HapticSuccess()
+				if phase == pomodoro.PhaseFocus {
+					body := "本轮番茄专注已完成，休息一下吧。"
+					if taskTitle != "" {
+						body = "已完成「" + taskTitle + "」本轮专注，休息一下吧。"
+					}
+					shell.Notify("pomodoro-complete", "番茄钟完成", body)
+				} else {
+					shell.Notify("pomodoro-break-complete", "休息结束", "准备好开始下一轮专注了吗？")
+				}
+			},
+		})
+
+		remSched := reminder.NewScheduler(localStore, shell.Notify, 15*time.Second, nil)
+		service.Attach(services, localStore, shell, pomoEngine, syncEngine)
+
+		offNet := mygo.Network.OnChanged(func(st mygo.NetworkStatus) {
+			if st.Online {
+				syncEngine.WakeReconnect()
+			}
+		})
+		offActive := mygo.App.OnDidBecomeActive(func() {
+			syncEngine.WakeReconnect()
+		})
+		offResign := mygo.App.OnDidResignActive(func() {
+			shell.RunBackgroundTask("tickgo-sync-flush", func() {
+				flushCtx, cancel := context.WithTimeout(appCtx, 5*time.Second)
+				defer cancel()
+				_ = syncEngine.SyncNow(flushCtx)
+			})
+		})
+		offResume := mygo.Power.OnResume(func() {
+			syncEngine.WakeReconnect()
+		})
+
+		mygo.App.OnQuit(func() {
+			offNet()
+			offActive()
+			offResign()
+			offResume()
+			cancelApp()
+			syncEngine.Close()
+			remSched.Close()
+			pomoEngine.Close()
+			shell.Close()
+			_ = localStore.Close()
+		})
+
 		mainWin = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "TickGo",
 			Width:           1200,
