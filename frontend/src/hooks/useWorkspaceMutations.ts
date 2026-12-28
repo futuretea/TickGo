@@ -256,11 +256,13 @@ function buildFocusAndSyncActions(
   run: RunMutationFn,
   requestConfirm: (req: ConfirmRequest) => void
 ) {
-  const startFocusForTask = (taskId: string) => {
+  const startFocusForTask = (taskId: string, durationMin = 25, onStarted?: () => void) => {
     const runStart = async () => {
-      const snap = await run("启动番茄专注失败", () => PomodoroService.startFocus(taskId, 25));
+      const snap = await run("启动番茄专注失败", () => PomodoroService.startFocus(taskId, durationMin));
       if (!snap) return;
       ws.setPomodoro(snap);
+      ws.scheduleRefresh();
+      onStarted?.();
       ws.setNavMode({ kind: "pomodoro" });
     };
     if (ws.pomodoro && ws.pomodoro.state !== "idle") {
@@ -271,7 +273,8 @@ function buildFocusAndSyncActions(
         confirmLabel: "结束并切换",
         tone: "primary",
         onConfirm: async () => {
-          await run("结束当前番茄失败", () => PomodoroService.stop());
+          const stopped = await run("结束当前番茄失败", () => PomodoroService.stop());
+          if (!stopped) return;
           await runStart();
         },
       });

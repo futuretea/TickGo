@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -365,8 +366,11 @@ func TestAIEnginePreviewIsolationFieldDiffAndDeleteBlock(t *testing.T) {
 	if !strings.Contains(joined0, "Compare prices") || !strings.Contains(joined0, "2026-12-29") {
 		t.Fatalf("expected create_task item details to show subtasks and dueDate, got %+v", prop.Items[0])
 	}
-	if len(prop.Items[1].HighImpactWarnings) < 2 {
-		t.Fatalf("expected highImpactWarnings for wont_do/clearDue/notes, got %+v", prop.Items[1])
+	joinedWarnings := strings.Join(prop.Items[1].HighImpactWarnings, " | ")
+	for _, wantWarn := range []string{"不做了", "清空现有截止日期", "覆盖任务现有备注"} {
+		if !strings.Contains(joinedWarnings, wantWarn) {
+			t.Fatalf("expected highImpactWarnings to contain %q, got %+v", wantWarn, prop.Items[1].HighImpactWarnings)
+		}
 	}
 	statsAfter, _ := st.Stats(ctx)
 	if statsAfter != statsBefore {
@@ -450,10 +454,107 @@ func TestAIEngineApplyAndUndoBatchOutcomeConflict(t *testing.T) {
 		t.Fatalf("expected structured UndoBatchOutcome conflict, got (%+v, %v)", outcome, err)
 	}
 
-	// Explicit force=true MUST succeed and revert title.
+	// Explicit force=true MUST succeed and revert title in SQLite.
 	forced, err := eng.UndoBatch(ctx, res.BatchID, true)
 	if err != nil || !forced.Undone || forced.Result == nil {
 		t.Fatalf("expected forced undo success, got (%+v, %v)", forced, err)
+	}
+	reverted, err := st.GetTaskDetail(ctx, existing.ID)
+	if err != nil || reverted.Title != "Initial title" {
+		t.Fatalf("expected forced undo to restore title to %q, got (%+v, %v)", "Initial title", reverted, err)
+	}
+}
+
+func TestAIEngineScheduleReviewAndClearAPIKey(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+
+	existing, err := st.CreateTask(ctx, "清理技术债")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var nextReply atomic.Value
+	var lastAuth atomic.Value
+	srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		lastAuth.Store(r.Header.Get("Authorization"))
+		bodyBytes, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(bodyBytes), `"stream":true`) {
+			writeChatJSON(w, "ok")
+			return
+		}
+		writeChatSSE(w, nextReply.Load().(string))
+	})
+
+	eng := NewEngine(st, sec, nil)
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetDeepSeek,
+		BaseURL: srv.URL + "/v1",
+		Model:   "deepseek-flash",
+		APIKey:  "sk-clear-me-123",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ProposeSchedule happy path & oversized goal guard
+	nextReply.Store(fmt.Sprintf(`{
+		"assistantMessage": "安排到明天处理",
+		"summary": "AI 智能排期",
+		"ops": [{"op":"update_task","taskId":"%s","dueDate":"2026-12-29"}]
+	}`, existing.ID))
+	sched, err := eng.ProposeSchedule(ctx, ScheduleRequest{HorizonDays: 7, Timezone: "UTC", Goal: "优先处理技术债"})
+	if err != nil || sched.Kind != "schedule" || len(sched.Items) != 1 {
+		t.Fatalf("unexpected ProposeSchedule result: (%+v, %v)", sched, err)
+	}
+	if _, err := eng.ProposeSchedule(ctx, ScheduleRequest{Goal: strings.Repeat("x", maxExtraInputBytes+1)}); !errors.Is(err, ErrInvalidAIInput) {
+		t.Fatalf("expected ErrInvalidAIInput for oversized goal, got %v", err)
+	}
+
+	// 2. GenerateReview with valid SuggestedProposal (0 DB writes before confirm)
+	statsBefore, _ := st.Stats(ctx)
+	nextReply.Store(`{
+		"headline": "节奏良好",
+		"highlights": ["完成主线任务"],
+		"procrastinationNotes": ["积压 1 项待办"],
+		"nextActions": ["明天处理技术债"],
+		"suggestedSummary": "复盘跟进",
+		"suggestedOps": [{"op":"create_task","title":"复盘行动项","priority":2}]
+	}`)
+	rev, err := eng.GenerateReview(ctx, ReviewRequest{Days: 7, Timezone: "UTC"})
+	if err != nil || rev.SuggestedProposal == nil || len(rev.SuggestedProposal.Items) != 1 || rev.SuggestedProposalNote != "" {
+		t.Fatalf("expected valid review with SuggestedProposal, got (%+v, %v)", rev, err)
+	}
+	statsAfter, _ := st.Stats(ctx)
+	if statsAfter != statsBefore {
+		t.Fatalf("GenerateReview mutated DB before confirm: before=%+v after=%+v", statsBefore, statsAfter)
+	}
+
+	// 3. SaveConfig(ClearAPIKey: true) removes Keychain secret and stops sending Authorization
+	cleared, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled:     true,
+		Preset:      PresetDeepSeek,
+		BaseURL:     srv.URL + "/v1",
+		Model:       "deepseek-flash",
+		ClearAPIKey: true,
+	})
+	if err != nil || cleared.HasApiKey {
+		t.Fatalf("expected HasApiKey=false after ClearAPIKey, got (%+v, %v)", cleared, err)
+	}
+	if stored, _ := sec.Get(secretKeyPrefix + string(PresetDeepSeek)); stored != "" {
+		t.Fatalf("expected Keychain secret deleted after ClearAPIKey, got %q", stored)
+	}
+	lastAuth.Store("sentinel")
+	if _, err := eng.TestConnection(ctx, ConnectionTestInput{
+		Preset:  PresetDeepSeek,
+		BaseURL: srv.URL + "/v1",
+		Model:   "deepseek-flash",
+	}); err != nil {
+		t.Fatalf("TestConnection after ClearAPIKey failed: %v", err)
+	}
+	if lastAuth.Load() != "" {
+		t.Fatalf("expected zero Authorization header after ClearAPIKey, got %q", lastAuth.Load())
 	}
 }
 
@@ -477,16 +578,35 @@ func TestDiffViewCoversAllMutableActionOpFields(t *testing.T) {
 	if _, err := st.UpdateTask(ctx, existing.ID, store.TaskUpdateInput{ListID: &workList.ID}); err != nil {
 		t.Fatal(err)
 	}
+	sub, err := st.CreateSubtask(ctx, existing.ID, "整理本周指标")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recurRule := `{"freq":"weekly","interval":1}`
+	dueMs := int64(1700000000000)
+	recurTask, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{
+		Title:          "周例会准备",
+		DueAtMs:        &dueMs,
+		DueAllDay:      true,
+		RecurrenceRule: recurRule,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	reply := fmt.Sprintf(`{
 		"assistantMessage": "Update all fields",
 		"summary": "Full field audit",
 		"ops": [
-			{"op":"update_task","taskId":"%s","listId":"","dueAtMs":1700000000000,"dueAllDay":false,"recurrenceRule":"","setTagNames":["新增标签"],"setTagIds":["%s"]},
-			{"op":"create_task","title":"周期巡检","dueAtMs":1700000000000,"dueAllDay":true,"recurrenceRule":"{\"freq\":\"weekly\",\"interval\":1}","tagIds":["%s"]},
-			{"op":"quick_add","rawText":"提交周报","listId":"%s"}
+			{"op":"create_list","name":"新项目","color":"#0f8a5f","ref":"new_list"},
+			{"op":"update_task","taskId":"%s","listId":"","dueAtMs":1700000000000,"dueAllDay":false,"recurrenceRule":"","clearTags":true,"notes":"   "},
+			{"op":"create_task","title":"周期巡检","listId":"@new_list","dueAtMs":1700000000000,"dueAllDay":true,"recurrenceRule":"{\"freq\":\"weekly\",\"interval\":1}","tagIds":["%s"]},
+			{"op":"quick_add","rawText":"提交周报 !高 #紧急","listId":"%s","ref":"qa_task"},
+			{"op":"add_subtasks","taskId":"@qa_task","titles":["核对数据"]},
+			{"op":"complete_task","taskId":"%s","done":true},
+			{"op":"set_subtask_done","subtaskId":"%s","done":true}
 		]
-	}`, existing.ID, urgentTag.ID, urgentTag.ID, workList.ID)
+	}`, existing.ID, urgentTag.ID, workList.ID, recurTask.ID, sub.ID)
 
 	srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeChatSSE(w, reply)
@@ -496,42 +616,64 @@ func TestDiffViewCoversAllMutableActionOpFields(t *testing.T) {
 		Enabled: true,
 		Preset:  PresetOllama,
 		BaseURL: srv.URL + "/v1",
-		Model:   "qwen2.5:7b",
+		Model:   "qwen3:8b",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	prop, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "audit hidden fields", Timezone: "UTC"})
+	prop, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "audit all 7 ops", Timezone: "UTC"})
 	if err != nil {
 		t.Fatalf("ProposeCapture failed: %v", err)
 	}
-	if len(prop.Items) != 3 {
-		t.Fatalf("expected 3 preview items, got %+v", prop.Items)
+	if len(prop.Items) != 7 {
+		t.Fatalf("expected 7 preview items covering all allowed ops, got %+v", prop.Items)
 	}
 
-	updDetails := strings.Join(prop.Items[0].Details, " | ")
-	updWarnings := strings.Join(prop.Items[0].HighImpactWarnings, " | ")
-	for _, want := range []string{"移回收集箱", "2023-11-14", "清空重复规则", "#新增标签", "#紧急"} {
+	// 0: create_list
+	if prop.Items[0].Badge != "新建清单" || prop.Items[0].TargetTitle != "新项目" {
+		t.Fatalf("unexpected create_list item: %+v", prop.Items[0])
+	}
+
+	// 1: update_task with ClearList, due, ClearRecurrence, ClearTags, empty Notes
+	updDetails := strings.Join(prop.Items[1].Details, " | ")
+	updWarnings := strings.Join(prop.Items[1].HighImpactWarnings, " | ")
+	for _, want := range []string{"移回收集箱", "2023-11-14", "清空重复规则", "清空全部标签", "清空备注"} {
 		if !strings.Contains(updDetails, want) {
 			t.Fatalf("update_task preview missing %q in details: %s", want, updDetails)
 		}
 	}
-	for _, wantWarn := range []string{"移回收集箱", "清空任务现有重复规则"} {
+	for _, wantWarn := range []string{"移回收集箱", "清空任务现有重复规则", "清空任务现有全部标签", "清空任务现有备注"} {
 		if !strings.Contains(updWarnings, wantWarn) {
 			t.Fatalf("update_task preview missing high-impact warning %q: %s", wantWarn, updWarnings)
 		}
 	}
 
-	createDetails := strings.Join(prop.Items[1].Details, " | ")
-	for _, want := range []string{"2023-11-14", "全天", "weekly", "#紧急"} {
+	// 2: create_task resolving @new_list and formatting weekly recurrence in Chinese
+	createDetails := strings.Join(prop.Items[2].Details, " | ")
+	for _, want := range []string{"新项目", "2023-11-14", "全天", "每周", "#紧急"} {
 		if !strings.Contains(createDetails, want) {
 			t.Fatalf("create_task preview missing %q in details: %s", want, createDetails)
 		}
 	}
 
-	quickDetails := strings.Join(prop.Items[2].Details, " | ")
-	if !strings.Contains(quickDetails, "工作") {
-		t.Fatalf("quick_add preview missing list name in details: %s", quickDetails)
+	// 3 & 4: quick_add localized Chinese details + @qa_task ref resolution in downstream add_subtasks
+	quickDetails := strings.Join(prop.Items[3].Details, " | ")
+	if prop.Items[3].TargetTitle != "提交周报" || strings.Contains(quickDetails, "Quick-add task") || !strings.Contains(quickDetails, "工作") || !strings.Contains(quickDetails, "高 (Q1)") {
+		t.Fatalf("unexpected quick_add item: %+v", prop.Items[3])
+	}
+	if prop.Items[4].TargetTitle != "提交周报" {
+		t.Fatalf("expected @qa_task ref to resolve to quick_add title, got %+v", prop.Items[4])
+	}
+
+	// 5: complete_task on recurring task notes next occurrence
+	compDetails := strings.Join(prop.Items[5].Details, " | ")
+	if prop.Items[5].TargetTitle != "周例会准备" || !strings.Contains(compDetails, "标记完成") || !strings.Contains(compDetails, "下一期") {
+		t.Fatalf("unexpected complete_task item: %+v", prop.Items[5])
+	}
+
+	// 6: set_subtask_done resolves human subtask title instead of raw UUID
+	if prop.Items[6].TargetTitle != "整理本周指标" {
+		t.Fatalf("expected human subtask title instead of raw UUID, got %+v", prop.Items[6])
 	}
 }
 

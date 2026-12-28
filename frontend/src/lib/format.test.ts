@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatUserError } from "./errors";
+import { formatUserError, isAIConfigError } from "./errors";
 import {
   checkInsecureRemoteHTTP,
   dateInputToMs,
@@ -101,12 +101,31 @@ describe("format helpers", () => {
     expect(checkInsecureRemoteHTTP("not-a-url")).toBe(false);
   });
 
-  test("formatUserError localizes raw domain errors and handles empty failures", () => {
+  test("formatUserError localizes raw domain and AI errors without misclassifying AI 404s", () => {
     expect(formatUserError("创建标签失败", new Error("tag name cannot be empty"))).toBe(
       "创建标签失败：标签名不能为空，请输入具体名称"
     );
     expect(formatUserError("保存任务失败", new Error("task title cannot be empty"))).toBe(
       "保存任务失败：任务标题不能为空"
+    );
+    expect(formatUserError("加载失败", new Error("task not found"))).toBe("加载失败：目标记录不存在或已被删除");
+    expect(formatUserError("测试连接失败", new Error(`model "qwen3:8b" not found`))).toContain("未找到指定模型");
+    expect(formatUserError("拉取模型列表失败", new Error("models endpoint returned HTTP 404: 404 page not found"))).toContain(
+      "未找到指定模型或接口路径"
+    );
+    expect(isAIConfigError(new Error(`model "qwen3:8b" not found`))).toBe(true);
+    expect(isAIConfigError(new Error("models endpoint returned HTTP 404: 404 page not found"))).toBe(true);
+    expect(isAIConfigError(new Error("task not found"))).toBe(false);
+    expect(isAIConfigError(new Error('op[0] (update_task): task "0195" not found'))).toBe(false);
+    expect(isAIConfigError(new Error("action batch not found"))).toBe(false);
+    expect(formatUserError("生成计划失败", new Error('op[0]: unsupported or forbidden action op: "delete_task"'))).toContain(
+      "已拦截不允许的操作"
+    );
+    expect(formatUserError("生成计划失败", new Error("action batch validation error: ops cannot be empty"))).toContain(
+      "模型未生成可执行的任务变更"
+    );
+    expect(formatUserError("测试连接失败", new Error("dial tcp 127.0.0.1:11434: connect: connection refused"))).toContain(
+      "无法连接到模型服务"
     );
     expect(formatUserError("保存任务失败", new Error("自定义错误"))).toBe("保存任务失败：自定义错误");
     expect(formatUserError("保存任务失败", "")).toBe("保存任务失败，请稍后重试。");

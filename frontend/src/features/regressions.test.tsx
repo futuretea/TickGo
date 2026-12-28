@@ -1,14 +1,15 @@
 import { describe, expect, mock, test } from "bun:test";
 import { useState } from "react";
 import { fireEvent, render, waitFor } from "@testing-library/react";
-import type { List, Tag, TaskDetail, TaskUpdateInput, TaskView } from "../generated/mygo";
+import { PomodoroService, type List, type Snapshot, type Tag, type TaskDetail, type TaskUpdateInput, type TaskView } from "../generated/mygo";
 import { shouldHandleAIShortcut, useAIConfig } from "../App";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ToastBanner } from "../components/ToastBanner";
 import { useDialogA11y } from "../hooks/useDialogA11y";
-import { resolveCreatedPlacementToast } from "../hooks/useWorkspaceMutations";
+import { resolveCreatedPlacementToast, useWorkspaceMutations } from "../hooks/useWorkspaceMutations";
+import type { WorkspaceState } from "../hooks/useWorkspace";
 import { endOfDayMs } from "../lib/format";
-import type { NavMode } from "../lib/types";
+import type { ConfirmRequest, NavMode } from "../lib/types";
 import { QuadrantView } from "./quadrant/QuadrantView";
 import { PomodoroView } from "./pomodoro/PomodoroView";
 import { MobileQuickAddSheet } from "./quickadd/MobileQuickAddSheet";
@@ -547,31 +548,44 @@ describe("Cross-component & state-ownership regressions", () => {
       shouldHandleAIShortcut({ metaKey: true, ctrlKey: false, shiftKey: false, altKey: false, key: "j", isComposing: false, keyCode: 74 }, true)
     ).toBe(false);
 
-    // 2) Failed GetConfig falls back cleanly; successful GetConfig runs exactly once even with inline loader
-    function ConfigProbe() {
-      const { config } = useAIConfig(async () => {
-        throw new Error("keychain locked");
-      });
-      return <output data-testid="ai-state">{config.enabled ? "on" : "off"}</output>;
+    // 2) Failed GetConfig falls back cleanly after rejection settles; inline loader runs once across rerenders
+    let rejectCfg!: (err: Error) => void;
+    const origDebug = console.debug;
+    console.debug = () => {};
+    try {
+      function ConfigProbe() {
+        const { config } = useAIConfig(
+          () =>
+            new Promise((_, reject) => {
+              rejectCfg = reject;
+            })
+        );
+        return <output data-testid="ai-state">{config.enabled ? "on" : "off"}</output>;
+      }
+      const cfgView = render(<ConfigProbe />);
+      rejectCfg(new Error("keychain locked"));
+      await Promise.resolve();
+      await waitFor(() => expect(cfgView.getByTestId("ai-state").textContent).toBe("off"));
+      cfgView.unmount();
+    } finally {
+      console.debug = origDebug;
     }
-    const cfgView = render(<ConfigProbe />);
-    await waitFor(() => expect(cfgView.getByTestId("ai-state").textContent).toBe("off"));
-    cfgView.unmount();
 
     const loadOnce = mock(async () => ({
       enabled: true,
       preset: "ollama" as const,
       baseUrl: "http://127.0.0.1:11434/v1",
-      model: "qwen2.5:7b",
+      model: "qwen3:8b",
       hasApiKey: false,
     }));
-    function SingleLoadProbe() {
+    function SingleLoadProbe({ tick }: { tick: number }) {
       const { config } = useAIConfig(() => loadOnce());
-      return <output data-testid="ai-loaded">{config.enabled ? "on" : "off"}</output>;
+      return <output data-testid="ai-loaded">{config.enabled ? `on-${tick}` : `off-${tick}`}</output>;
     }
-    const singleView = render(<SingleLoadProbe />);
-    await waitFor(() => expect(singleView.getByTestId("ai-loaded").textContent).toBe("on"));
-    await new Promise((r) => setTimeout(r, 20));
+    const singleView = render(<SingleLoadProbe tick={1} />);
+    await waitFor(() => expect(singleView.getByTestId("ai-loaded").textContent).toBe("on-1"));
+    singleView.rerender(<SingleLoadProbe tick={2} />);
+    await waitFor(() => expect(singleView.getByTestId("ai-loaded").textContent).toBe("on-2"));
     expect(loadOnce).toHaveBeenCalledTimes(1);
     singleView.unmount();
 
@@ -620,11 +634,151 @@ describe("Cross-component & state-ownership regressions", () => {
     expect(donePane.queryByRole("button", { name: "AI 拆解" })).toBeNull();
     donePane.unmount();
 
+    const wontDoPane = render(
+      <TaskDetailPane {...makeDetailProps({ ...baseDetail, status: "wont_do" }, async () => true)} aiEnabled={true} onBreakdownTask={onBreakdownTask} />
+    );
+    expect(wontDoPane.queryByRole("button", { name: "AI 拆解" })).toBeNull();
+    wontDoPane.unmount();
+
     const activePane = render(
       <TaskDetailPane {...makeDetailProps(baseDetail, async () => true)} aiEnabled={true} onBreakdownTask={onBreakdownTask} />
     );
     fireEvent.click(activePane.getByRole("button", { name: "AI 拆解" }));
     expect(onBreakdownTask).toHaveBeenCalledWith("task-1", "初始任务");
     activePane.unmount();
+
+    // 5) useDialogA11y excludes trailing controls inside closed <details> (and [hidden]),
+    //    wrapping to <summary> when closed and reaching the trailing button once opened
+    function SummaryDialogHarness() {
+      const ref = useDialogA11y(true, () => {});
+      return (
+        <div ref={ref} role="dialog" aria-modal="true" tabIndex={-1}>
+          <button type="button">关闭</button>
+          <details data-testid="history-details">
+            <summary>更早的变更记录</summary>
+            <button type="button">撤销</button>
+          </details>
+          <button type="button" hidden>
+            隐藏按钮
+          </button>
+        </div>
+      );
+    }
+    const sumView = render(<SummaryDialogHarness />);
+    const closeBtn = sumView.getByRole("button", { name: "关闭" });
+    const summaryEl = sumView.getByText("更早的变更记录");
+    const detailsEl = sumView.getByTestId("history-details") as HTMLDetailsElement;
+    const undoInsideDetails = detailsEl.querySelector("button") as HTMLButtonElement;
+
+    // Closed <details>: Shift+Tab from first wraps to <summary>, Tab from <summary> wraps to first
+    closeBtn.focus();
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(summaryEl);
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Opened <details>: Shift+Tab from first reaches the now-visible Undo button inside <details>
+    detailsEl.open = true;
+    closeBtn.focus();
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(undoInsideDetails);
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(closeBtn);
+    sumView.unmount();
+  });
+
+  test("useWorkspaceMutations.startFocusForTask guards active Pomodoro via ConfirmDialog, forwards custom duration, and preserves caller on failure", async () => {
+    const runningSnap: Snapshot = {
+      phase: "focus",
+      state: "running",
+      taskId: "other-task",
+      taskTitle: "进行中的任务",
+      plannedSec: 1500,
+      remainingSec: 1200,
+      completedCycles: 0,
+      trayText: "20:00",
+    };
+    const nextSnap: Snapshot = { ...runningSnap, taskId: "task-1", taskTitle: "初始任务", plannedSec: 2100, remainingSec: 2100, trayText: "35:00" };
+    const idleSnap: Snapshot = { ...runningSnap, state: "idle", taskId: "", taskTitle: "", trayText: "" };
+
+    const mutablePomo = PomodoroService as unknown as {
+      stop: () => Promise<Snapshot>;
+      startFocus: (taskID: string, durationMin: number) => Promise<Snapshot>;
+    };
+    const origStop = mutablePomo.stop;
+    const origStartFocus = mutablePomo.startFocus;
+    let shouldFailStart = false;
+    const stopSpy = mock(async () => idleSnap);
+    const startSpy = mock(async (_taskId: string, _minutes: number) => {
+      if (shouldFailStart) throw new Error("timer busy");
+      return nextSnap;
+    });
+    mutablePomo.stop = stopSpy;
+    mutablePomo.startFocus = startSpy;
+    const setPomodoro = mock(() => {});
+    const setNavMode = mock(() => {});
+    const setError = mock((_msg: string | null, _retryable?: boolean) => {});
+    const scheduleRefresh = mock(() => {});
+    const onStarted = mock(() => {});
+    let capturedConfirm: ConfirmRequest | null = null;
+
+    const makeWs = (pomodoro: Snapshot | null) =>
+      ({
+        pomodoro,
+        navMode: { kind: "tasks", view: "today" },
+        searchQuery: "",
+        selectedTaskId: null,
+        setPomodoro,
+        setNavMode,
+        setError,
+        showToast: () => {},
+        scheduleRefresh,
+        loadDetail: async () => {},
+      }) as unknown as WorkspaceState;
+
+    function FocusHarness({ pomodoro }: { pomodoro: Snapshot | null }) {
+      const mut = useWorkspaceMutations(makeWs(pomodoro), (req) => {
+        capturedConfirm = req;
+      });
+      return (
+        <button type="button" onClick={() => mut.startFocusForTask("task-1", 35, onStarted)}>
+          开始推荐专注
+        </button>
+      );
+    }
+
+    try {
+      // 1) Active Pomodoro -> prompts ConfirmDialog, stops old timer before starting with custom 35 min
+      const activeView = render(<FocusHarness pomodoro={runningSnap} />);
+      fireEvent.click(activeView.getByRole("button", { name: "开始推荐专注" }));
+      expect(capturedConfirm).not.toBeNull();
+      expect(capturedConfirm!.title).toBe("切换番茄专注任务");
+      expect(startSpy).toHaveBeenCalledTimes(0);
+
+      await capturedConfirm!.onConfirm();
+      expect(stopSpy).toHaveBeenCalledTimes(1);
+      expect(startSpy).toHaveBeenCalledWith("task-1", 35);
+      expect(setPomodoro).toHaveBeenCalledWith(nextSnap);
+      expect(scheduleRefresh).toHaveBeenCalledTimes(1);
+      expect(onStarted).toHaveBeenCalledTimes(1);
+      expect(setNavMode).toHaveBeenCalledWith({ kind: "pomodoro" });
+      activeView.unmount();
+
+      // 2) Failed startFocus -> reports error and does NOT invoke onStarted or switch view
+      shouldFailStart = true;
+      const idleView = render(<FocusHarness pomodoro={idleSnap} />);
+      fireEvent.click(idleView.getByRole("button", { name: "开始推荐专注" }));
+      await waitFor(() => {
+        const lastCall = setError.mock.calls[setError.mock.calls.length - 1];
+        expect(String(lastCall?.[0] ?? "")).toContain("启动番茄专注失败");
+        expect(lastCall?.[1]).toBe(false);
+      });
+      expect(onStarted).toHaveBeenCalledTimes(1);
+      expect(setNavMode).toHaveBeenCalledTimes(1);
+      idleView.unmount();
+    } finally {
+      mutablePomo.stop = origStop;
+      mutablePomo.startFocus = origStartFocus;
+    }
   });
 });

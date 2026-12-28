@@ -376,10 +376,8 @@ function WorkspaceOverlays(props: WorkspaceOverlaysProps) {
     ws.scheduleRefresh();
     if (ws.selectedTaskIdRef.current) void ws.refreshDetailIfSelected(ws.selectedTaskIdRef.current);
   };
-  const handleAIStartFocus = async (taskId: string, minutes: number) => {
-    await mut.runPomodoroAction("启动番茄专注失败", () => PomodoroService.startFocus(taskId, minutes));
-    ai.close();
-    ws.setNavMode({ kind: "pomodoro" });
+  const handleAIStartFocus = (taskId: string, minutes: number) => {
+    mut.startFocusForTask(taskId, minutes, ai.close);
   };
   return (
     <>

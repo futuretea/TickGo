@@ -260,7 +260,7 @@ function DetailHeader({
       <button
         type="button"
         onClick={onToggleComplete}
-        className={`min-h-10 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+        className={`min-h-10 shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
           done
             ? "border-[var(--status-success)]/30 bg-[var(--status-success-soft)] text-[var(--status-success-text)]"
             : "tg-btn-secondary"
@@ -279,7 +279,7 @@ function DetailHeader({
           <button
             type="button"
             onClick={onBreakdown}
-            className="tg-btn-secondary inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+            className="tg-btn-secondary inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
           >
             <SparklesIcon className="h-4 w-4 text-[var(--accent)]" />
             <span>AI 拆解</span>
@@ -289,7 +289,7 @@ function DetailHeader({
           <button
             type="button"
             onClick={onStartFocus}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--accent-soft-hover)]"
+            className="inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--accent-soft-hover)]"
           >
             <TimerIcon className="h-4 w-4" />
             <span>专注</span>
@@ -379,7 +379,7 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
       <DetailHeader
         done={detail.status === "done"}
         savedNotice={draft.savedNotice}
-        showAIBreakdown={Boolean(props.aiEnabled && props.onBreakdownTask)}
+        showAIBreakdown={Boolean(props.aiEnabled && props.onBreakdownTask && detail.status === "todo")}
         onToggleComplete={() => void props.onToggleComplete(detail.id)}
         onStartFocus={() => props.onStartFocus(detail.id, detail.title)}
         onBreakdown={

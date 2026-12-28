@@ -88,7 +88,7 @@
 
       --text-primary: #f1f5f9;
       --text-secondary: #9aa4b2;
-      --text-tertiary: #7b8698;
+      --text-tertiary: #8d99ac;
       --text-inverse: #ffffff;
 
       --border-subtle: rgba(255, 255, 255, 0.07);
@@ -110,8 +110,8 @@
       --status-warning: #f59e0b;
       --status-warning-soft: rgba(245, 158, 11, 0.14);
       --status-warning-text: #fcd34d;
-      --status-danger: #ef4444;
-      --status-danger-hover: #dc2626;
+      --status-danger: #dc2626;
+      --status-danger-hover: #b91c1c;
       --status-danger-soft: rgba(239, 68, 68, 0.14);
       --status-danger-border: rgba(248, 113, 113, 0.3);
       --status-danger-text: #fca5a5;
@@ -138,6 +138,7 @@
 
   button,
   a,
+  summary,
   input,
   select,
   textarea,
@@ -149,6 +150,7 @@
   /* Unified single-halo keyboard focus ring (prevents double outline + ring) */
   button:focus-visible,
   a:focus-visible,
+  summary:focus-visible,
   [tabindex]:focus-visible {
     outline: 2px solid var(--accent-focus);
     outline-offset: 2px;

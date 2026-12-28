@@ -99,9 +99,52 @@ echo "SYNC_AFTER_ESC=$SYNC_AFTER_ESC"
 
 agent-browser --session "$SESSION" find role button click --name "AI 助手"
 agent-browser --session "$SESSION" wait 250
+agent-browser --session "$SESSION" find role button click --name "前往模型设置"
+agent-browser --session "$SESSION" wait 250
 capture "desktop-ai-modal.png"
-AI_DESKTOP="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ hasDialog: !!document.querySelector("[role=dialog]"), ariaModal: document.querySelector("[role=dialog]")?.getAttribute("aria-modal"), overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, nestedInteractive: document.querySelectorAll("[role=\"button\"] button, button button").length })')"
+AI_SETTINGS_AUDIT_JS='(() => {
+  const dlg = document.querySelector("[role=\"dialog\"]");
+  const labelId = dlg?.getAttribute("aria-labelledby") || "";
+  const labelText = labelId ? (document.getElementById(labelId)?.innerText || "").trim() : "";
+  const bg = dlg ? getComputedStyle(dlg).backgroundColor : "";
+  const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  const nestedInteractive = document.querySelectorAll("[role=\"button\"] button, button button").length;
+  const unnamedButtons = Array.from((dlg || document).querySelectorAll("button"))
+    .filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+    .filter(b => !(b.innerText || b.getAttribute("aria-label") || "").trim())
+    .map(b => b.outerHTML.slice(0, 80));
+  const unlabeledInputs = Array.from((dlg || document).querySelectorAll("input,select,textarea"))
+    .filter(i => { const r = i.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+    .filter(i => !(i.getAttribute("aria-label") || (i.id && document.querySelector(`label[for="${i.id}"]`)) || i.closest("label")))
+    .map(i => i.outerHTML.slice(0, 80));
+  const bareOutlineNone = Array.from((dlg || document).querySelectorAll("button,input,select,textarea,summary"))
+    .filter(el => el.className && String(el.className).includes("outline-none") && !String(el.className).includes("focus-visible:ring"))
+    .length;
+  const tablist = (dlg || document).querySelector("[role=\"tablist\"]");
+  const tablistRect = tablist ? tablist.getBoundingClientRect() : null;
+  const tabEls = Array.from((dlg || document).querySelectorAll("[role=\"tab\"]"));
+  const tabTops = new Set(tabEls.map(t => Math.round(t.getBoundingClientRect().top)));
+  const tabsClipped = tablistRect
+    ? tabEls.filter(t => {
+        const r = t.getBoundingClientRect();
+        return r.left < tablistRect.left - 1 || r.right > tablistRect.right + 1;
+      }).length
+    : 0;
+  const smallTargets = Array.from((dlg || document).querySelectorAll("button,summary"))
+    .filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+    .map(b => { const r = b.getBoundingClientRect(); return { label: (b.getAttribute("aria-label") || b.innerText || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({ hasDialog: !!dlg, ariaModal: dlg?.getAttribute("aria-modal"), labelText, bg, overflowX, nestedInteractive, unnamedButtons, unlabeledInputs, bareOutlineNone, tabRowCount: tabTops.size, tabsClipped, smallTargetsUnder40px: smallTargets });
+})()'
+AI_DESKTOP="$(agent-browser --session "$SESSION" eval "$AI_SETTINGS_AUDIT_JS")"
 echo "AI_DESKTOP=$AI_DESKTOP"
+agent-browser --session "$SESSION" set media dark
+agent-browser --session "$SESSION" wait 200
+capture "desktop-ai-modal-dark.png"
+AI_DESKTOP_DARK="$(agent-browser --session "$SESSION" eval "$AI_SETTINGS_AUDIT_JS")"
+echo "AI_DESKTOP_DARK=$AI_DESKTOP_DARK"
+agent-browser --session "$SESSION" set media light
+agent-browser --session "$SESSION" wait 150
 agent-browser --session "$SESSION" press Escape
 agent-browser --session "$SESSION" wait 200
 AI_DESKTOP_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
@@ -168,26 +211,18 @@ agent-browser --session "$SESSION" find role button click --name "打开侧边�
 agent-browser --session "$SESSION" wait 200
 agent-browser --session "$SESSION" find role button click --name "AI 助手"
 agent-browser --session "$SESSION" wait 250
+agent-browser --session "$SESSION" find role button click --name "前往模型设置"
+agent-browser --session "$SESSION" wait 250
 capture "mobile-ai-modal.png"
-AI_MOBILE="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
-(() => {
-  const dlg = document.querySelector('[role="dialog"]');
-  const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
-  const visibleButtons = Array.from((dlg || document).querySelectorAll('button')).filter(b => {
-    const r = b.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  });
-  const smallTargets = visibleButtons
-    .map(b => {
-      const r = b.getBoundingClientRect();
-      return { label: (b.getAttribute('aria-label') || b.innerText || '').trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) };
-    })
-    .filter(x => x.w < 40 || x.h < 40);
-  return JSON.stringify({ hasDialog: !!dlg, ariaModal: dlg?.getAttribute('aria-modal'), overflowX, smallTargetsUnder40px: smallTargets });
-})()
-EOF
-)"
+AI_MOBILE="$(agent-browser --session "$SESSION" eval "$AI_SETTINGS_AUDIT_JS")"
 echo "AI_MOBILE=$AI_MOBILE"
+agent-browser --session "$SESSION" set media dark
+agent-browser --session "$SESSION" wait 200
+capture "mobile-ai-modal-dark.png"
+AI_MOBILE_DARK="$(agent-browser --session "$SESSION" eval "$AI_SETTINGS_AUDIT_JS")"
+echo "AI_MOBILE_DARK=$AI_MOBILE_DARK"
+agent-browser --session "$SESSION" set media light
+agent-browser --session "$SESSION" wait 150
 agent-browser --session "$SESSION" press Escape
 agent-browser --session "$SESSION" wait 200
 AI_MOBILE_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
@@ -239,7 +274,7 @@ echo "=== 8. CONSOLE ERRORS ==="
 ERRORS="$(agent-browser --session "$SESSION" errors 2>&1 || true)"
 echo "PAGE_ERRORS=$ERRORS"
 
-python3 - "$DESKTOP_AUDIT" "$DESKTOP_CAL" "$DESKTOP_CAL_WEEK" "$DESKTOP_QUAD" "$DESKTOP_POMO" "$SYNC_OPEN" "$SYNC_AFTER_ESC" "$AI_DESKTOP" "$AI_DESKTOP_ESC" "$QUICKADD_AUDIT" "$MOBILE_AUDIT" "$SHEET_OPEN" "$SHEET_AFTER_ESC" "$DRAWER_OPEN" "$MOBILE_COMPLETED" "$AI_MOBILE" "$AI_MOBILE_ESC" "$DRAWER_AFTER_ESC" "$MOBILE_CAL" "$MOBILE_QUAD" "$MOBILE_POMO" "$ERRORS" <<'PY'
+python3 - "$DESKTOP_AUDIT" "$DESKTOP_CAL" "$DESKTOP_CAL_WEEK" "$DESKTOP_QUAD" "$DESKTOP_POMO" "$SYNC_OPEN" "$SYNC_AFTER_ESC" "$AI_DESKTOP" "$AI_DESKTOP_DARK" "$AI_DESKTOP_ESC" "$QUICKADD_AUDIT" "$MOBILE_AUDIT" "$SHEET_OPEN" "$SHEET_AFTER_ESC" "$DRAWER_OPEN" "$MOBILE_COMPLETED" "$AI_MOBILE" "$AI_MOBILE_DARK" "$AI_MOBILE_ESC" "$DRAWER_AFTER_ESC" "$MOBILE_CAL" "$MOBILE_QUAD" "$MOBILE_POMO" "$ERRORS" <<'PY'
 import json, sys
 
 def parse(raw):
@@ -251,11 +286,12 @@ def parse(raw):
 
 (
     desktop, desktop_cal, desktop_cal_week, desktop_quad, desktop_pomo, sync_open, sync_esc,
-    ai_desktop, ai_desktop_esc, quickadd,
-    mobile, sheet_open, sheet_esc, drawer_open, mobile_completed, ai_mobile, ai_mobile_esc, drawer_esc,
+    ai_desktop, ai_desktop_dark, ai_desktop_esc, quickadd,
+    mobile, sheet_open, sheet_esc, drawer_open, mobile_completed,
+    ai_mobile, ai_mobile_dark, ai_mobile_esc, drawer_esc,
     mobile_cal, mobile_quad, mobile_pomo,
-) = [parse(a) for a in sys.argv[1:22]]
-errors = sys.argv[22].strip()
+) = [parse(a) for a in sys.argv[1:24]]
+errors = sys.argv[24].strip()
 
 assert desktop["overflowX"] == 0, f"Desktop overflowX={desktop['overflowX']}"
 assert desktop["unnamedButtons"] == [], f"Unnamed buttons: {desktop['unnamedButtons']}"
@@ -271,8 +307,28 @@ assert desktop_pomo["overflowX"] == 0, f"Desktop pomodoro overflow: {desktop_pom
 
 assert sync_open["hasDialog"] and sync_open["ariaModal"] == "true", f"SyncModal ARIA failed: {sync_open}"
 assert not sync_esc["dialogStillOpen"], f"SyncModal did not close on Escape: {sync_esc}"
-assert ai_desktop["hasDialog"] and ai_desktop["ariaModal"] == "true", f"AI modal ARIA failed: {ai_desktop}"
-assert ai_desktop["overflowX"] == 0 and ai_desktop["nestedInteractive"] == 0, f"AI modal desktop layout failed: {ai_desktop}"
+
+for name, ai_state in (
+    ("ai_desktop", ai_desktop),
+    ("ai_desktop_dark", ai_desktop_dark),
+    ("ai_mobile", ai_mobile),
+    ("ai_mobile_dark", ai_mobile_dark),
+):
+    assert ai_state["hasDialog"] and ai_state["ariaModal"] == "true", f"{name} ARIA failed: {ai_state}"
+    assert ai_state["labelText"] == "AI 助手", f"{name} missing dialog title: {ai_state}"
+    assert ai_state["bg"] not in ("", "rgba(0, 0, 0, 0)", "transparent"), f"{name} bg not opaque: {ai_state}"
+    assert ai_state["overflowX"] == 0, f"{name} overflowX={ai_state['overflowX']}"
+    assert ai_state["nestedInteractive"] == 0, f"{name} nestedInteractive: {ai_state}"
+    assert ai_state["unnamedButtons"] == [], f"{name} unnamedButtons: {ai_state['unnamedButtons']}"
+    assert ai_state["unlabeledInputs"] == [], f"{name} unlabeledInputs: {ai_state['unlabeledInputs']}"
+    assert ai_state["bareOutlineNone"] == 0, f"{name} bareOutlineNone: {ai_state}"
+    assert ai_state["tabRowCount"] == 1, f"{name} tab bar wrapped into {ai_state['tabRowCount']} rows: {ai_state}"
+    assert ai_state["tabsClipped"] == 0, f"{name} clipped {ai_state['tabsClipped']} tab(s) outside tablist: {ai_state}"
+    assert ai_state["smallTargetsUnder40px"] == [], f"{name} small targets (<40px): {ai_state['smallTargetsUnder40px']}"
+
+assert ai_desktop_dark["bg"] != ai_desktop["bg"], f"Desktop AI modal did not switch theme bg: light={ai_desktop['bg']} dark={ai_desktop_dark['bg']}"
+assert ai_mobile_dark["bg"] != ai_mobile["bg"], f"Mobile AI modal did not switch theme bg: light={ai_mobile['bg']} dark={ai_mobile_dark['bg']}"
+
 assert not ai_desktop_esc["dialogStillOpen"], f"AI modal did not close on Escape: {ai_desktop_esc}"
 
 assert quickadd["hasQuickAddInput"], f"#quickadd hash routing failed: {quickadd}"
@@ -288,8 +344,6 @@ assert not sheet_esc["dialogStillOpen"], f"Sheet did not close on Escape: {sheet
 assert drawer_open["hasDialog"] and drawer_open["ariaModal"] == "true", f"Drawer ARIA failed: {drawer_open}"
 assert drawer_open["bg"] not in ("", "rgba(0, 0, 0, 0)", "transparent"), f"Drawer bg not opaque: {drawer_open}"
 assert not mobile_completed["fabPresent"], f"FAB should be hidden in Completed view: {mobile_completed}"
-assert ai_mobile["hasDialog"] and ai_mobile["ariaModal"] == "true", f"AI modal mobile ARIA failed: {ai_mobile}"
-assert ai_mobile["overflowX"] == 0 and ai_mobile["smallTargetsUnder40px"] == [], f"AI modal mobile layout failed: {ai_mobile}"
 assert not ai_mobile_esc["dialogStillOpen"], f"AI modal mobile did not close on Escape: {ai_mobile_esc}"
 assert not drawer_esc["dialogStillOpen"], f"Drawer did not close on Escape: {drawer_esc}"
 

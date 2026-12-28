@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,11 +11,13 @@ import (
 )
 
 type diffLookup struct {
-	listNames  map[string]string
-	taskTitles map[string]string
-	tagNames   map[string]string
-	refNames   map[string]string
-	loc        *time.Location
+	listNames     map[string]string
+	taskTitles    map[string]string
+	tagNames      map[string]string
+	subtaskTitles map[string]string
+	refNames      map[string]string
+	loc           *time.Location
+	tzName        string
 }
 
 func buildProposalItems(
@@ -23,7 +26,7 @@ func buildProposalItems(
 	plan store.ActionBatchInput,
 	preview store.BatchResult,
 ) []ProposalItemView {
-	lookup := loadDiffLookup(ctx, st, plan.Timezone)
+	lookup := loadDiffLookup(ctx, st, plan.Timezone, hasSubtaskDoneOp(plan.Ops))
 	items := make([]ProposalItemView, 0, len(plan.Ops))
 	for i, op := range plan.Ops {
 		var eff store.ActionEffect
@@ -35,19 +38,31 @@ func buildProposalItems(
 	return items
 }
 
-func loadDiffLookup(ctx context.Context, st *store.Store, tzName string) *diffLookup {
+func hasSubtaskDoneOp(ops []store.ActionOp) bool {
+	for _, op := range ops {
+		if op.Op == store.OpSetSubtaskDone {
+			return true
+		}
+	}
+	return false
+}
+
+func loadDiffLookup(ctx context.Context, st *store.Store, tzName string, loadSubtasks bool) *diffLookup {
 	loc := time.Local
-	if trimmed := strings.TrimSpace(tzName); trimmed != "" {
-		if parsed, err := time.LoadLocation(trimmed); err == nil {
+	trimmedTZ := strings.TrimSpace(tzName)
+	if trimmedTZ != "" {
+		if parsed, err := time.LoadLocation(trimmedTZ); err == nil {
 			loc = parsed
 		}
 	}
 	d := &diffLookup{
-		listNames:  map[string]string{},
-		taskTitles: map[string]string{},
-		tagNames:   map[string]string{},
-		refNames:   map[string]string{},
-		loc:        loc,
+		listNames:     map[string]string{},
+		taskTitles:    map[string]string{},
+		tagNames:      map[string]string{},
+		subtaskTitles: map[string]string{},
+		refNames:      map[string]string{},
+		loc:           loc,
+		tzName:        trimmedTZ,
 	}
 	if lists, err := st.ListLists(ctx); err == nil {
 		for _, l := range lists {
@@ -57,6 +72,13 @@ func loadDiffLookup(ctx context.Context, st *store.Store, tzName string) *diffLo
 	if tasks, err := st.ListTasks(ctx); err == nil {
 		for _, t := range tasks {
 			d.taskTitles[t.ID] = t.Title
+			if loadSubtasks {
+				if subs, sErr := st.ListSubtasks(ctx, t.ID); sErr == nil {
+					for _, sub := range subs {
+						d.subtaskTitles[sub.ID] = sub.Title
+					}
+				}
+			}
 		}
 	}
 	if tags, err := st.ListTags(ctx); err == nil {
@@ -81,11 +103,7 @@ func formatProposalItem(idx int, op store.ActionOp, eff store.ActionEffect, d *d
 	case store.OpCreateTask:
 		return formatCreateTaskItem(idx, op, d)
 	case store.OpQuickAdd:
-		details := []string{eff.Summary}
-		if op.ListID != nil && strings.TrimSpace(*op.ListID) != "" {
-			details = append(details, "清单: "+resolveDisplayName(*op.ListID, d.listNames, d.refNames))
-		}
-		return ProposalItemView{Index: idx, Op: op.Op, Badge: "快速新建", TargetTitle: strings.TrimSpace(op.RawText), Details: details}
+		return formatQuickAddItem(idx, op, d)
 	case store.OpUpdateTask:
 		return formatUpdateTaskItem(idx, op, eff, d)
 	case store.OpCompleteTask:
@@ -93,14 +111,51 @@ func formatProposalItem(idx int, op store.ActionOp, eff store.ActionEffect, d *d
 	case store.OpAddSubtasks:
 		return formatAddSubtasksItem(idx, op, d)
 	case store.OpSetSubtaskDone:
-		state := "完成"
-		if op.Done != nil && !*op.Done {
-			state = "未完成"
-		}
-		return ProposalItemView{Index: idx, Op: op.Op, Badge: "子任务状态", TargetTitle: op.SubtaskID, Details: []string{"设为" + state}}
+		return formatSetSubtaskDoneItem(idx, op, eff, d)
 	default:
 		return ProposalItemView{Index: idx, Op: op.Op, Badge: string(op.Op), TargetTitle: eff.TargetID, Details: []string{eff.Summary}}
 	}
+}
+
+func formatQuickAddItem(idx int, op store.ActionOp, d *diffLookup) ProposalItemView {
+	parsed := domain.ParseQuickAdd(op.RawText, time.Now().UnixMilli(), d.tzName)
+	target := strings.TrimSpace(parsed.Title)
+	if target == "" {
+		target = strings.TrimSpace(op.RawText)
+	}
+	if ref := strings.TrimSpace(op.Ref); ref != "" {
+		d.refNames[ref] = target
+	}
+	details := make([]string, 0, 5)
+	if op.ListID != nil && strings.TrimSpace(*op.ListID) != "" {
+		details = append(details, "清单: "+resolveDisplayName(*op.ListID, d.listNames, d.refNames))
+	}
+	if due := formatDueDetail(nil, parsed.DueAtMs, &parsed.DueAllDay, d.loc); due != "" {
+		details = append(details, "截止: "+due)
+	}
+	if parsed.Priority != domain.PriorityNone {
+		details = append(details, "优先级: "+priorityLabel(parsed.Priority))
+	}
+	if tagLine := formatTagList(parsed.TagNames, nil, d.tagNames); tagLine != "" {
+		details = append(details, "标签: "+tagLine)
+	}
+	if len(details) == 0 {
+		details = append(details, "解析自快速输入")
+	}
+	return ProposalItemView{Index: idx, Op: op.Op, Badge: "快速新建", TargetTitle: target, Details: details}
+}
+
+func formatSetSubtaskDoneItem(idx int, op store.ActionOp, eff store.ActionEffect, d *diffLookup) ProposalItemView {
+	target := resolveDisplayName(op.SubtaskID, d.subtaskTitles, d.refNames)
+	state := "完成"
+	if op.Done != nil && !*op.Done {
+		state = "未完成"
+	}
+	details := []string{"设为" + state}
+	if eff.Noop {
+		details = []string{"已处于" + state + "状态（无需变更）"}
+	}
+	return ProposalItemView{Index: idx, Op: op.Op, Badge: "子任务状态", TargetTitle: target, Details: details}
 }
 
 func formatCreateTaskItem(idx int, op store.ActionOp, d *diffLookup) ProposalItemView {
@@ -122,7 +177,7 @@ func formatCreateTaskItem(idx int, op store.ActionOp, d *diffLookup) ProposalIte
 		details = append(details, "优先级: "+priorityLabel(*op.Priority))
 	}
 	if op.RecurrenceRule != nil && strings.TrimSpace(*op.RecurrenceRule) != "" {
-		details = append(details, "重复: "+strings.TrimSpace(*op.RecurrenceRule))
+		details = append(details, "重复: "+formatRecurrenceDetail(*op.RecurrenceRule))
 	}
 	if tagLine := formatTagList(op.TagNames, op.TagIDs, d.tagNames); tagLine != "" {
 		details = append(details, "标签: "+tagLine)
@@ -189,7 +244,7 @@ func appendUpdatePlacementAndSchedule(
 			details = append(details, "清空重复规则")
 			warnings = append(warnings, "将清空任务现有重复规则")
 		} else {
-			details = append(details, "重复 → "+rule)
+			details = append(details, "重复 → "+formatRecurrenceDetail(rule))
 		}
 	}
 	return details, warnings
@@ -205,8 +260,8 @@ func appendUpdateMetaAndTags(
 	}
 	if op.Status != nil {
 		if *op.Status == domain.StatusWontDo {
-			details = append(details, "状态 → 不做了 (wont_do)")
-			warnings = append(warnings, "将标记任务为不做了 (wont_do)")
+			details = append(details, "状态 → 不做了")
+			warnings = append(warnings, "将标记任务为不做了")
 		} else {
 			details = append(details, "状态 → 待办")
 		}
@@ -218,10 +273,50 @@ func appendUpdateMetaAndTags(
 		details = append(details, "标签 → "+tagLine)
 	}
 	if op.Notes != nil {
-		details = append(details, "覆盖备注: "+truncateSnippet(strings.TrimSpace(*op.Notes), 80))
-		warnings = append(warnings, "将覆盖任务现有备注")
+		trimmed := strings.TrimSpace(*op.Notes)
+		if trimmed == "" {
+			details = append(details, "清空备注")
+			warnings = append(warnings, "将清空任务现有备注")
+		} else {
+			details = append(details, "覆盖备注: "+truncateSnippet(trimmed, 80))
+			warnings = append(warnings, "将覆盖任务现有备注")
+		}
 	}
 	return details, warnings
+}
+
+func formatRecurrenceDetail(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	r, err := domain.ParseRecurrence(trimmed)
+	if err != nil || r == nil {
+		return trimmed
+	}
+	unit := map[domain.RecurrenceFreq]string{
+		domain.FreqDaily:   "天",
+		domain.FreqWeekly:  "周",
+		domain.FreqMonthly: "月",
+		domain.FreqYearly:  "年",
+	}[r.Freq]
+	if unit == "" {
+		return trimmed
+	}
+	base := "每" + unit
+	if r.Interval > 1 {
+		base = fmt.Sprintf("每 %d %s", r.Interval, unit)
+	}
+	if len(r.Weekdays) > 0 {
+		names := []string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
+		days := make([]string, 0, len(r.Weekdays))
+		for _, wd := range r.Weekdays {
+			if wd >= 0 && wd < len(names) {
+				days = append(days, names[wd])
+			}
+		}
+		if len(days) > 0 {
+			base += "（" + strings.Join(days, "、") + "）"
+		}
+	}
+	return base
 }
 
 func formatDueDetail(dueDate *string, dueAtMs *int64, dueAllDay *bool, loc *time.Location) string {

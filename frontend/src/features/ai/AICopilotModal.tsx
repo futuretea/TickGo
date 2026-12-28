@@ -1,7 +1,8 @@
-import { useEffect, useId } from "react";
+import { useEffect, useId, useRef, type KeyboardEvent, type RefObject } from "react";
 import type { ConfigView, List, TaskView } from "../../generated/mygo";
 import { CloseIcon, SparklesIcon } from "../../components/Icons";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
+import { presetDisplayLabel } from "./aiDisplay";
 import {
   BreakdownTab,
   CaptureTab,
@@ -49,9 +50,6 @@ function ModalHeader({
   busy: boolean;
   onClose: () => void;
 }) {
-  const subtitle = config.enabled
-    ? `当前模型：${config.preset} / ${config.model || "未命名"}`
-    : "未启用 · 仅本地按需触发";
   return (
     <div className="mb-3 flex items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2.5">
@@ -59,17 +57,26 @@ function ModalHeader({
           <SparklesIcon className="h-4.5 w-4.5" />
         </span>
         <div className="min-w-0">
-          <h2 id={titleId} className="truncate text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
-            AI 副驾驶
+          <h2 id={titleId} className="truncate text-[15px] font-semibold tracking-tight text-balance text-[var(--text-primary)]">
+            AI 助手
           </h2>
-          <p className="truncate text-[11px] text-[var(--text-tertiary)]">{subtitle}</p>
+          <p className="truncate text-[11px] text-[var(--text-tertiary)]">
+            {config.enabled ? (
+              <>
+                当前模型：<span translate="no">{presetDisplayLabel(config.preset)}</span> ·{" "}
+                <span translate="no">{config.model || "未命名"}</span>
+              </>
+            ) : (
+              "未开启 · 仅本地按需触发"
+            )}
+          </p>
         </div>
       </div>
       <button
         type="button"
         disabled={busy}
         onClick={onClose}
-        aria-label="关闭 AI 副驾驶"
+        aria-label="关闭 AI 助手"
         className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg disabled:opacity-50"
       >
         <CloseIcon className="h-4 w-4" />
@@ -79,37 +86,76 @@ function ModalHeader({
 }
 
 function TabBar({
+  baseId,
   active,
+  pendingProposalTab,
   disabled,
   onChange,
 }: {
+  baseId: string;
   active: AITab;
+  pendingProposalTab: string | null;
   disabled: boolean;
   onChange: (tab: AITab) => void;
 }) {
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    const idx = TABS.findIndex((t) => t.id === active);
+    if (idx >= 0) {
+      tabRefs.current[idx]?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+    }
+  }, [active]);
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    const curIdx = TABS.findIndex((t) => t.id === active);
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % TABS.length;
+    else if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + TABS.length) % TABS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = TABS.length - 1;
+    if (nextIdx < 0) return;
+    e.preventDefault();
+    onChange(TABS[nextIdx].id);
+    tabRefs.current[nextIdx]?.focus();
+  };
+
   return (
     <div
       role="tablist"
       aria-label="AI 功能切换"
-      className="mb-4 flex flex-wrap gap-1 rounded-xl bg-[var(--bg-surface-muted)] p-1"
+      onKeyDown={handleKeyDown}
+      className="flex flex-nowrap gap-0.5 overflow-x-auto rounded-xl bg-[var(--bg-surface-muted)] p-1 sm:gap-1"
     >
-      {TABS.map((item) => {
+      {TABS.map((item, idx) => {
         const selected = active === item.id;
+        const hasPendingDot = pendingProposalTab === item.id && !selected;
         return (
           <button
             key={item.id}
+            ref={(el) => { tabRefs.current[idx] = el; }}
+            id={`${baseId}-tab-${item.id}`}
             type="button"
             role="tab"
             aria-selected={selected}
+            aria-controls={`${baseId}-panel-${item.id}`}
+            tabIndex={selected ? 0 : -1}
             disabled={disabled && !selected}
             onClick={() => onChange(item.id)}
-            className={`min-h-10 flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+            className={`relative flex min-h-10 flex-1 shrink-0 items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
               selected
                 ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-control)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
             }`}
           >
-            {item.label}
+            <span>{item.label}</span>
+            {hasPendingDot && (
+              <>
+                <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+                <span className="sr-only">（有待确认提案）</span>
+              </>
+            )}
           </button>
         );
       })}
@@ -117,15 +163,41 @@ function TabBar({
   );
 }
 
-function ModalStatusBanners({ err, notice }: { err: string | null; notice: string | null }) {
+function ModalStatusBanners({
+  err,
+  showSettingsLink,
+  notice,
+  showGoWorkflow,
+  busy,
+  onOpenSettings,
+  onGoWorkflow,
+}: {
+  err: string | null;
+  showSettingsLink: boolean;
+  notice: string | null;
+  showGoWorkflow: boolean;
+  busy: boolean;
+  onOpenSettings: () => void;
+  onGoWorkflow: () => void;
+}) {
   if (err) {
     return (
       <div
         role="alert"
         aria-live="assertive"
-        className="mb-3 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] p-3 text-xs text-[var(--status-danger-text)] break-words"
+        className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] p-3 text-xs text-[var(--status-danger-text)] break-words"
       >
-        {err}
+        <span className="min-w-0 flex-1">{err}</span>
+        {showSettingsLink && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onOpenSettings}
+            className="tg-btn-secondary min-h-10 shrink-0 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50"
+          >
+            前往模型设置
+          </button>
+        )}
       </div>
     );
   }
@@ -134,9 +206,19 @@ function ModalStatusBanners({ err, notice }: { err: string | null; notice: strin
     <div
       role="status"
       aria-live="polite"
-      className="mb-3 rounded-xl border border-emerald-500/30 bg-[var(--status-success-soft)] px-3 py-2 text-xs text-[var(--status-success-text)] break-words"
+      className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--status-success-soft)] px-3 py-2 text-xs text-[var(--status-success-text)] break-words"
     >
-      {notice}
+      <span className="min-w-0 flex-1">{notice}</span>
+      {showGoWorkflow && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onGoWorkflow}
+          className="tg-btn-secondary min-h-10 shrink-0 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50"
+        >
+          开始使用
+        </button>
+      )}
     </div>
   );
 }
@@ -144,69 +226,57 @@ function ModalStatusBanners({ err, notice }: { err: string | null; notice: strin
 function ActiveWorkflowTab({
   props,
   ctrl,
+  primaryFocusRef,
 }: {
   props: AICopilotModalProps;
   ctrl: ReturnType<typeof useAICopilotController>;
+  primaryFocusRef: RefObject<HTMLElement | null>;
 }) {
   const { drafts: d, runner: r } = ctrl;
   if (ctrl.tab === "capture") {
     return (
       <CaptureTab
-        rawText={d.captureText}
-        listId={d.captureListId}
-        lists={props.lists}
-        generating={r.generating}
-        onRawTextChange={d.setCaptureText}
-        onListIdChange={d.setCaptureListId}
-        onGenerate={ctrl.generateCapture}
-        onCancel={r.cancel}
+        rawText={d.captureText} listId={d.captureListId} lists={props.lists}
+        generating={r.generating} busy={ctrl.busy}
+        inputRef={primaryFocusRef as RefObject<HTMLTextAreaElement | null>}
+        onRawTextChange={d.setCaptureText} onListIdChange={d.setCaptureListId}
+        onGenerate={ctrl.generateCapture} onCancel={r.cancel}
       />
     );
   }
   if (ctrl.tab === "schedule") {
     return (
       <ScheduleTab
-        horizonDays={d.scheduleHorizon}
-        listId={d.scheduleListId}
-        goal={d.scheduleGoal}
-        lists={props.lists}
-        generating={r.generating}
-        onHorizonChange={d.setScheduleHorizon}
-        onListIdChange={d.setScheduleListId}
-        onGoalChange={d.setScheduleGoal}
-        onGenerate={ctrl.generateSchedule}
-        onCancel={r.cancel}
+        horizonDays={d.scheduleHorizon} listId={d.scheduleListId} goal={d.scheduleGoal}
+        lists={props.lists} tasks={props.tasks} generating={r.generating} busy={ctrl.busy}
+        inputRef={primaryFocusRef as RefObject<HTMLInputElement | null>}
+        onHorizonChange={d.setScheduleHorizon} onListIdChange={d.setScheduleListId}
+        onGoalChange={d.setScheduleGoal} onGenerate={ctrl.generateSchedule} onCancel={r.cancel}
       />
     );
   }
   if (ctrl.tab === "breakdown") {
     return (
       <BreakdownTab
-        taskId={d.breakdownTaskId}
-        extraContext={d.breakdownContext}
-        tasks={props.tasks}
-        fallbackTask={props.initialBreakdownTask}
-        generating={r.generating}
-        onTaskIdChange={d.setBreakdownTaskId}
-        onExtraContextChange={d.setBreakdownContext}
-        onGenerate={ctrl.generateBreakdown}
-        onCancel={r.cancel}
+        taskId={d.breakdownTaskId} extraContext={d.breakdownContext}
+        tasks={props.tasks} fallbackTask={props.initialBreakdownTask}
+        appliedFocusReady={ctrl.appliedFocusReady} generating={r.generating} busy={ctrl.busy}
+        selectRef={primaryFocusRef as RefObject<HTMLSelectElement | null>}
+        onTaskIdChange={d.setBreakdownTaskId} onExtraContextChange={d.setBreakdownContext}
+        onGenerate={ctrl.generateBreakdown} onCancel={r.cancel}
+        onGoCapture={() => ctrl.setTab("capture")} onStartFocus={props.onStartFocus}
+        onDismissFocusReady={() => ctrl.setAppliedFocusReady(null)}
       />
     );
   }
   return (
     <ReviewTab
-      days={d.reviewDays}
-      report={ctrl.reviewReport}
-      generating={r.generating}
-      applying={ctrl.mutations.mutating}
-      onDaysChange={d.setReviewDays}
-      onGenerate={ctrl.generateReview}
-      onCancel={r.cancel}
+      days={d.reviewDays} report={ctrl.reviewReport}
+      generating={r.generating} busy={ctrl.busy} applying={ctrl.mutations.mutating}
+      selectRef={primaryFocusRef as RefObject<HTMLSelectElement | null>}
+      onDaysChange={d.setReviewDays} onGenerate={ctrl.generateReview} onCancel={r.cancel}
       onApplySuggested={(p) => void ctrl.mutations.applyProposal(p)}
-      onDiscardSuggested={() =>
-        ctrl.setReviewReport((prev) => (prev ? { ...prev, suggestedProposal: undefined } : prev))
-      }
+      onDiscardSuggested={() => ctrl.setReviewReport((prev) => (prev ? { ...prev, suggestedProposal: undefined } : prev))}
     />
   );
 }
@@ -214,15 +284,18 @@ function ActiveWorkflowTab({
 function ActivePanel({
   props,
   ctrl,
+  primaryFocusRef,
 }: {
   props: AICopilotModalProps;
   ctrl: ReturnType<typeof useAICopilotController>;
+  primaryFocusRef: RefObject<HTMLElement | null>;
 }) {
   if (ctrl.tab === "settings") {
     return (
       <AISettingsTab
         config={props.config}
         busy={ctrl.busy}
+        saving={ctrl.mutations.savingConfig}
         testing={ctrl.runner.testing}
         fetchingModels={ctrl.runner.fetchingModels}
         onSave={ctrl.mutations.saveConfig}
@@ -233,14 +306,93 @@ function ActivePanel({
     );
   }
   if (!props.config.enabled) {
-    return <DisabledOnboarding onOpenSettings={() => ctrl.setTab("settings")} />;
+    return (
+      <DisabledOnboarding
+        ctaRef={primaryFocusRef as RefObject<HTMLButtonElement | null>}
+        onOpenSettings={() => ctrl.setTab("settings")}
+      />
+    );
   }
-  return <ActiveWorkflowTab props={props} ctrl={ctrl} />;
+  return <ActiveWorkflowTab props={props} ctrl={ctrl} primaryFocusRef={primaryFocusRef} />;
+}
+
+function ModalProposalSection({
+  props,
+  ctrl,
+}: {
+  props: AICopilotModalProps;
+  ctrl: ReturnType<typeof useAICopilotController>;
+}) {
+  const prop = ctrl.proposal;
+  if (!props.config.enabled || !prop || ctrl.runner.streaming) return null;
+  if (prop.kind !== ctrl.tab || ctrl.tab === "settings" || ctrl.tab === "review") return null;
+
+  const isBreakdown = prop.kind === "breakdown";
+  const boundTaskId = isBreakdown
+    ? (prop.plan.ops.find((op) => op.taskId)?.taskId ?? ctrl.drafts.breakdownTaskId)
+    : undefined;
+
+  const handleApplyAndFocus = async (taskId: string, minutes: number) => {
+    if (!props.onStartFocus) return;
+    if (await ctrl.mutations.applyProposal(prop)) {
+      await props.onStartFocus(taskId, minutes);
+    }
+  };
+
+  return (
+    <div className="mt-4">
+      <AIProposalPreview
+        proposal={prop}
+        applying={ctrl.mutations.mutating}
+        breakdownTaskId={boundTaskId}
+        onApply={() => void ctrl.mutations.applyProposal(prop)}
+        onDiscard={() => ctrl.setProposal(null)}
+        onStartFocus={props.onStartFocus}
+        onApplyAndStartFocus={isBreakdown && props.onStartFocus ? handleApplyAndFocus : undefined}
+      />
+    </div>
+  );
+}
+
+function ModalScrollBody({
+  props,
+  ctrl,
+  tabBaseId,
+  primaryFocusRef,
+}: {
+  props: AICopilotModalProps;
+  ctrl: ReturnType<typeof useAICopilotController>;
+  tabBaseId: string;
+  primaryFocusRef: RefObject<HTMLElement | null>;
+}) {
+  const showRecentBatches = (ctrl.tab !== "settings" && props.config.enabled) || Boolean(ctrl.history.undoConflict);
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5 sm:px-5 sm:py-4">
+      <div role="tabpanel" id={`${tabBaseId}-panel-${ctrl.tab}`} aria-labelledby={`${tabBaseId}-tab-${ctrl.tab}`}>
+        <ActivePanel props={props} ctrl={ctrl} primaryFocusRef={primaryFocusRef} />
+      </div>
+      {ctrl.runner.streaming && ctrl.tab !== "settings" && <AIStreamStatusPanel stream={ctrl.runner.stream} />}
+      <ModalProposalSection props={props} ctrl={ctrl} />
+      {showRecentBatches && (
+        <RecentBatchesStrip
+          batches={ctrl.history.batches}
+          tasks={props.tasks}
+          lists={props.lists}
+          busy={ctrl.busy}
+          undoConflict={ctrl.history.undoConflict}
+          onUndo={(id, force) => void ctrl.mutations.undoBatch(id, force)}
+          onDismissConflict={() => ctrl.history.setUndoConflict(null)}
+        />
+      )}
+    </div>
+  );
 }
 
 export function AICopilotModal(props: AICopilotModalProps) {
   const ctrl = useAICopilotController({
     open: props.open,
+    lists: props.lists,
+    tasks: props.tasks,
     initialTab: props.initialTab,
     initialBreakdownTask: props.initialBreakdownTask,
     onConfigChange: props.onConfigChange,
@@ -248,7 +400,9 @@ export function AICopilotModal(props: AICopilotModalProps) {
     client: props.client,
   });
   const titleId = useId();
-  const dialogRef = useDialogA11y(props.open, props.onClose, undefined, ctrl.busy);
+  const tabBaseId = useId();
+  const primaryFocusRef = useRef<HTMLElement | null>(null);
+  const dialogRef = useDialogA11y(props.open, props.onClose, primaryFocusRef, ctrl.busy);
 
   useEffect(() => {
     props.onBusyChange?.(props.open && ctrl.busy);
@@ -256,14 +410,12 @@ export function AICopilotModal(props: AICopilotModalProps) {
 
   if (!props.open) return null;
 
-  const showTopProposal = ctrl.proposal && ctrl.tab !== "settings" && ctrl.tab !== "review";
+  const pendingTab = props.config.enabled && ctrl.proposal ? ctrl.proposal.kind : null;
 
   return (
     <div
-      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] p-3 backdrop-blur-[2px] sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !ctrl.busy) props.onClose();
-      }}
+      className="safe-top safe-bottom fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] p-3 backdrop-blur-[2px] sm:p-4"
+      onClick={(e) => { if (e.target === e.currentTarget && !ctrl.busy) props.onClose(); }}
     >
       <div
         ref={dialogRef}
@@ -271,48 +423,28 @@ export function AICopilotModal(props: AICopilotModalProps) {
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="tg-panel-enter max-h-[90dvh] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] p-4 shadow-[var(--shadow-floating)] sm:p-5"
+        className="tg-panel-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] shadow-[var(--shadow-floating)]"
       >
-        <ModalHeader titleId={titleId} config={props.config} busy={ctrl.busy} onClose={props.onClose} />
-        <TabBar
-          active={ctrl.tab}
-          disabled={ctrl.busy}
-          onChange={(next) => {
-            ctrl.setTab(next);
-            ctrl.setErr(null);
-          }}
-        />
-        <ModalStatusBanners err={ctrl.err} notice={ctrl.notice} />
-        <ActivePanel props={props} ctrl={ctrl} />
-
-        {ctrl.runner.streaming && ctrl.tab !== "settings" && (
-          <AIStreamStatusPanel stream={ctrl.runner.stream} />
-        )}
-
-        {showTopProposal && ctrl.proposal && !ctrl.runner.generating && (
-          <div className="mt-4">
-            <AIProposalPreview
-              proposal={ctrl.proposal}
-              applying={ctrl.mutations.mutating}
-              breakdownTaskId={
-                ctrl.proposal.kind === "breakdown"
-                  ? (ctrl.proposal.plan.ops.find((op) => op.taskId)?.taskId ?? ctrl.drafts.breakdownTaskId)
-                  : undefined
-              }
-              onApply={() => void ctrl.mutations.applyProposal(ctrl.proposal!)}
-              onDiscard={() => ctrl.setProposal(null)}
-              onStartFocus={props.onStartFocus}
-            />
-          </div>
-        )}
-
-        <RecentBatchesStrip
-          batches={ctrl.history.batches}
-          busy={ctrl.busy}
-          undoConflict={ctrl.history.undoConflict}
-          onUndo={(id, force) => void ctrl.mutations.undoBatch(id, force)}
-          onDismissConflict={() => ctrl.history.setUndoConflict(null)}
-        />
+        <div className="shrink-0 border-b border-[var(--border-subtle)] px-4 pt-4 pb-3 sm:px-5 sm:pt-5">
+          <ModalHeader titleId={titleId} config={props.config} busy={ctrl.busy} onClose={props.onClose} />
+          <TabBar
+            baseId={tabBaseId}
+            active={ctrl.tab}
+            pendingProposalTab={pendingTab}
+            disabled={ctrl.busy}
+            onChange={(next) => { ctrl.setTab(next); ctrl.clearErr(); }}
+          />
+          <ModalStatusBanners
+            err={ctrl.err}
+            showSettingsLink={ctrl.errNeedsSettings && ctrl.tab !== "settings"}
+            notice={ctrl.notice}
+            showGoWorkflow={ctrl.noticeAction === "go_workflow" && ctrl.tab === "settings"}
+            busy={ctrl.busy}
+            onOpenSettings={() => { ctrl.setTab("settings"); ctrl.clearErr(); }}
+            onGoWorkflow={() => { ctrl.setTab("capture"); ctrl.clearNotice(); }}
+          />
+        </div>
+        <ModalScrollBody props={props} ctrl={ctrl} tabBaseId={tabBaseId} primaryFocusRef={primaryFocusRef} />
       </div>
     </div>
   );

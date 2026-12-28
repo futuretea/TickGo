@@ -22,15 +22,32 @@ function isTopmostDialog(token: symbol): boolean {
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
+  "summary",
   'input:not([disabled]):not([type="hidden"])',
   "select:not([disabled])",
   "textarea:not([disabled])",
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
+function isHiddenOrCollapsed(el: HTMLElement, container: HTMLElement): boolean {
+  let cur: HTMLElement | null = el;
+  while (cur && cur !== container) {
+    if (cur.hasAttribute("hidden") || cur.hasAttribute("inert") || cur.getAttribute("aria-hidden") === "true") {
+      return true;
+    }
+    const parent: HTMLElement | null = cur.parentElement;
+    if (parent && parent.tagName === "DETAILS" && !(parent as HTMLDetailsElement).open) {
+      const firstSummary = Array.from(parent.children).find((child) => child.tagName === "SUMMARY");
+      if (cur !== firstSummary) return true;
+    }
+    cur = parent;
+  }
+  return false;
+}
+
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => !el.hasAttribute("aria-hidden") && el.getAttribute("tabindex") !== "-1"
+    (el) => el.getAttribute("tabindex") !== "-1" && !isHiddenOrCollapsed(el, container)
   );
 }
 
