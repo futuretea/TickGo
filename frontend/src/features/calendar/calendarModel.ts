@@ -1,5 +1,6 @@
 import type { TaskUpdateInput, TaskView } from "../../generated/mygo";
-import { dateInputToMs, msToDateInput } from "../../lib/date";
+import { dateInputToMs } from "../../lib/date";
+import { buildTimeBlockPatch, getTaskScheduleDateKey, hasTimeBlock } from "./timeBlockModel";
 
 export interface CalendarCell {
   dateKey: string;
@@ -119,12 +120,11 @@ export function bucketTasksByDate(tasks: TaskView[], todayKey: string): Calendar
   const unscheduled: TaskView[] = [];
 
   for (const task of tasks) {
-    if (!task.dueAtMs) {
+    const key = getTaskScheduleDateKey(task);
+    if (!key) {
       if (task.status === "todo") unscheduled.push(task);
       continue;
     }
-    const key = msToDateInput(task.dueAtMs);
-    if (!key) continue;
     const list = byDate.get(key);
     if (list) list.push(task);
     else byDate.set(key, [task]);
@@ -140,13 +140,18 @@ export function bucketTasksByDate(tasks: TaskView[], todayKey: string): Calendar
   return { byDate, overdue, unscheduled };
 }
 
-/** Builds a reschedule patch preserving local time-of-day for timed tasks; returns null for invalid dates. */
+/** Builds a reschedule patch preserving local time-of-day (and time-block duration) for timed tasks; returns null for invalid dates. */
 export function buildReschedulePatch(
-  task: Pick<TaskView, "dueAtMs" | "dueAllDay">,
+  task: Pick<TaskView, "dueAtMs" | "dueAllDay" | "startAtMs" | "durationMin">,
   targetDateKey: string
 ): TaskUpdateInput | null {
   const parsed = parseDateKey(targetDateKey);
   if (!parsed) return null;
+
+  if (hasTimeBlock(task) && task.startAtMs) {
+    const orig = new Date(task.startAtMs);
+    return buildTimeBlockPatch(targetDateKey, orig.getHours(), orig.getMinutes(), task.durationMin);
+  }
 
   if (!task.dueAllDay && task.dueAtMs) {
     const orig = new Date(task.dueAtMs);

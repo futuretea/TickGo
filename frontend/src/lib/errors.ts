@@ -1,5 +1,10 @@
 /** Translates common raw English backend validation and AI provider errors into crisp Chinese UI copy. */
 const ERROR_PATTERNS: Array<[RegExp, string]> = [
+  // Specific backup snapshot patterns MUST precede generic AI / domain validation rules.
+  [/unsupported snapshot version/i, "备份文件版本不受支持，请使用当前版本 TickGo 导出的 JSON 备份"],
+  [/snapshot exceeds \d+ bytes/i, "备份文件超出 32 MB 体积上限，未对现有数据做任何修改"],
+  [/invalid backup snapshot/i, "备份文件格式无效或已损坏，未对现有数据做任何修改"],
+
   // Specific AI provider / HTTP / policy patterns MUST come before generic record not-found patterns.
   [/unsupported or forbidden action op/i, "已拦截不允许的操作（AI 助手禁止执行删除任务等破坏性变更）"],
   [/ops cannot be empty/i, "模型未生成可执行的任务变更，请补充更具体的描述后重试"],
@@ -31,6 +36,7 @@ const ERROR_PATTERNS: Array<[RegExp, string]> = [
   [/subtask title cannot be empty/i, "子任务内容不能为空"],
   [/invalid priority/i, "优先级取值无效"],
   [/invalid recurrence/i, "重复规则格式无效"],
+  [/durationMin must be between|durationMin cannot be set without startAtMs|startAtMs must be positive/i, "时间块时段设置无效（时长需在 15–720 分钟之间）"],
   [/(?:^|[\s:])(?:task|list|tag|subtask|action batch|batch)\b[^\n]*not found|^not found$/i, "目标记录不存在或已被删除"],
 ];
 

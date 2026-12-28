@@ -296,6 +296,8 @@ func classifyError(err error) *cliError {
 		return &cliError{exitCode: exitUsage, code: "forbidden_action", message: err.Error(), hint: "Permanent deletion ops are forbidden; use non-destructive batch ops or `tickgo batch undo`."}
 	case errors.Is(err, store.ErrActionValidation):
 		return &cliError{exitCode: exitUsage, code: "validation_error", message: err.Error()}
+	case errors.Is(err, store.ErrInvalidSnapshot):
+		return &cliError{exitCode: exitUsage, code: "invalid_snapshot", message: err.Error()}
 	case errors.Is(err, store.ErrBatchAlreadyUndone):
 		return &cliError{exitCode: exitConflict, code: "already_undone", message: err.Error()}
 	case errors.Is(err, store.ErrNoUndoableBatch), errors.Is(err, store.ErrBatchNotFound):

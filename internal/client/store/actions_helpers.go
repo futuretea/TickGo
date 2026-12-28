@@ -169,6 +169,8 @@ func applyBatchSchedulePatch(task *domain.Task, op ActionOp, tzName string) erro
 	if op.ClearDue {
 		task.DueAtMs = nil
 		task.DueAllDay = false
+		task.StartAtMs = nil
+		task.DurationMin = 0
 	} else if op.DueDate != nil || op.DueAtMs != nil {
 		ms, allDay, err := resolveDueValues(op, tzName)
 		if err != nil {
@@ -177,8 +179,14 @@ func applyBatchSchedulePatch(task *domain.Task, op ActionOp, tzName string) erro
 		task.DueAtMs = ms
 		task.DueAllDay = allDay
 		task.DueTZ = tzName
+		task.StartAtMs = nil
+		task.DurationMin = 0
 	} else if op.DueAllDay != nil {
 		task.DueAllDay = *op.DueAllDay
+		if *op.DueAllDay {
+			task.StartAtMs = nil
+			task.DurationMin = 0
+		}
 	}
 	if op.RecurrenceRule != nil {
 		recur, err := validateOptionalRecurrence(op.RecurrenceRule)

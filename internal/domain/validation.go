@@ -65,6 +65,18 @@ func EndOfDayMs(nowMs int64, tzName string, addDays int) int64 {
 	return nextMidnight.UnixMilli() - 1
 }
 
+// TimeBlockDueAtMs returns the effective due timestamp for a time block, capped at the
+// last millisecond (23:59:59.999) of the block's start calendar day in tzName so blocks
+// ending at midnight stay on the same day across Today/Next7 queries and due badges.
+func TimeBlockDueAtMs(startAtMs int64, durationMin int, tzName string) int64 {
+	endMs := startAtMs + int64(durationMin)*60_000
+	dayEnd := EndOfDayMs(startAtMs, tzName, 0)
+	if endMs > dayEnd {
+		return dayEnd
+	}
+	return endMs
+}
+
 // ParseLocalDueInput parses a local calendar date ("YYYY-MM-DD") or date-time
 // ("YYYY-MM-DD HH:MM" / "YYYY-MM-DDTHH:MM") in tzName into Unix milliseconds and all-day flag.
 func ParseLocalDueInput(raw, tzName string) (dueAtMs int64, allDay bool, err error) {

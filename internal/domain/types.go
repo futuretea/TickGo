@@ -102,6 +102,15 @@ type List struct {
 	SyncEnvelope
 }
 
+const (
+	// MinTimeBlockMinutes is the shortest allowed calendar time-block duration.
+	MinTimeBlockMinutes = 15
+	// MaxTimeBlockMinutes is the longest allowed single-day calendar time-block duration (12 hours).
+	MaxTimeBlockMinutes = 720
+	// DefaultTimeBlockMinutes is the default duration applied when scheduling a time block.
+	DefaultTimeBlockMinutes = 60
+)
+
 // Task is the primary todo entity.
 type Task struct {
 	ID             string     `json:"id"`
@@ -113,12 +122,31 @@ type Task struct {
 	DueAtMs        *int64     `json:"dueAtMs,omitempty"`
 	DueAllDay      bool       `json:"dueAllDay"`
 	DueTZ          string     `json:"dueTz,omitempty"`
+	StartAtMs      *int64     `json:"startAtMs,omitempty"`
+	DurationMin    int        `json:"durationMin,omitempty"`
 	RemindAtMs     *int64     `json:"remindAtMs,omitempty"`
 	RecurrenceRule string     `json:"recurrenceRule,omitempty"`
 	CompletedAtMs  *int64     `json:"completedAtMs,omitempty"`
 	SortOrder      int64      `json:"sortOrder"`
 	CreatedAtMs    int64      `json:"createdAtMs"`
 	SyncEnvelope
+}
+
+// ValidateTimeBlock checks that optional time-block fields form a valid pair.
+func ValidateTimeBlock(startAtMs *int64, durationMin int) error {
+	if startAtMs == nil {
+		if durationMin != 0 {
+			return errors.New("durationMin cannot be set without startAtMs")
+		}
+		return nil
+	}
+	if *startAtMs <= 0 {
+		return errors.New("startAtMs must be positive")
+	}
+	if durationMin < MinTimeBlockMinutes || durationMin > MaxTimeBlockMinutes {
+		return errors.New("durationMin must be between 15 and 720 minutes")
+	}
+	return nil
 }
 
 // ValidateTaskTitle checks and normalizes a task title.

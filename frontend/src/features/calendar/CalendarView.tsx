@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { List, Status as SyncStatus, TaskUpdateInput, TaskView } from "../../generated/mygo";
-import { ChevronLeftIcon, ChevronRightIcon, MenuIcon, PlusIcon } from "../../components/Icons";
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, MenuIcon, PlusIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
 import { SlidingPill } from "../../components/SlidingIndicator";
 import { useAnimateOnKeyChange, useSlidingIndicator } from "../../hooks/useSlidingIndicator";
-import { dateInputToMs, msToDateInput } from "../../lib/date";
+import { dateInputToMs } from "../../lib/date";
 import { preventIMEFormSubmit } from "../../lib/keyboard";
 import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 import {
@@ -21,6 +21,15 @@ import {
   toDateKey,
 } from "./calendarModel";
 import { MonthGrid } from "./MonthGrid";
+import {
+  buildDemoteToAllDayPatch,
+  buildTimeBlockPatch,
+  DEFAULT_TIME_BLOCK_MINUTES,
+  formatClockHM,
+  getTaskScheduleDateKey,
+  hasTimeBlock,
+  type SelectedTimeSlot,
+} from "./timeBlockModel";
 import { UnscheduledDrawer } from "./UnscheduledDrawer";
 import { WeekGrid } from "./WeekGrid";
 
@@ -38,7 +47,12 @@ interface CalendarViewProps {
   onToggleComplete: (id: string) => Promise<void>;
   onToggleIncludeCompleted: () => void;
   onRescheduleTask: (id: string, patch: TaskUpdateInput) => Promise<boolean>;
-  onQuickAddToDate: (rawText: string, dueAtMs: number, listId?: string) => Promise<boolean>;
+  onQuickAddToDate: (
+    rawText: string,
+    dueAtMs: number,
+    listId?: string,
+    timeBlock?: { startAtMs: number; durationMin: number }
+  ) => Promise<boolean>;
   onOpenMobileDrawer: () => void;
   onOpenSync: () => void;
 }
@@ -194,22 +208,58 @@ function CalendarHeader({
   );
 }
 
+function QuickAddPreviewChips({ draft }: { draft: string }) {
+  const parsed = parseQuickAddPreview(draft);
+  if (!parsed.priorityLabel && !parsed.dueLabel && parsed.tags.length === 0) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1 text-[11px] text-[var(--text-secondary)]">
+      <span className="text-[var(--text-tertiary)]">识别：</span>
+      {parsed.priorityLabel && <span className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-primary)]">{parsed.priorityLabel}</span>}
+      {parsed.dueLabel && <span className="tg-chip-enter rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">{parsed.dueLabel}</span>}
+      {parsed.tags.map((t, idx) => (
+        <span key={idx} className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">#{t}</span>
+      ))}
+    </div>
+  );
+}
+
+function resolveQuickAddSlotTarget(
+  selectedDateKey: string,
+  selectedDateLabel: string,
+  selectedSlot: SelectedTimeSlot | null
+) {
+  const activeSlot = selectedSlot && selectedSlot.dateKey === selectedDateKey ? selectedSlot : null;
+  const targetLabel = activeSlot
+    ? `${selectedDateLabel} ${formatClockHM(activeSlot.hour, activeSlot.minute)} (1小时)`
+    : selectedDateLabel;
+  const slotPatch = activeSlot
+    ? buildTimeBlockPatch(activeSlot.dateKey, activeSlot.hour, activeSlot.minute, DEFAULT_TIME_BLOCK_MINUTES)
+    : null;
+  const timeBlock =
+    slotPatch?.startAtMs && slotPatch.durationMin
+      ? { startAtMs: slotPatch.startAtMs, durationMin: slotPatch.durationMin }
+      : undefined;
+  return { activeSlot, targetLabel, slotDueMs: slotPatch?.dueAtMs, timeBlock };
+}
+
 function SelectedDateQuickAddBar({
   selectedDateKey,
   selectedDateLabel,
+  selectedSlot,
   targetListId,
+  onClearSlot,
   onQuickAddToDate,
 }: {
   selectedDateKey: string;
   selectedDateLabel: string;
+  selectedSlot: SelectedTimeSlot | null;
   targetListId?: string;
-  onQuickAddToDate: (rawText: string, dueAtMs: number, listId?: string) => Promise<boolean>;
+  onClearSlot: () => void;
+  onQuickAddToDate: CalendarViewProps["onQuickAddToDate"];
 }) {
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
-
-  const parsed = parseQuickAddPreview(draft);
-  const hasPreview = Boolean(parsed.priorityLabel || parsed.dueLabel || parsed.tags.length > 0);
+  const target = resolveQuickAddSlotTarget(selectedDateKey, selectedDateLabel, selectedSlot);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -218,7 +268,10 @@ function SelectedDateQuickAddBar({
     if (!trimmed || !dueMs || submitting) return;
     setSubmitting(true);
     try {
-      if (await onQuickAddToDate(trimmed, dueMs, targetListId)) setDraft("");
+      const ok = target.timeBlock
+        ? await onQuickAddToDate(trimmed, target.slotDueMs ?? dueMs, targetListId, target.timeBlock)
+        : await onQuickAddToDate(trimmed, dueMs, targetListId);
+      if (ok) setDraft("");
     } finally {
       setSubmitting(false);
     }
@@ -228,16 +281,23 @@ function SelectedDateQuickAddBar({
     <form onSubmit={handleSubmit} className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 md:px-6">
       <div className="flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 py-1 transition-[border-color,background-color,box-shadow] focus-within:border-[var(--accent-focus)] focus-within:bg-[var(--bg-surface)] focus-within:ring-2 focus-within:ring-[var(--accent-soft-hover)]">
         <PlusIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
-        <span className="hidden shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-text)] sm:inline">{selectedDateLabel}</span>
+        <span className={`${target.activeSlot ? "inline-flex" : "hidden sm:inline-flex"} shrink-0 items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-text)]`}>
+          <span>{target.targetLabel}</span>
+          {target.activeSlot && (
+            <button type="button" onClick={onClearSlot} aria-label="取消选中时段" className="flex min-h-10 min-w-10 items-center justify-center rounded hover:bg-[var(--accent-soft-hover)] sm:min-h-6 sm:min-w-6">
+              <CloseIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </span>
         <input
           type="text"
           name="calendarQuickAdd"
           autoComplete="off"
-          aria-label={`添加任务到${selectedDateLabel}`}
+          aria-label={`添加任务到${target.targetLabel}`}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={preventIMEFormSubmit}
-          placeholder={`添加到 ${selectedDateLabel}（支持 !高 #标签）…`}
+          placeholder={`添加到 ${target.targetLabel}（支持 !高 #标签）…`}
           className="min-h-10 min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
         />
         {draft.trim().length > 0 && (
@@ -246,16 +306,7 @@ function SelectedDateQuickAddBar({
           </button>
         )}
       </div>
-      {hasPreview && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1 text-[11px] text-[var(--text-secondary)]">
-          <span className="text-[var(--text-tertiary)]">识别：</span>
-          {parsed.priorityLabel && <span className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-primary)]">{parsed.priorityLabel}</span>}
-          {parsed.dueLabel && <span className="tg-chip-enter rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">{parsed.dueLabel}</span>}
-          {parsed.tags.map((t, idx) => (
-            <span key={idx} className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">#{t}</span>
-          ))}
-        </div>
-      )}
+      <QuickAddPreviewChips draft={draft} />
     </form>
   );
 }
@@ -267,17 +318,34 @@ function resolveListFilter(listFilter: string, lists: List[]): { effectiveFilter
   return { effectiveFilter, targetListId };
 }
 
-function resolveDateDropPatch(tasks: TaskView[], taskId: string, targetDateKey: string): TaskUpdateInput | null {
+function resolveDateDropPatch(tasks: TaskView[], taskId: string, targetDateKey: string, demoteTimeBlock = false): TaskUpdateInput | null {
   const task = tasks.find((t) => t.id === taskId);
   if (!task) return null;
-  if (task.dueAtMs && msToDateInput(task.dueAtMs) === targetDateKey) return null;
+  if (demoteTimeBlock && hasTimeBlock(task)) {
+    return buildDemoteToAllDayPatch(targetDateKey);
+  }
+  const currentKey = getTaskScheduleDateKey(task);
+  if (currentKey && currentKey === targetDateKey) return null;
   return buildReschedulePatch(task, targetDateKey);
+}
+
+function resolveSlotDropPatch(tasks: TaskView[], taskId: string, targetDateKey: string, hour: number, minute: number): TaskUpdateInput | null {
+  const task = tasks.find((t) => t.id === taskId);
+  if (!task) return null;
+  const dur = hasTimeBlock(task) ? task.durationMin : DEFAULT_TIME_BLOCK_MINUTES;
+  const patch = buildTimeBlockPatch(targetDateKey, hour, minute, dur);
+  if (!patch) return null;
+  if (hasTimeBlock(task) && task.startAtMs === patch.startAtMs && task.durationMin === patch.durationMin) {
+    return null;
+  }
+  return patch;
 }
 
 function useCalendarController(props: CalendarViewProps) {
   const todayKey = useMemo(() => props.initialDateKey ?? toDateKey(new Date()), [props.initialDateKey]);
   const [scale, setScale] = useState<CalendarScale>("month");
   const [selectedDateKey, setSelectedDateKey] = useState(todayKey);
+  const [selectedSlot, setSelectedSlot] = useState<SelectedTimeSlot | null>(null);
   const [listFilter, setListFilter] = useState("all");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [expandedDayOpen, setExpandedDayOpen] = useState(false);
@@ -297,22 +365,47 @@ function useCalendarController(props: CalendarViewProps) {
   const monthCells = useMemo(() => buildMonthCells(selectedDateKey, todayKey), [selectedDateKey, todayKey]);
   const weekCells = useMemo(() => buildWeekCells(selectedDateKey, todayKey), [selectedDateKey, todayKey]);
 
-  const rescheduleToDate = (taskId: string, targetDateKey: string) => {
-    const patch = resolveDateDropPatch(props.tasks, taskId, targetDateKey);
+  const rescheduleToDate = (taskId: string, targetDateKey: string, demoteTimeBlock = false) => {
+    const patch = resolveDateDropPatch(props.tasks, taskId, targetDateKey, demoteTimeBlock);
+    if (patch) void props.onRescheduleTask(taskId, patch);
+  };
+
+  const rescheduleToSlot = (taskId: string, targetDateKey: string, hour: number, minute: number) => {
+    const patch = resolveSlotDropPatch(props.tasks, taskId, targetDateKey, hour, minute);
     if (patch) void props.onRescheduleTask(taskId, patch);
   };
 
   const clearTaskDue = (taskId: string) => {
     const task = props.tasks.find((t) => t.id === taskId);
-    if (task?.dueAtMs) void props.onRescheduleTask(taskId, { clearDue: true });
+    if (task?.dueAtMs || hasTimeBlock(task ?? {})) void props.onRescheduleTask(taskId, { clearDue: true });
   };
 
   return {
-    todayKey, scale, setScale, selectedDateKey, setSelectedDateKey,
+    todayKey, scale, setScale, selectedDateKey, setSelectedDateKey, selectedSlot, setSelectedSlot,
     effectiveFilter, setListFilter, targetListId, drawerOpen, setDrawerOpen,
     expandedDayOpen, setExpandedDayOpen, draggingId, setDraggingId,
     dragOverDateKey, setDragOverDateKey, unscheduleDragOver, setUnscheduleDragOver,
-    listMap, buckets, monthCells, weekCells, rescheduleToDate, clearTaskDue,
+    listMap, buckets, monthCells, weekCells, rescheduleToDate, rescheduleToSlot, clearTaskDue,
+  };
+}
+
+function buildCalendarGridShared(
+  c: ReturnType<typeof useCalendarController>,
+  props: CalendarViewProps,
+  selectedDateLabel: string,
+  clearDrag: () => void
+) {
+  return {
+    byDate: c.buckets.byDate, listMap: c.listMap, selectedDateKey: c.selectedDateKey, selectedDateLabel,
+    selectedTaskId: props.selectedTaskId, completingIds: props.completingIds, todayKey: c.todayKey, dragOverDateKey: c.dragOverDateKey,
+    draggingId: c.draggingId,
+    isDraggingAny: c.draggingId !== null,
+    onSelectDate: (key: string) => { c.setSelectedDateKey(key); c.setSelectedSlot(null); c.setExpandedDayOpen(false); },
+    onSelectTask: props.onSelectTask, onToggleComplete: props.onToggleComplete,
+    onDragStartTask: c.setDraggingId, onDragEndTask: clearDrag,
+    onDragOverDate: c.setDragOverDateKey,
+    onDragLeaveDate: (key: string) => c.setDragOverDateKey((cur) => (cur === key ? null : cur)),
+    onDropOnDate: (taskId: string, key: string) => { clearDrag(); c.rescheduleToDate(taskId, key, c.scale === "week"); },
   };
 }
 
@@ -323,23 +416,17 @@ export function CalendarView(props: CalendarViewProps) {
   const clearDrag = () => { c.setDraggingId(null); c.setDragOverDateKey(null); c.setUnscheduleDragOver(false); };
   const shiftPeriod = (delta: number) => {
     c.setExpandedDayOpen(false);
+    c.setSelectedSlot(null);
     c.setSelectedDateKey((cur) => (c.scale === "month" ? shiftMonthAnchor(cur, delta, c.todayKey) : shiftDateKey(cur, delta * 7)));
   };
 
   const scaleAnimated = useAnimateOnKeyChange(c.scale);
-  const gridShared = {
-    byDate: c.buckets.byDate, listMap: c.listMap, selectedDateKey: c.selectedDateKey, selectedDateLabel,
-    selectedTaskId: props.selectedTaskId, completingIds: props.completingIds, todayKey: c.todayKey, dragOverDateKey: c.dragOverDateKey,
-    draggingId: c.draggingId,
-    isDraggingAny: c.draggingId !== null,
-    onSelectDate: (key: string) => { c.setSelectedDateKey(key); c.setExpandedDayOpen(false); },
-    onSelectTask: props.onSelectTask, onToggleComplete: props.onToggleComplete,
-    onDragStartTask: c.setDraggingId, onDragEndTask: clearDrag,
-    onDragOverDate: c.setDragOverDateKey,
-    onDragLeaveDate: (key: string) => c.setDragOverDateKey((cur) => (cur === key ? null : cur)),
-    onDropOnDate: (taskId: string, key: string) => { clearDrag(); c.rescheduleToDate(taskId, key); },
-  };
+  const gridShared = buildCalendarGridShared(c, props, selectedDateLabel, clearDrag);
   const todayDate = parseDateKey(c.todayKey) ?? undefined;
+  const activeSlot = c.selectedSlot && c.selectedSlot.dateKey === c.selectedDateKey ? c.selectedSlot : null;
+  const drawerTargetLabel = activeSlot
+    ? `${selectedDateLabel} ${formatClockHM(activeSlot.hour, activeSlot.minute)}`
+    : selectedDateLabel;
 
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
@@ -348,28 +435,39 @@ export function CalendarView(props: CalendarViewProps) {
         includeCompleted={props.includeCompleted} pendingCount={c.buckets.overdue.length + c.buckets.unscheduled.length}
         drawerOpen={c.drawerOpen} syncStatus={props.syncStatus}
         onPrev={() => shiftPeriod(-1)} onNext={() => shiftPeriod(1)}
-        onGoToday={() => { c.setSelectedDateKey(c.todayKey); c.setExpandedDayOpen(false); }}
-        onScaleChange={c.setScale} onFilterChange={c.setListFilter}
+        onGoToday={() => { c.setSelectedDateKey(c.todayKey); c.setSelectedSlot(null); c.setExpandedDayOpen(false); }}
+        onScaleChange={(next) => { c.setScale(next); if (next === "month") c.setSelectedSlot(null); }}
+        onFilterChange={c.setListFilter}
         onToggleCompleted={props.onToggleIncludeCompleted} onToggleDrawer={() => c.setDrawerOpen((v) => !v)}
         onOpenMobileDrawer={props.onOpenMobileDrawer} onOpenSync={props.onOpenSync}
       />
-      <SelectedDateQuickAddBar selectedDateKey={c.selectedDateKey} selectedDateLabel={selectedDateLabel} targetListId={c.targetListId} onQuickAddToDate={props.onQuickAddToDate} />
+      <SelectedDateQuickAddBar
+        selectedDateKey={c.selectedDateKey} selectedDateLabel={selectedDateLabel} selectedSlot={c.selectedSlot}
+        targetListId={c.targetListId} onClearSlot={() => c.setSelectedSlot(null)} onQuickAddToDate={props.onQuickAddToDate}
+      />
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden xl:flex-row">
         <div key={c.scale} className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${scaleAnimated ? "tg-view-enter" : ""}`}>
           {c.scale === "month" ? (
             <MonthGrid {...gridShared} cells={c.monthCells} expandedDayOpen={c.expandedDayOpen} onExpandDay={(key) => { c.setSelectedDateKey(key); c.setExpandedDayOpen(true); }} onCloseExpandedDay={() => c.setExpandedDayOpen(false)} />
           ) : (
-            <WeekGrid {...gridShared} cells={c.weekCells} />
+            <WeekGrid
+              {...gridShared} cells={c.weekCells} selectedSlot={c.selectedSlot}
+              onSelectSlot={(slot) => { c.setSelectedDateKey(slot.dateKey); c.setSelectedSlot(slot); }}
+              onDropOnTimeSlot={(taskId, key, hour, minute) => { clearDrag(); c.rescheduleToSlot(taskId, key, hour, minute); }}
+            />
           )}
         </div>
         <UnscheduledDrawer
           open={c.drawerOpen} overdue={c.buckets.overdue} unscheduled={c.buckets.unscheduled}
-          listMap={c.listMap} selectedTaskId={props.selectedTaskId} selectedDateLabel={selectedDateLabel}
+          listMap={c.listMap} selectedTaskId={props.selectedTaskId} selectedDateLabel={drawerTargetLabel}
           todayDate={todayDate} draggingId={c.draggingId} isUnscheduleDragOver={c.unscheduleDragOver}
           onDragStartTask={c.setDraggingId} onDragEndTask={clearDrag}
           onUnscheduleDragOver={() => c.setUnscheduleDragOver(true)} onUnscheduleDragLeave={() => c.setUnscheduleDragOver(false)}
           onDropToUnschedule={(taskId) => { clearDrag(); c.clearTaskDue(taskId); }} onSelectTask={props.onSelectTask}
-          onScheduleToSelected={(task) => c.rescheduleToDate(task.id, c.selectedDateKey)}
+          onScheduleToSelected={(task) => {
+            if (activeSlot) c.rescheduleToSlot(task.id, activeSlot.dateKey, activeSlot.hour, activeSlot.minute);
+            else c.rescheduleToDate(task.id, c.selectedDateKey);
+          }}
           onClose={() => c.setDrawerOpen(false)}
         />
       </div>

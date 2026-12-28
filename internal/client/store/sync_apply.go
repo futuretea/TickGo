@@ -340,6 +340,36 @@ func applyRemoteTagTx(tx *sqlite.Tx, c syncproto.ChangeRecord) (bool, error) {
 	return err == nil, err
 }
 
+func normalizeRemoteTaskTimeBlock(item *domain.Task) {
+	if item.StartAtMs == nil || *item.StartAtMs <= 0 {
+		item.StartAtMs = nil
+		item.DurationMin = 0
+		return
+	}
+	if item.DurationMin < domain.MinTimeBlockMinutes || item.DurationMin > domain.MaxTimeBlockMinutes {
+		item.DurationMin = domain.DefaultTimeBlockMinutes
+	}
+	item.DueAllDay = false
+	if item.DueAtMs == nil {
+		endMs := domain.TimeBlockDueAtMs(*item.StartAtMs, item.DurationMin, item.DueTZ)
+		item.DueAtMs = &endMs
+	}
+}
+
+func resolveRemoteTaskListIDTx(tx *sqlite.Tx, listID *string) (*string, error) {
+	if listID == nil || *listID == "" {
+		return nil, nil
+	}
+	lRows, err := tx.Query(`SELECT 1 FROM lists WHERE id = ?`, *listID)
+	if err != nil {
+		return nil, err
+	}
+	if len(lRows.Values) == 0 {
+		return nil, nil
+	}
+	return listID, nil
+}
+
 func applyRemoteTaskTx(tx *sqlite.Tx, c syncproto.ChangeRecord) (bool, error) {
 	ok, err := shouldApplyRemoteTx(tx, "tasks", "id = ?", []any{c.EntityID}, c.UpdatedAtMs, c.UpdatedByDevice)
 	if err != nil || !ok {
@@ -355,32 +385,31 @@ func applyRemoteTaskTx(tx *sqlite.Tx, c syncproto.ChangeRecord) (bool, error) {
 	if item.Status == "" {
 		item.Status = domain.StatusTodo
 	}
-	if item.ListID != nil && *item.ListID != "" {
-		lRows, err := tx.Query(`SELECT 1 FROM lists WHERE id = ?`, *item.ListID)
-		if err != nil {
-			return false, err
-		}
-		if len(lRows.Values) == 0 {
-			item.ListID = nil
-		}
+	item.ListID, err = resolveRemoteTaskListIDTx(tx, item.ListID)
+	if err != nil {
+		return false, err
 	}
+	normalizeRemoteTaskTimeBlock(&item)
 	if _, err := tx.Execute(
 		`INSERT INTO tasks (
 			id, list_id, title, notes, status, priority,
-			due_at_ms, due_all_day, due_tz, remind_at_ms, recurrence_rule,
+			due_at_ms, due_all_day, due_tz, start_at_ms, duration_min,
+			remind_at_ms, recurrence_rule,
 			completed_at_ms, sort_order, created_at_ms,
 			updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			list_id = excluded.list_id, title = excluded.title, notes = excluded.notes,
 			status = excluded.status, priority = excluded.priority,
 			due_at_ms = excluded.due_at_ms, due_all_day = excluded.due_all_day, due_tz = excluded.due_tz,
+			start_at_ms = excluded.start_at_ms, duration_min = excluded.duration_min,
 			remind_at_ms = excluded.remind_at_ms, recurrence_rule = excluded.recurrence_rule,
 			completed_at_ms = excluded.completed_at_ms, sort_order = excluded.sort_order,
 			updated_at_ms = excluded.updated_at_ms, updated_by_device = excluded.updated_by_device,
 			deleted_at_ms = excluded.deleted_at_ms, server_seq = excluded.server_seq`,
 		item.ID, nullableStringArg(item.ListID), item.Title, item.Notes, string(item.Status), int64(item.Priority),
-		nullableInt64Arg(item.DueAtMs), boolInt(item.DueAllDay), item.DueTZ, nullableInt64Arg(item.RemindAtMs), item.RecurrenceRule,
+		nullableInt64Arg(item.DueAtMs), boolInt(item.DueAllDay), item.DueTZ, nullableInt64Arg(item.StartAtMs), int64(item.DurationMin),
+		nullableInt64Arg(item.RemindAtMs), item.RecurrenceRule,
 		nullableInt64Arg(item.CompletedAtMs), item.SortOrder, item.CreatedAtMs,
 		c.UpdatedAtMs, c.UpdatedByDevice, nullableInt64Arg(c.DeletedAtMs), c.ServerSeq,
 	); err != nil {

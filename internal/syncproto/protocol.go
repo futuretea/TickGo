@@ -6,6 +6,13 @@ import "encoding/json"
 type EntityType string
 
 const (
+	// MaxEntityIDLen is the maximum byte length accepted for sync entity IDs (including composite task_tags keys).
+	MaxEntityIDLen = 128
+	// MaxRecordPayloadBytes is the maximum serialized JSON payload size accepted for a single synced entity.
+	MaxRecordPayloadBytes = 256 * 1024
+)
+
+const (
 	EntityList         EntityType = "list"
 	EntityTask         EntityType = "task"
 	EntitySubtask      EntityType = "subtask"

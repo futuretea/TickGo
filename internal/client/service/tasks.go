@@ -95,13 +95,15 @@ func (s *TaskService) ToggleComplete(ctx context.Context, id, timezone string) (
 // QuickAddContextInput carries raw quick-add text plus optional active-view defaults
 // applied whenever the user did not specify an overriding inline token.
 type QuickAddContextInput struct {
-	RawText          string          `json:"rawText"`
-	Timezone         string          `json:"timezone"`
-	DefaultListID    *string         `json:"defaultListId,omitempty"`
-	DefaultPriority  domain.Priority `json:"defaultPriority"`
-	DefaultDueAtMs   *int64          `json:"defaultDueAtMs,omitempty"`
-	DefaultDueAllDay bool            `json:"defaultDueAllDay"`
-	DefaultTagIDs    []string        `json:"defaultTagIds,omitempty"`
+	RawText            string          `json:"rawText"`
+	Timezone           string          `json:"timezone"`
+	DefaultListID      *string         `json:"defaultListId,omitempty"`
+	DefaultPriority    domain.Priority `json:"defaultPriority"`
+	DefaultDueAtMs     *int64          `json:"defaultDueAtMs,omitempty"`
+	DefaultDueAllDay   bool            `json:"defaultDueAllDay"`
+	DefaultStartAtMs   *int64          `json:"defaultStartAtMs,omitempty"`
+	DefaultDurationMin int             `json:"defaultDurationMin,omitempty"`
+	DefaultTagIDs      []string        `json:"defaultTagIds,omitempty"`
 }
 
 // QuickAdd parses inline quick-add syntax (!高/#标签/今天/明天), persists the task, and broadcasts updates.
@@ -116,14 +118,16 @@ func (s *TaskService) QuickAdd(ctx context.Context, rawText, timezone string) (d
 // (list, priority, due date, tags) when not overridden by inline tokens.
 func (s *TaskService) QuickAddInContext(ctx context.Context, in QuickAddContextInput) (domain.Task, error) {
 	task, err := s.store.QuickAddTask(ctx, store.QuickAddInput{
-		RawText:          in.RawText,
-		NowMs:            time.Now().UnixMilli(),
-		Timezone:         in.Timezone,
-		DefaultListID:    in.DefaultListID,
-		DefaultPriority:  in.DefaultPriority,
-		DefaultDueAtMs:   in.DefaultDueAtMs,
-		DefaultDueAllDay: in.DefaultDueAllDay,
-		DefaultTagIDs:    in.DefaultTagIDs,
+		RawText:            in.RawText,
+		NowMs:              time.Now().UnixMilli(),
+		Timezone:           in.Timezone,
+		DefaultListID:      in.DefaultListID,
+		DefaultPriority:    in.DefaultPriority,
+		DefaultDueAtMs:     in.DefaultDueAtMs,
+		DefaultDueAllDay:   in.DefaultDueAllDay,
+		DefaultStartAtMs:   in.DefaultStartAtMs,
+		DefaultDurationMin: in.DefaultDurationMin,
+		DefaultTagIDs:      in.DefaultTagIDs,
 	})
 	if err != nil {
 		return domain.Task{}, err

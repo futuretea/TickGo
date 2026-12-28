@@ -178,6 +178,19 @@ export interface DataChangedEvent {
   atMs: number;
 }
 
+/** ExportResult returns the serialized JSON backup along with exported entity counts. */
+export interface ExportResult {
+  version: number;
+  exportedAtMs: number;
+  listsCount: number;
+  tagsCount: number;
+  tasksCount: number;
+  subtasksCount: number;
+  taskTagsCount: number;
+  focusCount: number;
+  json: string;
+}
+
 /** FocusMode distinguishes countdown Pomodoro sessions from stopwatch sessions. */
 export type FocusMode = "pomodoro" | "stopwatch";
 
@@ -218,6 +231,26 @@ export interface HealthResponse {
   db: string;
   version: string;
   timeMs: number;
+}
+
+/** ImportConflictMode controls how ImportSnapshot handles entities whose ID already exists locally. */
+export type ImportConflictMode = "skip" | "overwrite";
+
+/** ImportResult reports how many entities were imported vs skipped during ImportSnapshot. */
+export interface ImportResult {
+  mode: ImportConflictMode;
+  listsImported: number;
+  listsSkipped: number;
+  tagsImported: number;
+  tagsSkipped: number;
+  tasksImported: number;
+  tasksSkipped: number;
+  subtasksImported: number;
+  subtasksSkipped: number;
+  taskTagsImported: number;
+  taskTagsSkipped: number;
+  focusImported: number;
+  focusSkipped: number;
 }
 
 /** List is a user-defined task container. Tasks with nil ListID belong to the built-in Inbox. */
@@ -287,6 +320,8 @@ export interface QuickAddContextInput {
   defaultPriority: Priority;
   defaultDueAtMs?: number;
   defaultDueAllDay: boolean;
+  defaultStartAtMs?: number;
+  defaultDurationMin?: number;
   defaultTagIds?: string[];
 }
 
@@ -413,6 +448,8 @@ export interface Task {
   dueAtMs?: number;
   dueAllDay: boolean;
   dueTz?: string;
+  startAtMs?: number;
+  durationMin?: number;
   remindAtMs?: number;
   recurrenceRule?: string;
   completedAtMs?: number;
@@ -433,6 +470,8 @@ export interface TaskCreateInput {
   dueAtMs?: number;
   dueAllDay: boolean;
   dueTz?: string;
+  startAtMs?: number;
+  durationMin?: number;
   remindAtMs?: number;
   recurrenceRule?: string;
   tagIds?: string[];
@@ -449,6 +488,8 @@ export interface TaskDetail {
   dueAtMs?: number;
   dueAllDay: boolean;
   dueTz?: string;
+  startAtMs?: number;
+  durationMin?: number;
   remindAtMs?: number;
   recurrenceRule?: string;
   completedAtMs?: number;
@@ -490,6 +531,9 @@ export interface TaskUpdateInput {
   clearDue?: boolean;
   dueAllDay?: boolean;
   dueTz?: string;
+  startAtMs?: number;
+  durationMin?: number;
+  clearTimeBlock?: boolean;
   remindAtMs?: number;
   clearRemind?: boolean;
   recurrenceRule?: string;
@@ -507,6 +551,8 @@ export interface TaskView {
   dueAtMs?: number;
   dueAllDay: boolean;
   dueTz?: string;
+  startAtMs?: number;
+  durationMin?: number;
   remindAtMs?: number;
   recurrenceRule?: string;
   completedAtMs?: number;
@@ -561,10 +607,17 @@ export interface UndoResult {
 
 // ---- Services ----
 
-/** AppService is bound to the MyGo WebView for runtime diagnostics and server connectivity checks. */
+/** AppService is bound to the MyGo WebView for runtime diagnostics, server health checks, and local backup portability. */
 export const AppService = {
   /** CheckServerHealth validates a self-hosted server URL and queries its GET /healthz endpoint. */
   checkServerHealth: bind<[string], HealthResponse>("AppService.CheckServerHealth", (rawURL: string) => [rawURL]),
+  /** ExportData returns a portable, credential-free JSON backup of the local workspace. */
+  exportData: bind<[], ExportResult>("AppService.ExportData", () => []),
+  /**
+   * ImportData validates and merges a portable JSON backup into the local workspace,
+   * notifying UI windows and cloud sync whenever at least one record changes.
+   */
+  importData: bind<[string, ImportConflictMode], ImportResult>("AppService.ImportData", (rawJSON: string, mode: ImportConflictMode) => [rawJSON, mode]),
   /** Info returns application runtime metadata and local SQLite statistics. */
   info: bind<[], AppInfo>("AppService.Info", () => []),
 } as const;

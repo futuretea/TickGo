@@ -28,10 +28,11 @@ type AppInfo struct {
 	Stats         store.Stats `json:"stats"`
 }
 
-// AppService is bound to the MyGo WebView for runtime diagnostics and server connectivity checks.
+// AppService is bound to the MyGo WebView for runtime diagnostics, server health checks, and local backup portability.
 type AppService struct {
 	store      *store.Store
 	version    string
+	onMutate   MutationNotifier
 	httpClient *http.Client
 }
 
@@ -98,4 +99,22 @@ func (a *AppService) CheckServerHealth(ctx context.Context, rawURL string) (sync
 		return health, fmt.Errorf("server unhealthy (HTTP %d: %s)", resp.StatusCode, health.Status)
 	}
 	return health, nil
+}
+
+// ExportData returns a portable, credential-free JSON backup of the local workspace.
+func (a *AppService) ExportData(ctx context.Context) (store.ExportResult, error) {
+	return a.store.ExportSnapshot(ctx, a.version)
+}
+
+// ImportData validates and merges a portable JSON backup into the local workspace,
+// notifying UI windows and cloud sync whenever at least one record changes.
+func (a *AppService) ImportData(ctx context.Context, rawJSON string, mode store.ImportConflictMode) (store.ImportResult, error) {
+	res, err := a.store.ImportSnapshot(ctx, []byte(rawJSON), mode)
+	if err != nil {
+		return store.ImportResult{}, err
+	}
+	if res.TotalImported() > 0 {
+		emitDataChanged("import", a.onMutate)
+	}
+	return res, nil
 }

@@ -149,6 +149,8 @@ function buildTaskActions(
         defaultPriority: merged.defaultPriority ?? 0,
         defaultDueAtMs: merged.defaultDueAtMs,
         defaultDueAllDay: merged.defaultDueAllDay ?? false,
+        defaultStartAtMs: merged.defaultStartAtMs,
+        defaultDurationMin: merged.defaultDurationMin,
         defaultTagIds: merged.defaultTagIds,
       })
     );

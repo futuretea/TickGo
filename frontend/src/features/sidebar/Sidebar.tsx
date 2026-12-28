@@ -1,6 +1,7 @@
 import type { FormEvent } from "react";
 import type { List, SidebarCounts, SmartView, Snapshot, Status as SyncStatus, Tag } from "../../generated/mygo";
 import {
+  ArchiveBoxIcon,
   CalendarIcon,
   CheckCircleIcon,
   CloseIcon,
@@ -29,6 +30,7 @@ interface SidebarProps {
   pomodoro: Snapshot | null;
   syncStatus: SyncStatus | null;
   onOpenSync: () => void;
+  onOpenBackup?: () => void;
   aiEnabled?: boolean;
   onOpenAI?: () => void;
   onCreateList: (name: string, color: string) => Promise<boolean>;
@@ -293,11 +295,13 @@ function SidebarSyncFooter({
   syncStatus,
   aiEnabled,
   onOpenAI,
+  onOpenBackup,
   onClick,
 }: {
   syncStatus: SyncStatus | null;
   aiEnabled?: boolean;
   onOpenAI?: () => void;
+  onOpenBackup?: () => void;
   onClick: () => void;
 }) {
   const showPending = Boolean(syncStatus?.loggedIn && syncStatus.pendingCount > 0);
@@ -328,6 +332,19 @@ function SidebarSyncFooter({
               {aiEnabled ? "已启用" : "未开启"}
             </span>
           </span>
+        </button>
+      )}
+      {onOpenBackup && (
+        <button
+          type="button"
+          onClick={onOpenBackup}
+          className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-[var(--text-primary)]"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <ArchiveBoxIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
+            <span className="truncate">本地备份</span>
+          </span>
+          <span className="shrink-0 text-[11px] text-[var(--text-tertiary)]">JSON</span>
         </button>
       )}
       <button
@@ -396,6 +413,14 @@ export function Sidebar(props: SidebarProps) {
           props.onOpenAI
             ? () => {
                 props.onOpenAI?.();
+                props.onCloseMobile?.();
+              }
+            : undefined
+        }
+        onOpenBackup={
+          props.onOpenBackup
+            ? () => {
+                props.onOpenBackup?.();
                 props.onCloseMobile?.();
               }
             : undefined

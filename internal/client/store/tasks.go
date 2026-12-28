@@ -19,6 +19,8 @@ type TaskCreateInput struct {
 	DueAtMs        *int64          `json:"dueAtMs,omitempty"`
 	DueAllDay      bool            `json:"dueAllDay"`
 	DueTZ          string          `json:"dueTz,omitempty"`
+	StartAtMs      *int64          `json:"startAtMs,omitempty"`
+	DurationMin    int             `json:"durationMin,omitempty"`
 	RemindAtMs     *int64          `json:"remindAtMs,omitempty"`
 	RecurrenceRule string          `json:"recurrenceRule,omitempty"`
 	TagIDs         []string        `json:"tagIds,omitempty"`
@@ -36,6 +38,9 @@ type TaskUpdateInput struct {
 	ClearDue       bool               `json:"clearDue,omitempty"`
 	DueAllDay      *bool              `json:"dueAllDay,omitempty"`
 	DueTZ          *string            `json:"dueTz,omitempty"`
+	StartAtMs      *int64             `json:"startAtMs,omitempty"`
+	DurationMin    *int               `json:"durationMin,omitempty"`
+	ClearTimeBlock bool               `json:"clearTimeBlock,omitempty"`
 	RemindAtMs     *int64             `json:"remindAtMs,omitempty"`
 	ClearRemind    bool               `json:"clearRemind,omitempty"`
 	RecurrenceRule *string            `json:"recurrenceRule,omitempty"`
@@ -60,6 +65,21 @@ func (s *Store) CreateTaskWithInput(ctx context.Context, in TaskCreateInput) (do
 	if _, err := domain.ParseRecurrence(in.RecurrenceRule); err != nil {
 		return domain.Task{}, err
 	}
+	durationMin := in.DurationMin
+	if in.StartAtMs != nil && durationMin == 0 {
+		durationMin = domain.DefaultTimeBlockMinutes
+	}
+	if err := domain.ValidateTimeBlock(in.StartAtMs, durationMin); err != nil {
+		return domain.Task{}, err
+	}
+	dueAtMs, dueAllDay := in.DueAtMs, in.DueAllDay
+	if in.StartAtMs != nil {
+		if dueAtMs == nil {
+			endMs := domain.TimeBlockDueAtMs(*in.StartAtMs, durationMin, in.DueTZ)
+			dueAtMs = &endMs
+		}
+		dueAllDay = false
+	}
 
 	now := s.nextTimestampMs()
 	task := domain.Task{
@@ -69,9 +89,11 @@ func (s *Store) CreateTaskWithInput(ctx context.Context, in TaskCreateInput) (do
 		Notes:          in.Notes,
 		Status:         domain.StatusTodo,
 		Priority:       in.Priority,
-		DueAtMs:        in.DueAtMs,
-		DueAllDay:      in.DueAllDay,
+		DueAtMs:        dueAtMs,
+		DueAllDay:      dueAllDay,
 		DueTZ:          in.DueTZ,
+		StartAtMs:      cloneInt64Ptr(in.StartAtMs),
+		DurationMin:    durationMin,
 		RemindAtMs:     in.RemindAtMs,
 		RecurrenceRule: in.RecurrenceRule,
 		SortOrder:      now,
@@ -212,6 +234,16 @@ func (s *Store) spawnNextOccurrenceTx(tx *sqlite.Tx, completed domain.Task, fall
 		return nil, nil
 	}
 
+	var nextStart *int64
+	nextDuration := 0
+	if completed.StartAtMs != nil && completed.DurationMin > 0 {
+		if ns, okStart := domain.NextOccurrence(*completed.StartAtMs, tz, *rule); okStart {
+			nextStart = &ns
+			nextDuration = completed.DurationMin
+			nextDue = domain.TimeBlockDueAtMs(ns, nextDuration, tz)
+		}
+	}
+
 	var nextRemind *int64
 	if completed.RemindAtMs != nil {
 		r := nextDue + (*completed.RemindAtMs - baseDue)
@@ -229,6 +261,8 @@ func (s *Store) spawnNextOccurrenceTx(tx *sqlite.Tx, completed domain.Task, fall
 		DueAtMs:        &nextDue,
 		DueAllDay:      completed.DueAllDay,
 		DueTZ:          tz,
+		StartAtMs:      nextStart,
+		DurationMin:    nextDuration,
 		RemindAtMs:     nextRemind,
 		RecurrenceRule: completed.RecurrenceRule,
 		SortOrder:      completed.SortOrder,
@@ -357,15 +391,28 @@ func applyTaskSchedulePatch(task *domain.Task, in TaskUpdateInput) error {
 	if in.ClearDue {
 		task.DueAtMs = nil
 		task.DueAllDay = false
+		task.StartAtMs = nil
+		task.DurationMin = 0
 	} else if in.DueAtMs != nil {
 		v := *in.DueAtMs
 		task.DueAtMs = &v
+		if in.StartAtMs == nil && in.DurationMin == nil {
+			task.StartAtMs = nil
+			task.DurationMin = 0
+		}
 	}
 	if in.DueAllDay != nil {
 		task.DueAllDay = *in.DueAllDay
+		if *in.DueAllDay && in.StartAtMs == nil {
+			task.StartAtMs = nil
+			task.DurationMin = 0
+		}
 	}
 	if in.DueTZ != nil {
 		task.DueTZ = *in.DueTZ
+	}
+	if err := applyTaskTimeBlockPatch(task, in); err != nil {
+		return err
 	}
 	if in.ClearRemind {
 		task.RemindAtMs = nil
@@ -382,16 +429,50 @@ func applyTaskSchedulePatch(task *domain.Task, in TaskUpdateInput) error {
 	return nil
 }
 
+func applyTaskTimeBlockPatch(task *domain.Task, in TaskUpdateInput) error {
+	if in.ClearDue || in.ClearTimeBlock {
+		task.StartAtMs = nil
+		task.DurationMin = 0
+		return nil
+	}
+	if in.StartAtMs == nil && in.DurationMin == nil {
+		return nil
+	}
+	if in.StartAtMs != nil {
+		v := *in.StartAtMs
+		task.StartAtMs = &v
+		if task.DurationMin == 0 && in.DurationMin == nil {
+			task.DurationMin = domain.DefaultTimeBlockMinutes
+		}
+	}
+	if in.DurationMin != nil {
+		task.DurationMin = *in.DurationMin
+	}
+	if err := domain.ValidateTimeBlock(task.StartAtMs, task.DurationMin); err != nil {
+		return err
+	}
+	if task.StartAtMs != nil {
+		task.DueAllDay = false
+		if in.DueAtMs == nil {
+			endMs := domain.TimeBlockDueAtMs(*task.StartAtMs, task.DurationMin, task.DueTZ)
+			task.DueAtMs = &endMs
+		}
+	}
+	return nil
+}
+
 func insertTaskTx(tx *sqlite.Tx, task domain.Task) error {
 	if _, err := tx.Execute(
 		`INSERT INTO tasks (
 			id, list_id, title, notes, status, priority,
-			due_at_ms, due_all_day, due_tz, remind_at_ms, recurrence_rule,
+			due_at_ms, due_all_day, due_tz, start_at_ms, duration_min,
+			remind_at_ms, recurrence_rule,
 			completed_at_ms, sort_order, created_at_ms,
 			updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		task.ID, nullableStringArg(task.ListID), task.Title, task.Notes, string(task.Status), int64(task.Priority),
-		nullableInt64Arg(task.DueAtMs), boolInt(task.DueAllDay), task.DueTZ, nullableInt64Arg(task.RemindAtMs), task.RecurrenceRule,
+		nullableInt64Arg(task.DueAtMs), boolInt(task.DueAllDay), task.DueTZ, nullableInt64Arg(task.StartAtMs), int64(task.DurationMin),
+		nullableInt64Arg(task.RemindAtMs), task.RecurrenceRule,
 		nullableInt64Arg(task.CompletedAtMs), task.SortOrder, task.CreatedAtMs,
 		task.UpdatedAtMs, task.UpdatedByDevice, nullableInt64Arg(task.DeletedAtMs), task.ServerSeq,
 	); err != nil {
@@ -410,11 +491,13 @@ func updateTaskTx(tx *sqlite.Tx, task domain.Task) error {
 	if _, err := tx.Execute(
 		`UPDATE tasks SET
 			list_id = ?, title = ?, notes = ?, status = ?, priority = ?,
-			due_at_ms = ?, due_all_day = ?, due_tz = ?, remind_at_ms = ?, recurrence_rule = ?,
+			due_at_ms = ?, due_all_day = ?, due_tz = ?, start_at_ms = ?, duration_min = ?,
+			remind_at_ms = ?, recurrence_rule = ?,
 			completed_at_ms = ?, sort_order = ?, updated_at_ms = ?, updated_by_device = ?
 		WHERE id = ? AND deleted_at_ms IS NULL`,
 		nullableStringArg(task.ListID), task.Title, task.Notes, string(task.Status), int64(task.Priority),
-		nullableInt64Arg(task.DueAtMs), boolInt(task.DueAllDay), task.DueTZ, nullableInt64Arg(task.RemindAtMs), task.RecurrenceRule,
+		nullableInt64Arg(task.DueAtMs), boolInt(task.DueAllDay), task.DueTZ, nullableInt64Arg(task.StartAtMs), int64(task.DurationMin),
+		nullableInt64Arg(task.RemindAtMs), task.RecurrenceRule,
 		nullableInt64Arg(task.CompletedAtMs), task.SortOrder, task.UpdatedAtMs, task.UpdatedByDevice, task.ID,
 	); err != nil {
 		return err
@@ -432,12 +515,12 @@ func updateTaskTx(tx *sqlite.Tx, task domain.Task) error {
 }
 
 func getTaskTx(tx *sqlite.Tx, id string) (domain.Task, error) {
+	return getTaskWithColsTx(tx, id, true)
+}
+
+func getTaskWithColsTx(tx *sqlite.Tx, id string, hasTimeBlock bool) (domain.Task, error) {
 	rows, err := tx.Query(
-		`SELECT
-			id, list_id, title, notes, status, priority,
-			due_at_ms, due_all_day, due_tz, remind_at_ms, recurrence_rule,
-			completed_at_ms, sort_order, created_at_ms,
-			updated_at_ms, updated_by_device, deleted_at_ms, server_seq
+		`SELECT `+taskSelectColsFor("", hasTimeBlock)+`
 		FROM tasks WHERE id = ? AND deleted_at_ms IS NULL`,
 		id,
 	)
@@ -448,6 +531,14 @@ func getTaskTx(tx *sqlite.Tx, id string) (domain.Task, error) {
 		return domain.Task{}, fmt.Errorf("task %q not found", id)
 	}
 	return scanTask(rows.Values[0]), nil
+}
+
+func cloneInt64Ptr(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 func normalizeOptionalStringPtr(p *string) *string {

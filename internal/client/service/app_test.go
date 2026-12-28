@@ -325,6 +325,19 @@ func TestServiceAppInfoHealthAndSync(t *testing.T) {
 	if outSt := h.bundle.Sync.Logout(ctx); outSt.LoggedIn || outSt.State != syncer.StateLocalOnly {
 		t.Fatalf("Sync.Logout = %+v", outSt)
 	}
+
+	// App.ExportData & App.ImportData round-trip and idempotent skip.
+	exported, err := h.bundle.App.ExportData(ctx)
+	if err != nil || exported.ListsCount != 1 || exported.TasksCount != 1 {
+		t.Fatalf("App.ExportData = (%+v, %v)", exported, err)
+	}
+	skipped, err := h.bundle.App.ImportData(ctx, exported.JSON, store.ImportConflictSkip)
+	if err != nil || skipped.TotalImported() != 0 || skipped.TasksSkipped != 1 {
+		t.Fatalf("App.ImportData skip = (%+v, %v)", skipped, err)
+	}
+	if _, err := h.bundle.App.ImportData(ctx, "{invalid", store.ImportConflictSkip); err == nil {
+		t.Fatal("expected App.ImportData to reject invalid JSON")
+	}
 }
 
 func TestAIServiceUndoBatchOutcomeConflictAndNoSpuriousSync(t *testing.T) {

@@ -16,7 +16,7 @@ const (
 	// MaxPushBatchSize caps the number of change records accepted in a single push request.
 	MaxPushBatchSize = 500
 	// MaxRecordPayloadBytes caps the JSON payload size of a single synced entity.
-	MaxRecordPayloadBytes = 256 * 1024
+	MaxRecordPayloadBytes = syncproto.MaxRecordPayloadBytes
 	// DefaultPullLimit is the default page size for GET /api/v1/sync/pull.
 	DefaultPullLimit = 500
 )
@@ -264,8 +264,8 @@ func validateChangeRecord(c syncproto.ChangeRecord) error {
 	if !syncproto.ValidEntityType(c.EntityType) {
 		return fmt.Errorf("unsupported entity type %q", c.EntityType)
 	}
-	if c.EntityID == "" || len(c.EntityID) > 128 {
-		return errors.New("entityId must be 1..128 characters")
+	if c.EntityID == "" || len(c.EntityID) > syncproto.MaxEntityIDLen {
+		return fmt.Errorf("entityId must be 1..%d characters", syncproto.MaxEntityIDLen)
 	}
 	if c.UpdatedAtMs <= 0 {
 		return errors.New("updatedAtMs must be positive")

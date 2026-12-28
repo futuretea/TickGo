@@ -12,14 +12,16 @@ import (
 // QuickAddInput carries raw quick-add text, deterministic clock/timezone context,
 // and optional active-view defaults applied when not overridden by inline tokens.
 type QuickAddInput struct {
-	RawText          string
-	NowMs            int64
-	Timezone         string
-	DefaultListID    *string
-	DefaultPriority  domain.Priority
-	DefaultDueAtMs   *int64
-	DefaultDueAllDay bool
-	DefaultTagIDs    []string
+	RawText            string
+	NowMs              int64
+	Timezone           string
+	DefaultListID      *string
+	DefaultPriority    domain.Priority
+	DefaultDueAtMs     *int64
+	DefaultDueAllDay   bool
+	DefaultStartAtMs   *int64
+	DefaultDurationMin int
+	DefaultTagIDs      []string
 }
 
 // QuickAddTask parses inline quick-add syntax, merges active-view defaults when not overridden
@@ -60,7 +62,22 @@ func quickAddTaskTx(tx *sqlite.Tx, s *Store, in QuickAddInput) (domain.Task, []s
 		priority = in.DefaultPriority
 	}
 	dueAtMs, dueAllDay := parsed.DueAtMs, parsed.DueAllDay
-	if dueAtMs == nil && in.DefaultDueAtMs != nil {
+	var startAtMs *int64
+	durationMin := 0
+	if dueAtMs == nil && in.DefaultStartAtMs != nil {
+		dur := in.DefaultDurationMin
+		if dur == 0 {
+			dur = domain.DefaultTimeBlockMinutes
+		}
+		if err := domain.ValidateTimeBlock(in.DefaultStartAtMs, dur); err != nil {
+			return domain.Task{}, nil, err
+		}
+		startAtMs = cloneInt64Ptr(in.DefaultStartAtMs)
+		durationMin = dur
+		endMs := domain.TimeBlockDueAtMs(*startAtMs, durationMin, in.Timezone)
+		dueAtMs = &endMs
+		dueAllDay = false
+	} else if dueAtMs == nil && in.DefaultDueAtMs != nil {
 		dueAtMs, dueAllDay = in.DefaultDueAtMs, in.DefaultDueAllDay
 	}
 
@@ -74,6 +91,8 @@ func quickAddTaskTx(tx *sqlite.Tx, s *Store, in QuickAddInput) (domain.Task, []s
 		DueAtMs:     dueAtMs,
 		DueAllDay:   dueAllDay,
 		DueTZ:       in.Timezone,
+		StartAtMs:   startAtMs,
+		DurationMin: durationMin,
 		SortOrder:   now,
 		CreatedAtMs: now,
 		SyncEnvelope: domain.SyncEnvelope{

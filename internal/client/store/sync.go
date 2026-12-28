@@ -167,7 +167,7 @@ func enqueueTagsTx(tx *sqlite.Tx) error {
 }
 
 func enqueueTasksTx(tx *sqlite.Tx) error {
-	rows, err := tx.Query(`SELECT id, list_id, title, notes, status, priority, due_at_ms, due_all_day, due_tz, remind_at_ms, recurrence_rule, completed_at_ms, sort_order, created_at_ms, updated_at_ms, updated_by_device, deleted_at_ms, server_seq FROM tasks`)
+	rows, err := tx.Query(`SELECT ` + taskSelectColsFor("", true) + ` FROM tasks`)
 	if err != nil {
 		return err
 	}

@@ -22,9 +22,10 @@ type Stats struct {
 
 // Store wraps the client-side local SQLite database powered by mygo/plugins/sqlite.
 type Store struct {
-	db       *sqlite.DB
-	path     string
-	deviceID string
+	db               *sqlite.DB
+	path             string
+	deviceID         string
+	hasTimeBlockCols bool
 
 	clockMu sync.Mutex
 	lastMs  int64
@@ -61,6 +62,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	s.hasTimeBlockCols = true
 	devID, err := s.ensureDeviceID(ctx)
 	if err != nil {
 		_ = db.Close()
@@ -95,7 +97,49 @@ func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 	if rows, qErr := db.Query(ctx, "SELECT value FROM sync_meta WHERE key = 'device_id'"); qErr == nil && len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
 		s.deviceID = asString(rows.Values[0][0])
 	}
+	s.hasTimeBlockCols = detectTimeBlockCols(ctx, db)
 	return s, nil
+}
+
+func detectTimeBlockCols(ctx context.Context, db *sqlite.DB) bool {
+	rows, err := db.Query(ctx, "PRAGMA table_info(tasks)")
+	if err != nil {
+		return false
+	}
+	hasStart, hasDur := false, false
+	for _, r := range rows.Values {
+		if len(r) < 2 {
+			continue
+		}
+		switch asString(r[1]) {
+		case "start_at_ms":
+			hasStart = true
+		case "duration_min":
+			hasDur = true
+		}
+	}
+	return hasStart && hasDur
+}
+
+func (s *Store) taskSelectCols(prefix string) string {
+	return taskSelectColsFor(prefix, s.hasTimeBlockCols)
+}
+
+func taskSelectColsFor(prefix string, hasTimeBlock bool) string {
+	tbCols := "NULL, 0"
+	if hasTimeBlock {
+		tbCols = prefix + "start_at_ms, " + prefix + "duration_min"
+	}
+	return fmt.Sprintf(
+		"%sid, %slist_id, %stitle, %snotes, %sstatus, %spriority, "+
+			"%sdue_at_ms, %sdue_all_day, %sdue_tz, %sremind_at_ms, %srecurrence_rule, "+
+			"%scompleted_at_ms, %ssort_order, %screated_at_ms, "+
+			"%supdated_at_ms, %supdated_by_device, %sdeleted_at_ms, %sserver_seq, %s",
+		prefix, prefix, prefix, prefix, prefix, prefix,
+		prefix, prefix, prefix, prefix, prefix,
+		prefix, prefix, prefix,
+		prefix, prefix, prefix, prefix, tbCols,
+	)
 }
 
 // DataVersion returns SQLite's PRAGMA data_version, which increments whenever another connection commits to the database.
@@ -164,11 +208,7 @@ func (s *Store) CreateTask(ctx context.Context, rawTitle string) (domain.Task, e
 // ListTasks returns all non-deleted tasks ordered newest first.
 func (s *Store) ListTasks(ctx context.Context) ([]domain.Task, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT
-			id, list_id, title, notes, status, priority,
-			due_at_ms, due_all_day, due_tz, remind_at_ms, recurrence_rule,
-			completed_at_ms, sort_order, created_at_ms,
-			updated_at_ms, updated_by_device, deleted_at_ms, server_seq
+		SELECT `+s.taskSelectCols("")+`
 		FROM tasks
 		WHERE deleted_at_ms IS NULL
 		ORDER BY created_at_ms DESC, id DESC
@@ -246,7 +286,7 @@ func (s *Store) nextTimestampMs() int64 {
 }
 
 func scanTask(r []any) domain.Task {
-	return domain.Task{
+	t := domain.Task{
 		ID:             asString(r[0]),
 		ListID:         asStringPtr(r[1]),
 		Title:          asString(r[2]),
@@ -268,6 +308,11 @@ func scanTask(r []any) domain.Task {
 			ServerSeq:       asInt64(r[17]),
 		},
 	}
+	if len(r) >= 20 {
+		t.StartAtMs = asInt64Ptr(r[18])
+		t.DurationMin = int(asInt64(r[19]))
+	}
+	return t
 }
 
 func asInt64(v any) int64 {

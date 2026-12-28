@@ -28,6 +28,10 @@ func dispatchCommand(ctx context.Context, g globalOpts, args []string, env Env) 
 		return cmdBatch(ctx, g, args[1:], env)
 	case "review":
 		return cmdReview(ctx, g, args[1:], env)
+	case "export":
+		return cmdExport(ctx, g, args[1:], env)
+	case "import":
+		return cmdImport(ctx, g, args[1:], env)
 	case "mcp":
 		return cmdMCP(ctx, g, args[1:], env)
 	case "doctor":

@@ -5,6 +5,7 @@ import { PlusIcon } from "./components/Icons";
 import { MobileNav } from "./components/MobileNav";
 import { ToastBanner } from "./components/ToastBanner";
 import { AICopilotModal, type AITab } from "./features/ai/AICopilotModal";
+import { DataPortabilityModal } from "./features/backup/DataPortabilityModal";
 import { CalendarView } from "./features/calendar/CalendarView";
 import { PomodoroView } from "./features/pomodoro/PomodoroView";
 import { QuadrantView } from "./features/quadrant/QuadrantView";
@@ -148,8 +149,14 @@ function renderCalendarView(ws: WorkspaceState, mut: ReturnType<typeof useWorksp
       onToggleComplete={mut.toggleComplete}
       onToggleIncludeCompleted={() => ws.setIncludeCompleted(!ws.includeCompleted)}
       onRescheduleTask={(id, patch) => mut.updateTask(id, patch)}
-      onQuickAddToDate={(rawText, dueAtMs, listId) =>
-        mut.quickAddTask(rawText, { defaultDueAtMs: dueAtMs, defaultDueAllDay: true, defaultListId: listId })
+      onQuickAddToDate={(rawText, dueAtMs, listId, timeBlock) =>
+        mut.quickAddTask(rawText, {
+          defaultDueAtMs: dueAtMs,
+          defaultDueAllDay: !timeBlock,
+          defaultStartAtMs: timeBlock?.startAtMs,
+          defaultDurationMin: timeBlock?.durationMin,
+          defaultListId: listId,
+        })
       }
       onOpenMobileDrawer={onOpenDrawer}
       onOpenSync={onOpenSync}
@@ -329,6 +336,7 @@ interface WorkspaceOverlaysProps {
   drawerOpen: boolean;
   quickAddOpen: boolean;
   syncOpen: boolean;
+  backupOpen: boolean;
   confirmReq: ConfirmRequest | null;
   confirmBusy: boolean;
   onOpenDrawer: () => void;
@@ -336,6 +344,7 @@ interface WorkspaceOverlaysProps {
   onOpenQuickAdd: () => void;
   onCloseQuickAdd: () => void;
   onCloseSync: () => void;
+  onCloseBackup: () => void;
   onCancelConfirm: () => void;
   onConfirmAction: () => void;
 }
@@ -364,6 +373,16 @@ function WorkspaceOverlays(props: WorkspaceOverlaysProps) {
       <MobileNav navMode={ws.navMode} mobileDrawerOpen={props.drawerOpen} isSearching={ws.isSearching} pomodoro={ws.pomodoro} onSelectToday={() => goNav({ kind: "tasks", view: "today" })} onSelectCalendar={() => goNav({ kind: "calendar" })} onOpenDrawer={props.onOpenDrawer} onSelectQuadrant={() => goNav({ kind: "quadrant" })} onSelectPomodoro={() => goNav({ kind: "pomodoro" })} />
       <MobileQuickAddSheet open={props.quickAddOpen} contextLabel={props.viewTitle || "收集箱"} onClose={props.onCloseQuickAdd} onQuickAdd={(raw) => mut.quickAddTask(raw)} />
       <SyncModal open={props.syncOpen} status={ws.syncStatus} onClose={props.onCloseSync} onLogin={mut.syncLogin} onRegister={mut.syncRegister} onSyncNow={mut.syncNow} onLogout={mut.syncLogout} />
+      <DataPortabilityModal
+        open={props.backupOpen}
+        appInfo={ws.appInfo}
+        onClose={props.onCloseBackup}
+        onImported={(summary) => {
+          ws.showToast(summary);
+          ws.scheduleRefresh();
+          if (ws.selectedTaskIdRef.current) void ws.refreshDetailIfSelected(ws.selectedTaskIdRef.current);
+        }}
+      />
       <AICopilotModal open={ai.open} config={ai.config} lists={ws.lists} tasks={ws.allActiveTasks} initialTab={ai.initialTab} initialBreakdownTask={ai.breakdownTask} onClose={ai.close} onConfigChange={ai.setConfig} onApplied={handleAIApplied} onStartFocus={handleAIStartFocus} onBusyChange={ai.setBusy} />
       <ConfirmDialog request={props.confirmReq} busy={props.confirmBusy} onCancel={props.onCancelConfirm} onConfirm={props.onConfirmAction} />
       <ToastBanner error={ws.error} toast={ws.toast} onDismissError={() => ws.setError(null)} onRetry={ws.errorRetryable ? () => void ws.refreshNow() : undefined} onDismissToast={ws.dismissToast} />
@@ -376,6 +395,7 @@ function WorkspaceSidebar({
   mut,
   aiEnabled,
   onOpenAI,
+  onOpenBackup,
   onOpenSync,
   onCloseMobile,
 }: {
@@ -383,6 +403,7 @@ function WorkspaceSidebar({
   mut: ReturnType<typeof useWorkspaceMutations>;
   aiEnabled: boolean;
   onOpenAI: () => void;
+  onOpenBackup: () => void;
   onOpenSync: () => void;
   onCloseMobile?: () => void;
 }) {
@@ -398,6 +419,7 @@ function WorkspaceSidebar({
       pomodoro={ws.pomodoro}
       syncStatus={ws.syncStatus}
       onOpenSync={onOpenSync}
+      onOpenBackup={onOpenBackup}
       aiEnabled={aiEnabled}
       onOpenAI={onOpenAI}
       onCreateList={mut.createList}
@@ -418,11 +440,12 @@ function MainWorkspace() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
-  const ai = useAIModalState(syncOpen || quickAddOpen || confirmReq !== null, closeDrawer);
+  const ai = useAIModalState(syncOpen || backupOpen || quickAddOpen || confirmReq !== null, closeDrawer);
 
   const mut = useWorkspaceMutations(ws, setConfirmReq);
   const viewHeader = computeViewHeader(ws.navMode, ws.searchQuery, ws.lists, ws.tags);
@@ -460,10 +483,10 @@ function MainWorkspace() {
       </a>
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="hidden h-full md:flex">
-          <WorkspaceSidebar ws={ws} mut={mut} aiEnabled={ai.config.enabled} onOpenAI={ai.openDefault} onOpenSync={() => setSyncOpen(true)} />
+          <WorkspaceSidebar ws={ws} mut={mut} aiEnabled={ai.config.enabled} onOpenAI={ai.openDefault} onOpenBackup={() => setBackupOpen(true)} onOpenSync={() => setSyncOpen(true)} />
         </div>
         <MobileDrawerDialog open={drawerOpen} onClose={closeDrawer}>
-          <WorkspaceSidebar ws={ws} mut={mut} aiEnabled={ai.config.enabled} onOpenAI={ai.openDefault} onOpenSync={() => setSyncOpen(true)} onCloseMobile={closeDrawer} />
+          <WorkspaceSidebar ws={ws} mut={mut} aiEnabled={ai.config.enabled} onOpenAI={ai.openDefault} onOpenBackup={() => setBackupOpen(true)} onOpenSync={() => setSyncOpen(true)} onCloseMobile={closeDrawer} />
         </MobileDrawerDialog>
         <main id="main-content" className="flex min-w-0 flex-1 overflow-hidden">
           <WorkspaceMainContent ws={ws} mut={mut} viewHeader={viewHeader} onOpenDrawer={() => setDrawerOpen(true)} onOpenSync={() => setSyncOpen(true)} />
@@ -474,10 +497,10 @@ function MainWorkspace() {
       </div>
       <WorkspaceOverlays
         ws={ws} mut={mut} ai={ai} viewTitle={viewHeader.title} showFab={canQuickAddInView && !(isCompact && hasDetail)}
-        drawerOpen={drawerOpen} quickAddOpen={quickAddOpen} syncOpen={syncOpen} confirmReq={confirmReq} confirmBusy={confirmBusy}
+        drawerOpen={drawerOpen} quickAddOpen={quickAddOpen} syncOpen={syncOpen} backupOpen={backupOpen} confirmReq={confirmReq} confirmBusy={confirmBusy}
         onOpenDrawer={() => setDrawerOpen(true)} onCloseDrawer={closeDrawer}
         onOpenQuickAdd={() => setQuickAddOpen(true)} onCloseQuickAdd={() => setQuickAddOpen(false)}
-        onCloseSync={() => setSyncOpen(false)} onCancelConfirm={() => { if (!confirmBusy) setConfirmReq(null); }}
+        onCloseSync={() => setSyncOpen(false)} onCloseBackup={() => setBackupOpen(false)} onCancelConfirm={() => { if (!confirmBusy) setConfirmReq(null); }}
         onConfirmAction={() => void runConfirm()}
       />
     </div>

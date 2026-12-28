@@ -79,6 +79,8 @@ Commands:
   batch history List recent local AI/CLI batches
   batch undo    Undo the latest or specified batch (--force overrides conflicts)
   review        Summarize recent completions, focus time, and stalled todo signals
+  export        Export a portable credential-free JSON backup (--out, --force, --json)
+  import        Import a JSON backup safely (--file <path> | --stdin, --overwrite, --json)
   mcp           Start JSON-RPC 2.0 stdio MCP server
   doctor        Check database path resolution, SQLite driver, and MCP config
 

@@ -147,11 +147,7 @@ func (s *Store) QueryTasks(ctx context.Context, f TaskFilter) ([]TaskView, error
 
 	whereSQL, orderBy, args := buildTaskFilterClause(f, nowMs)
 	query := `
-		SELECT
-			t.id, t.list_id, t.title, t.notes, t.status, t.priority,
-			t.due_at_ms, t.due_all_day, t.due_tz, t.remind_at_ms, t.recurrence_rule,
-			t.completed_at_ms, t.sort_order, t.created_at_ms,
-			t.updated_at_ms, t.updated_by_device, t.deleted_at_ms, t.server_seq
+		SELECT ` + s.taskSelectCols("t.") + `
 		FROM tasks t
 		WHERE ` + whereSQL + `
 		ORDER BY ` + orderBy
@@ -250,7 +246,7 @@ func appendSearchCondition(conds []string, args []any, rawQuery string) ([]strin
 func (s *Store) GetTaskDetail(ctx context.Context, id string) (TaskDetail, error) {
 	var detail TaskDetail
 	err := s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
-		task, err := getTaskTx(tx, id)
+		task, err := getTaskWithColsTx(tx, id, s.hasTimeBlockCols)
 		if err != nil {
 			return err
 		}

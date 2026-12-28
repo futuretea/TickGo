@@ -43,6 +43,7 @@ func Attach(b *Bundle, st *store.Store, sh platform.Shell, pomo *pomodoro.Engine
 		onMutate = syncEng.NotifyLocalChange
 	}
 	b.App.store = st
+	b.App.onMutate = onMutate
 	b.Tasks.store = st
 	b.Tasks.shell = sh
 	b.Tasks.onMutate = onMutate

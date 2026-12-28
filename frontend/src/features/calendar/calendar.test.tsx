@@ -362,4 +362,101 @@ describe("CalendarView interactions, rescheduling, quick-add, and fault invarian
     expect(view.getAllByText("不做了").length > 0).toBe(true);
     expect(view.queryByText("已过期")).toBeNull();
   });
+
+  test("week timeline renders time blocks, supports drag-drop onto time slots, all-day demotion, and slot-targeted quick-add", async () => {
+    const start09 = new Date(2026, 11, 27, 9, 0, 0, 0).getTime();
+    const timedBlock = makeTask({
+      id: "t-block",
+      title: "架构评审",
+      startAtMs: start09,
+      durationMin: 90,
+      dueAtMs: start09 + 90 * 60_000,
+      dueAllDay: false,
+    });
+    const unsched = makeTask({ id: "t-unsched", title: "写集成测试" });
+
+    const onReschedule = mock(async (_id: string, _patch: TaskUpdateInput) => true);
+    const onQuickAdd = mock(async (_raw: string, _due: number, _list?: string, _tb?: { startAtMs: number; durationMin: number }) => true);
+
+    const view = render(
+      <CalendarView
+        tasks={[timedBlock, unsched]}
+        lists={[workList]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={onReschedule}
+        onQuickAddToDate={onQuickAdd}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    // Switch to Week timeline view.
+    fireEvent.click(view.getByRole("button", { name: "周" }));
+    expect(view.container.querySelector('[data-time-block-id="t-block"]')).toBeTruthy();
+    expect(view.getAllByText("09:00 – 10:30").length > 0).toBe(true);
+    // Zero nested interactive controls inside timeline blocks or slots.
+    expect(view.container.querySelectorAll('[role="button"] button, button button').length).toBe(0);
+
+    // Drag unscheduled task onto 2026-12-23 14:00 slot -> schedules 60m time block.
+    const slot23_14 = view.container.querySelector('[data-slot-date="2026-12-23"][data-slot-hour="14"]')!;
+    fireEvent.drop(slot23_14, makeDropEvent("t-unsched"));
+    const want14Start = new Date(2026, 11, 23, 14, 0, 0, 0).getTime();
+    expect(onReschedule).toHaveBeenCalledWith("t-unsched", {
+      startAtMs: want14Start,
+      durationMin: 60,
+      dueAtMs: want14Start + 60 * 60_000,
+      dueAllDay: false,
+    });
+
+    // Drag existing 90m time block onto 2026-12-24 11:00 slot -> preserves 90m duration.
+    const slot24_11 = view.container.querySelector('[data-slot-date="2026-12-24"][data-slot-hour="11"]')!;
+    fireEvent.drop(slot24_11, makeDropEvent("t-block"));
+    const want11Start = new Date(2026, 11, 24, 11, 0, 0, 0).getTime();
+    expect(onReschedule).toHaveBeenCalledWith("t-block", {
+      startAtMs: want11Start,
+      durationMin: 90,
+      dueAtMs: want11Start + 90 * 60_000,
+      dueAllDay: false,
+    });
+
+    // Dropping a time-blocked task onto the All-Day header demotes it to all-day (clearTimeBlock: true).
+    const allDay25 = view.container.querySelector('[data-date-key="2026-12-25"]')!;
+    fireEvent.drop(allDay25, makeDropEvent("t-block"));
+    expect(onReschedule).toHaveBeenCalledWith("t-block", {
+      dueAtMs: localEndMs(2026, 12, 25),
+      dueAllDay: true,
+      clearTimeBlock: true,
+    });
+
+    // Clicking a time slot targets the top quick-add bar to that slot and sets aria-pressed.
+    const slotBtn = view.getByRole("button", { name: "选择 2026-12-23 14:00 时段" });
+    expect(slotBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(slotBtn);
+    expect(slotBtn.getAttribute("aria-pressed")).toBe("true");
+    const input = view.getByLabelText(/添加任务到.*14:00/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "写架构文档" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => {
+      expect(onQuickAdd).toHaveBeenCalledWith(
+        "写架构文档",
+        want14Start + 60 * 60_000,
+        undefined,
+        { startAtMs: want14Start, durationMin: 60 }
+      );
+    });
+
+    // Starting a drag applies pointer-events-none to TimeBlockCard so drops can land on occupied slots.
+    const blockEl = view.container.querySelector('[data-time-block-id="t-block"]')!;
+    expect(blockEl.className).not.toContain("pointer-events-none");
+    fireEvent.dragStart(blockEl, { dataTransfer: { setData: () => {}, effectAllowed: "move" } });
+    expect(blockEl.className).toContain("pointer-events-none");
+    fireEvent.dragEnd(blockEl);
+    expect(blockEl.className).not.toContain("pointer-events-none");
+  });
 });

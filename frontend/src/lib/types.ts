@@ -11,6 +11,8 @@ export interface QuickAddContextDefaults {
   defaultPriority?: Priority;
   defaultDueAtMs?: number;
   defaultDueAllDay?: boolean;
+  defaultStartAtMs?: number;
+  defaultDurationMin?: number;
   defaultTagIds?: string[];
 }
 
