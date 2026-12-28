@@ -22,7 +22,7 @@ function UndoConflictBanner({
     <div
       role="alert"
       aria-live="assertive"
-      className="space-y-2.5 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] p-3 text-xs text-[var(--status-danger-text)]"
+      className="tg-panel-enter space-y-2.5 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] p-3 text-xs text-[var(--status-danger-text)]"
     >
       <div className="font-semibold">检测到批后人工修改冲突，未执行撤销（强制撤销将覆盖下方修改）</div>
       <ul className="space-y-1 pl-4 list-disc">
@@ -157,7 +157,7 @@ export function RecentBatchesStrip({
         <details className="group rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)]/40 text-xs">
           <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-3 py-2 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] select-none tabular-nums">
             <span>更早的 {rest.length} 条变更记录</span>
-            <ChevronRightIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)] transition-transform group-open:rotate-90" />
+            <ChevronRightIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--duration-fast)] ease-[var(--ease-standard)] group-open:rotate-90" />
           </summary>
           <ul className="space-y-1.5 px-2.5 pb-2.5">
             {rest.map((batch) => (

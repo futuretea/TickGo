@@ -13,6 +13,40 @@ interface MobileNavProps {
   onSelectPomodoro: () => void;
 }
 
+function MobileNavTab({
+  active,
+  label,
+  tabular,
+  icon: Icon,
+  onClick,
+}: {
+  active: boolean;
+  label: string;
+  tabular?: boolean;
+  icon: typeof SunIcon;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      className={`group flex min-h-12 flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-medium transition-colors duration-[var(--duration-fast)] active:bg-[var(--bg-active)] ${
+        active ? "text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+      }`}
+    >
+      <span
+        className={`flex h-7 w-11 items-center justify-center rounded-full transition-[background-color,scale] duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] group-active:scale-95 ${
+          active ? "bg-[var(--accent-soft)]" : "bg-transparent"
+        }`}
+      >
+        <Icon className="h-5 w-5" />
+      </span>
+      <span className={tabular ? "tabular-nums" : undefined}>{label}</span>
+    </button>
+  );
+}
+
 export function MobileNav({
   navMode,
   mobileDrawerOpen,
@@ -30,40 +64,22 @@ export function MobileNav({
   const isQuadrantActive = !mobileDrawerOpen && navMode.kind === "quadrant";
   const isPomodoroActive = !mobileDrawerOpen && navMode.kind === "pomodoro";
 
-  const tabClass = (active: boolean) =>
-    `flex min-h-12 flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-medium transition-colors active:bg-[var(--bg-active)] ${
-      active
-        ? "text-[var(--accent-text)]"
-        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-    }`;
-
   return (
     <nav
       aria-label="底部主导航"
       className="safe-bottom grid grid-cols-5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] md:hidden"
     >
-      <button type="button" onClick={onSelectToday} aria-current={isTodayActive ? "page" : undefined} className={tabClass(isTodayActive)}>
-        <SunIcon className="h-5 w-5" />
-        <span>今天</span>
-      </button>
-      <button type="button" onClick={onSelectCalendar} aria-current={isCalendarActive ? "page" : undefined} className={tabClass(isCalendarActive)}>
-        <CalendarIcon className="h-5 w-5" />
-        <span>日历</span>
-      </button>
-      <button type="button" onClick={onOpenDrawer} aria-current={isListsActive ? "page" : undefined} className={tabClass(isListsActive)}>
-        <ListIcon className="h-5 w-5" />
-        <span>清单</span>
-      </button>
-      <button type="button" onClick={onSelectQuadrant} aria-current={isQuadrantActive ? "page" : undefined} className={tabClass(isQuadrantActive)}>
-        <QuadrantIcon className="h-5 w-5" />
-        <span>四象限</span>
-      </button>
-      <button type="button" onClick={onSelectPomodoro} aria-current={isPomodoroActive ? "page" : undefined} className={tabClass(isPomodoroActive)}>
-        <TimerIcon className="h-5 w-5" />
-        <span className="tabular-nums">
-          {pomodoro?.trayText ? pomodoro.trayText : "番茄专注"}
-        </span>
-      </button>
+      <MobileNavTab active={isTodayActive} label="今天" icon={SunIcon} onClick={onSelectToday} />
+      <MobileNavTab active={isCalendarActive} label="日历" icon={CalendarIcon} onClick={onSelectCalendar} />
+      <MobileNavTab active={isListsActive} label="清单" icon={ListIcon} onClick={onOpenDrawer} />
+      <MobileNavTab active={isQuadrantActive} label="四象限" icon={QuadrantIcon} onClick={onSelectQuadrant} />
+      <MobileNavTab
+        active={isPomodoroActive}
+        label={pomodoro?.trayText ? pomodoro.trayText : "番茄专注"}
+        tabular={true}
+        icon={TimerIcon}
+        onClick={onSelectPomodoro}
+      />
     </nav>
   );
 }

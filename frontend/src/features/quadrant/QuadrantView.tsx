@@ -139,6 +139,7 @@ export function QuadrantView(props: QuadrantViewProps) {
               items={activeTasks.filter((t) => t.priority === q.priority)}
               listMap={listMap}
               selectedTaskId={props.selectedTaskId}
+              draggingId={draggingId}
               isDragOver={dragOverPriority === q.priority}
               isDraggingAny={draggingId !== null}
               onDragOver={() => setDragOverPriority(q.priority)}

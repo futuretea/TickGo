@@ -16,6 +16,7 @@ import { TaskDetailPane } from "./features/tasks/TaskDetailPane";
 import { TaskListPane } from "./features/tasks/TaskListPane";
 import { shouldHandleAIShortcut, useAIConfig } from "./hooks/useAIConfig";
 import { useDialogA11y } from "./hooks/useDialogA11y";
+import { useAnimateOnKeyChange } from "./hooks/useSlidingIndicator";
 import { useWorkspace, type WorkspaceState } from "./hooks/useWorkspace";
 import { useWorkspaceMutations } from "./hooks/useWorkspaceMutations";
 import type { ConfirmRequest, NavMode } from "./lib/types";
@@ -199,11 +200,14 @@ function renderTaskListView(
 
 function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }: MainContentProps) {
   const isSearching = ws.searchQuery.trim().length > 0;
+  const sectionKey = isSearching ? "tasks" : ws.navMode.kind;
+  const shouldAnimate = useAnimateOnKeyChange(sectionKey);
+
+  let content: React.ReactNode;
   if (!isSearching && ws.navMode.kind === "calendar") {
-    return renderCalendarView(ws, mut, onOpenDrawer, onOpenSync);
-  }
-  if (!isSearching && ws.navMode.kind === "quadrant") {
-    return (
+    content = renderCalendarView(ws, mut, onOpenDrawer, onOpenSync);
+  } else if (!isSearching && ws.navMode.kind === "quadrant") {
+    content = (
       <QuadrantView
         tasks={ws.allActiveTasks}
         lists={ws.lists}
@@ -219,9 +223,8 @@ function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }:
         onOpenSync={onOpenSync}
       />
     );
-  }
-  if (!isSearching && ws.navMode.kind === "pomodoro") {
-    return (
+  } else if (!isSearching && ws.navMode.kind === "pomodoro") {
+    content = (
       <PomodoroView
         snapshot={ws.pomodoro}
         stats={ws.focusStats}
@@ -237,8 +240,15 @@ function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }:
         onOpenSync={onOpenSync}
       />
     );
+  } else {
+    content = renderTaskListView(ws, mut, viewHeader, isSearching, onOpenDrawer, onOpenSync);
   }
-  return renderTaskListView(ws, mut, viewHeader, isSearching, onOpenDrawer, onOpenSync);
+
+  return (
+    <div key={sectionKey} className={`flex h-full min-w-0 flex-1 overflow-hidden ${shouldAnimate ? "tg-view-enter" : ""}`}>
+      {content}
+    </div>
+  );
 }
 
 function MobileDrawerDialog({
@@ -254,7 +264,7 @@ function MobileDrawerDialog({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-[var(--z-drawer)] flex bg-[var(--bg-scrim)] backdrop-blur-[1px] md:hidden"
+      className="tg-scrim-enter fixed inset-0 z-[var(--z-drawer)] flex bg-[var(--bg-scrim)] backdrop-blur-[1px] md:hidden"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -265,7 +275,7 @@ function MobileDrawerDialog({
         aria-modal="true"
         aria-label="导航菜单"
         tabIndex={-1}
-        className="safe-top safe-bottom h-full w-72 max-w-[85vw] bg-[var(--bg-sidebar)] shadow-[var(--shadow-floating)]"
+        className="tg-drawer-left-enter safe-top safe-bottom h-full w-72 max-w-[85vw] bg-[var(--bg-sidebar)] shadow-[var(--shadow-floating)]"
       >
         {children}
       </div>
@@ -289,7 +299,7 @@ function DetailPaneHost({
   const mobileOpen = Boolean(showDetailPane && isCompact && hasDetail);
   const mobileRef = useDialogA11y(mobileOpen, onClose);
   if (!showDetailPane) return null;
-  if (!isCompact) return <div className="flex h-full">{children}</div>;
+  if (!isCompact) return <div className="tg-panel-right-enter flex h-full">{children}</div>;
   if (!mobileOpen) return null;
   return (
     <div
@@ -298,7 +308,7 @@ function DetailPaneHost({
       aria-modal="true"
       aria-label="任务详情"
       tabIndex={-1}
-      className="safe-top safe-bottom fixed inset-0 z-[var(--z-detail-overlay)] flex bg-[var(--bg-surface)]"
+      className="tg-sheet-enter safe-top safe-bottom fixed inset-0 z-[var(--z-detail-overlay)] flex bg-[var(--bg-surface)]"
     >
       {children}
     </div>
@@ -342,7 +352,7 @@ function WorkspaceOverlays(props: WorkspaceOverlaysProps) {
   return (
     <>
       {props.showFab && (
-        <button type="button" onClick={props.onOpenQuickAdd} aria-label="快速添加任务" className="tg-btn-primary fab-safe-bottom fixed right-4 z-[var(--z-fab)] flex h-14 w-14 items-center justify-center rounded-full shadow-[var(--shadow-floating)] md:hidden">
+        <button type="button" onClick={props.onOpenQuickAdd} aria-label="快速添加任务" className="tg-fab fab-safe-bottom fixed right-4 z-[var(--z-fab)] flex h-14 w-14 items-center justify-center rounded-full shadow-[var(--shadow-floating)] md:hidden">
           <PlusIcon className="h-6 w-6" />
         </button>
       )}

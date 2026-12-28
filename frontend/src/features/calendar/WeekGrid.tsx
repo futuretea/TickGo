@@ -1,4 +1,5 @@
 import type { List, TaskView } from "../../generated/mygo";
+import { TaskCheckButton } from "../../components/TaskCheckButton";
 import { WEEKDAY_HEADERS, type CalendarCell } from "./calendarModel";
 import { priorityMeta } from "../../lib/taskMeta";
 
@@ -11,6 +12,7 @@ interface WeekGridProps {
   selectedTaskId: string | null;
   todayKey: string;
   dragOverDateKey: string | null;
+  draggingId?: string | null;
   isDraggingAny: boolean;
   onSelectDate: (dateKey: string) => void;
   onSelectTask: (id: string) => void;
@@ -26,6 +28,7 @@ function WeekTaskCard({
   task,
   list,
   selected,
+  dragging,
   overdue,
   onSelect,
   onToggleComplete,
@@ -35,6 +38,7 @@ function WeekTaskCard({
   task: TaskView;
   list?: List;
   selected: boolean;
+  dragging: boolean;
   overdue: boolean;
   onSelect: () => void;
   onToggleComplete: () => void;
@@ -57,21 +61,23 @@ function WeekTaskCard({
         onDragStart();
       }}
       onDragEnd={onDragEnd}
-      className={`flex items-start gap-1 rounded-xl border p-1 transition-colors ${
+      className={`flex items-start gap-1 rounded-xl border p-1 transition-[background-color,border-color,opacity,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] ${
+        dragging ? "scale-[0.98] opacity-45" : ""
+      } ${
         selected
           ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
           : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 hover:border-[var(--border-default)]"
       }`}
     >
-      <button type="button" onClick={onToggleComplete} aria-label={done ? `标记「${task.title}」为未完成` : `完成任务「${task.title}」`} aria-pressed={done} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)]">
-        <span className={`flex h-4 w-4 items-center justify-center rounded-full border-[1.75px] ${done ? "border-[var(--status-success)] bg-[var(--status-success)] text-white" : `${pMeta.border} bg-[var(--bg-surface)]`}`}>
-          {done && (
-            <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-              <path d="M2.5 6.2 5 8.7 9.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          )}
-        </span>
-      </button>
+      <TaskCheckButton
+        itemId={task.id}
+        done={done}
+        size="sm"
+        ariaLabel={done ? `标记「${task.title}」为未完成` : `完成任务「${task.title}」`}
+        borderClass={pMeta.border}
+        buttonClassName="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)]"
+        onToggle={onToggleComplete}
+      />
       <button type="button" onClick={onSelect} className="min-h-8 min-w-0 flex-1 py-1 text-left">
         <div className={`text-xs leading-snug break-words ${titleClass}`}>{task.title}</div>
         {list && (
@@ -92,6 +98,7 @@ interface WideWeekColumnProps {
   listMap: Map<string, List>;
   selected: boolean;
   selectedTaskId: string | null;
+  draggingId?: string | null;
   isDragOver: boolean;
   overdue: boolean;
   onSelectDate: () => void;
@@ -121,7 +128,7 @@ function WideWeekColumn(p: WideWeekColumnProps) {
         const taskId = e.dataTransfer.getData("text/plain");
         if (taskId) p.onDropOnDate(taskId);
       }}
-      className={`flex min-h-[360px] flex-col rounded-2xl border bg-[var(--bg-surface)] shadow-[var(--shadow-card)] transition-colors ${frameClass}`}
+      className={`flex min-h-[360px] flex-col rounded-2xl border bg-[var(--bg-surface)] shadow-[var(--shadow-card)] transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ${frameClass}`}
     >
       <button
         type="button"
@@ -148,6 +155,7 @@ function WideWeekColumn(p: WideWeekColumnProps) {
               task={task}
               list={task.listId ? p.listMap.get(task.listId) : undefined}
               selected={task.id === p.selectedTaskId}
+              dragging={task.id === p.draggingId}
               overdue={p.overdue}
               onSelect={() => p.onSelectTask(task.id)}
               onToggleComplete={() => p.onToggleComplete(task.id)}
@@ -189,7 +197,7 @@ function CompactWeekStrip({
             onClick={() => onSelectDate(cell.dateKey)}
             aria-label={`选择 ${cell.dateKey}，${count} 条任务`}
             aria-pressed={selected}
-            className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl py-1 transition-colors ${tone}`}
+            className={`tg-pressable flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl py-1 ${tone}`}
           >
             <span className={`text-[10px] ${selected ? "text-white/85" : "text-[var(--text-tertiary)]"}`}>{WEEKDAY_HEADERS[idx]}</span>
             <span className="text-xs font-semibold tabular-nums">{cell.dayNumber}</span>
@@ -233,12 +241,15 @@ function CompactWeekList({
             const pMeta = priorityMeta(task.priority);
             const list = task.listId ? listMap.get(task.listId) : undefined;
             return (
-              <div key={task.id} className={`flex items-center gap-1 rounded-xl border px-1.5 py-1 ${task.id === selectedTaskId ? "border-[var(--accent-border)] bg-[var(--accent-soft)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"}`}>
-                <button type="button" onClick={() => onToggleComplete(task.id)} aria-label={done ? `标记「${task.title}」为未完成` : `完成任务「${task.title}」`} aria-pressed={done} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)]">
-                  <span className={`flex h-[18px] w-[18px] items-center justify-center rounded-full border-[1.75px] ${done ? "border-[var(--status-success)] bg-[var(--status-success)] text-white" : `${pMeta.border} bg-[var(--bg-surface)]`}`}>
-                    {done && <svg viewBox="0 0 12 12" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true"><path d="M2.5 6.2 5 8.7 9.5 3.5" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-                  </span>
-                </button>
+              <div key={task.id} className={`flex items-center gap-1 rounded-xl border px-1.5 py-1 transition-colors duration-[var(--duration-fast)] ${task.id === selectedTaskId ? "border-[var(--accent-border)] bg-[var(--accent-soft)]" : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"}`}>
+                <TaskCheckButton
+                  itemId={task.id}
+                  done={done}
+                  size="sm"
+                  ariaLabel={done ? `标记「${task.title}」为未完成` : `完成任务「${task.title}」`}
+                  borderClass={pMeta.border}
+                  onToggle={() => onToggleComplete(task.id)}
+                />
                 <button type="button" onClick={() => onSelectTask(task.id)} className="min-h-10 min-w-0 flex-1 py-1 text-left">
                   <div className={`truncate text-sm ${done ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"}`}>{task.title}</div>
                   {(list || (overdue && !done)) && (
@@ -273,6 +284,7 @@ export function WeekGrid(props: WeekGridProps) {
             listMap={props.listMap}
             selected={cell.dateKey === props.selectedDateKey}
             selectedTaskId={props.selectedTaskId}
+            draggingId={props.draggingId}
             isDragOver={props.dragOverDateKey === cell.dateKey}
             overdue={cell.dateKey < props.todayKey}
             onSelectDate={() => props.onSelectDate(cell.dateKey)}

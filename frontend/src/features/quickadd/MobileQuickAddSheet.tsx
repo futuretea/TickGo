@@ -93,8 +93,8 @@ export function MobileQuickAddSheet({ open, contextLabel, onClose, onQuickAdd }:
   };
 
   return (
-    <div className="fixed inset-0 z-[var(--z-modal)] flex items-end bg-[var(--bg-scrim)] backdrop-blur-[1px] md:hidden" onClick={(e) => { if (e.target === e.currentTarget && !saving) onClose(); }}>
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="tg-panel-enter pb-safe-4 relative max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-3xl border-t border-[var(--border-default)] bg-[var(--bg-floating)] px-4 pt-3 shadow-[var(--shadow-floating)]">
+    <div className="tg-scrim-enter fixed inset-0 z-[var(--z-modal)] flex items-end bg-[var(--bg-scrim)] backdrop-blur-[1px] md:hidden" onClick={(e) => { if (e.target === e.currentTarget && !saving) onClose(); }}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="tg-sheet-enter pb-safe-4 relative max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-3xl border-t border-[var(--border-default)] bg-[var(--bg-floating)] px-4 pt-3 shadow-[var(--shadow-floating)]">
         <div aria-hidden="true" className="mx-auto mb-3 h-1 w-9 rounded-full bg-[var(--border-strong)]" />
         <SheetHeader titleId={titleId} contextLabel={contextLabel} disabled={saving} onClose={onClose} />
         <form onSubmit={handleSubmit} className="space-y-3">

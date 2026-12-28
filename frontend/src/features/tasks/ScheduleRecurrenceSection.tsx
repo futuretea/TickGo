@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from "react";
 import type { TaskDetail, TaskUpdateInput } from "../../generated/mygo";
 import { RepeatIcon } from "../../components/Icons";
+import { SlidingPill } from "../../components/SlidingIndicator";
+import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import {
   dateInputToMs,
   endOfDayMs,
@@ -28,6 +30,9 @@ const QUICK_DATES = [
 function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
   const dueDateId = useId();
   const activeDateStr = msToDateInput(detail.dueAtMs);
+  const activeQuick = QUICK_DATES.find((btn) => activeDateStr === msToDateInput(endOfDayMs(btn.offset)))?.label ?? null;
+  const slider = useSlidingIndicator(activeQuick, detail.id);
+
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
@@ -35,25 +40,26 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
           截止日期
         </label>
         {detail.dueAtMs && (
-          <button type="button" onClick={() => void onUpdateTask(detail.id, { clearDue: true })} className="min-h-8 rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)]">
+          <button type="button" onClick={() => void onUpdateTask(detail.id, { clearDue: true })} className="tg-pressable min-h-8 rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)]">
             清除
           </button>
         )}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <div className="inline-flex rounded-lg bg-[var(--bg-surface-muted)] p-0.5">
+        <div ref={slider.containerRef} className="relative inline-flex rounded-lg bg-[var(--bg-surface-muted)] p-0.5">
+          <SlidingPill ready={slider.ready} style={slider.style} className="rounded-md" />
           {QUICK_DATES.map((btn) => {
-            const target = msToDateInput(endOfDayMs(btn.offset));
-            const selected = activeDateStr === target;
+            const selected = activeQuick === btn.label;
             return (
               <button
                 key={btn.label}
                 type="button"
+                data-segment-key={btn.label}
                 aria-pressed={selected}
                 onClick={() => void onUpdateTask(detail.id, { dueAtMs: endOfDayMs(btn.offset), dueAllDay: true })}
-                className={`min-h-8 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`relative z-10 min-h-8 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-[var(--duration-fast)] ${
                   selected
-                    ? "bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-[var(--shadow-control)]"
+                    ? `text-[var(--accent-text)] ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -172,7 +178,7 @@ function RecurrenceField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProp
           <option value="yearly">按年重复</option>
         </select>
         {recurrence && (
-          <label htmlFor={intervalId} className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+          <label htmlFor={intervalId} className="tg-chip-enter inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
             <span>间隔</span>
             <input
               id={intervalId}

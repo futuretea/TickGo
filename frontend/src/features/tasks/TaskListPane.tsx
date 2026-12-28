@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import type { List, Priority, Status as SyncStatus, Tag, TaskView } from "../../generated/mygo";
 import { CheckCircleIcon, CloseIcon, MenuIcon, PlusIcon, RepeatIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
+import { TaskCheckButton } from "../../components/TaskCheckButton";
 import { endOfDayMs, formatDueBadge } from "../../lib/date";
 import { formatRecurrenceLabel } from "../../lib/recurrence";
 import { priorityMeta } from "../../lib/taskMeta";
@@ -131,17 +132,17 @@ function QuickAddPreviewStrip({ raw }: { raw: string }) {
     <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1 text-[11px] text-[var(--text-secondary)]">
       <span className="text-[var(--text-tertiary)]">识别：</span>
       {parsed.priorityLabel && (
-        <span className="rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-primary)]">
+        <span className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-primary)]">
           {parsed.priorityLabel}
         </span>
       )}
       {parsed.dueLabel && (
-        <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">
+        <span className="tg-chip-enter rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">
           {parsed.dueLabel}
         </span>
       )}
-      {parsed.tags.map((t) => (
-        <span key={t} className="rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">
+      {parsed.tags.map((t, idx) => (
+        <span key={idx} className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">
           #{t}
         </span>
       ))}
@@ -172,7 +173,7 @@ function QuickAddActionChips({
         onClick={onCyclePriority}
         aria-label={`优先级：${prioMeta.label}，点击切换`}
         title={`优先级：${prioMeta.label}`}
-        className={`min-h-10 min-w-10 shrink-0 rounded-lg px-2.5 text-xs font-medium transition-colors hover:brightness-95 dark:hover:brightness-110 ${prioMeta.badgeBg}`}
+        className={`tg-pressable min-h-10 min-w-10 shrink-0 rounded-lg px-2.5 text-xs font-medium hover:brightness-95 dark:hover:brightness-110 ${prioMeta.badgeBg}`}
       >
         {prioMeta.shortLabel}
       </button>
@@ -181,7 +182,7 @@ function QuickAddActionChips({
         onClick={onCycleDue}
         aria-label={`默认截止日期：${dueChip.label}，点击切换`}
         title="切换默认截止日期"
-        className={`min-h-10 min-w-10 shrink-0 rounded-lg px-2.5 text-xs font-medium transition-colors ${
+        className={`tg-pressable min-h-10 min-w-10 shrink-0 rounded-lg px-2.5 text-xs font-medium ${
           dueChip.active
             ? "bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent-soft-hover)]"
             : "bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]"
@@ -190,7 +191,7 @@ function QuickAddActionChips({
         {dueChip.label}
       </button>
       {canSubmit && (
-        <button type="submit" disabled={submitting} className="tg-btn-primary min-h-10 min-w-10 shrink-0 rounded-lg px-3.5 text-xs font-medium disabled:opacity-50">
+        <button type="submit" disabled={submitting} className="tg-btn-primary tg-chip-enter min-h-10 min-w-10 shrink-0 rounded-lg px-3.5 text-xs font-medium disabled:opacity-50">
           {submitting ? "添加中…" : "添加"}
         </button>
       )}
@@ -335,37 +336,23 @@ function TaskRow({
   return (
     <li
       style={{ contentVisibility: "auto", containIntrinsicSize: "58px" }}
-      className={`flex items-start gap-1 rounded-xl border px-1.5 py-1 transition-colors ${
+      className={`flex items-start gap-1 rounded-xl border px-1.5 py-1 transition-[background-color,border-color] duration-[var(--duration-fast)] ease-[var(--ease-standard)] ${
         selected
           ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
           : "border-transparent hover:bg-[var(--bg-hover)]"
       }`}
     >
-      <button
-        type="button"
-        onClick={onToggleComplete}
-        aria-label={done ? `标记「${task.title}」为未完成` : `完成任务「${task.title}」`}
-        aria-pressed={done}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] active:scale-95"
-      >
-        <span
-          className={`flex h-[19px] w-[19px] items-center justify-center rounded-full border-[1.75px] transition-colors ${
-            done
-              ? "border-[var(--status-success)] bg-[var(--status-success)] text-white"
-              : `${pMeta.border} bg-[var(--bg-surface)]`
-          }`}
-        >
-          {done && (
-            <svg viewBox="0 0 12 12" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-              <path d="M2.5 6.2 5 8.7 9.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          )}
-        </span>
-      </button>
+      <TaskCheckButton
+        itemId={task.id}
+        done={done}
+        ariaLabel={done ? `标记「${task.title}」为未完成` : `完成任务「${task.title}」`}
+        borderClass={pMeta.border}
+        onToggle={onToggleComplete}
+      />
 
-      <button type="button" onClick={onSelect} className="min-h-10 min-w-0 flex-1 rounded-lg px-1.5 py-1.5 text-left transition-colors">
+      <button type="button" onClick={onSelect} className="min-h-10 min-w-0 flex-1 rounded-lg px-1.5 py-1.5 text-left transition-colors duration-[var(--duration-fast)]">
         <div
-          className={`text-[14px] leading-snug break-words ${
+          className={`text-[14px] leading-snug break-words transition-colors duration-[var(--duration-fast)] ${
             done ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"
           }`}
         >

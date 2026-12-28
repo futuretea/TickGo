@@ -26,7 +26,7 @@ function TagEditForm({
   onSubmit: (e: FormEvent) => void;
 }) {
   return (
-    <form onSubmit={onSubmit} className="flex items-center gap-1.5 px-1 py-1">
+    <form onSubmit={onSubmit} className="tg-panel-enter flex items-center gap-1.5 px-1 py-1">
       <input
         type="text"
         name="editTagName"
@@ -67,12 +67,18 @@ function TagRow({
         type="button"
         onClick={onSelect}
         aria-current={active ? "page" : undefined}
-        className={`flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1 text-[13.5px] transition-colors ${
+        className={`relative flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1 text-[13.5px] transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] ${
           active
             ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]"
             : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"
         }`}
       >
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-2 bottom-2 left-0 w-[2.5px] rounded-full bg-[var(--accent)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${
+            active ? "scale-y-100 opacity-100" : "scale-y-50 opacity-0"
+          }`}
+        />
         <span className="min-w-0 flex-1 truncate text-left">
           <span className="mr-0.5 text-[var(--text-tertiary)]">#</span>
           {tag.name}
@@ -137,11 +143,11 @@ export function TagSection({ tags, counts, activeTagId, onSelectTag, onCreateTag
       <div className="mb-1 flex items-center justify-between px-2">
         <span className="text-[11px] font-semibold tracking-wider text-[var(--text-tertiary)] uppercase">标签</span>
         <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建标签" aria-expanded={adding} title="新建标签" className="tg-btn-ghost flex h-8 w-8 items-center justify-center rounded-md">
-          <PlusIcon className="h-4 w-4" />
+          <PlusIcon className={`h-4 w-4 transition-transform duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${adding ? "rotate-45" : ""}`} />
         </button>
       </div>
       {adding && (
-        <form onSubmit={handleCreate} className="mb-2 flex items-center gap-1.5 px-1">
+        <form onSubmit={handleCreate} className="tg-panel-enter mb-2 flex items-center gap-1.5 px-1">
           <input type="text" name="newTagName" autoComplete="off" aria-label="新标签名称" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="标签名…" className="tg-input min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-sm" />
           <button type="submit" disabled={submitting || !newName.trim()} className="tg-btn-primary min-h-9 shrink-0 rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-50">
             添加

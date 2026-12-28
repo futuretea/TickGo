@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, type KeyboardEvent, type RefObject } from "react";
 import type { ConfigView, List, TaskView } from "../../generated/mygo";
 import { CloseIcon, SparklesIcon } from "../../components/Icons";
+import { SlidingPill } from "../../components/SlidingIndicator";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
+import { useAnimateOnKeyChange, useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import { presetDisplayLabel } from "./aiDisplay";
 import {
   BreakdownTab,
@@ -86,6 +88,14 @@ function ModalHeader({
   );
 }
 
+function resolveNextTabIndex(curIdx: number, key: string): number {
+  if (key === "ArrowRight") return (curIdx + 1) % TABS.length;
+  if (key === "ArrowLeft") return (curIdx - 1 + TABS.length) % TABS.length;
+  if (key === "Home") return 0;
+  if (key === "End") return TABS.length - 1;
+  return -1;
+}
+
 function TabBar({
   baseId,
   active,
@@ -100,22 +110,16 @@ function TabBar({
   onChange: (tab: AITab) => void;
 }) {
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const slider = useSlidingIndicator(active, undefined, pendingProposalTab);
 
   useEffect(() => {
     const idx = TABS.findIndex((t) => t.id === active);
-    if (idx >= 0) {
-      tabRefs.current[idx]?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
-    }
+    if (idx >= 0) tabRefs.current[idx]?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
   }, [active]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
-    const curIdx = TABS.findIndex((t) => t.id === active);
-    let nextIdx = -1;
-    if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % TABS.length;
-    else if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + TABS.length) % TABS.length;
-    else if (e.key === "Home") nextIdx = 0;
-    else if (e.key === "End") nextIdx = TABS.length - 1;
+    const nextIdx = resolveNextTabIndex(TABS.findIndex((t) => t.id === active), e.key);
     if (nextIdx < 0) return;
     e.preventDefault();
     onChange(TABS[nextIdx].id);
@@ -124,19 +128,25 @@ function TabBar({
 
   return (
     <div
+      ref={slider.containerRef}
       role="tablist"
       aria-label="AI 功能切换"
       onKeyDown={handleKeyDown}
-      className="flex flex-nowrap gap-0.5 overflow-x-auto rounded-xl bg-[var(--bg-surface-muted)] p-1 sm:gap-1"
+      className="relative flex flex-nowrap gap-0.5 overflow-x-auto rounded-xl bg-[var(--bg-surface-muted)] p-1 sm:gap-1"
     >
+      <SlidingPill ready={slider.ready} style={slider.style} className="rounded-lg" />
       {TABS.map((item, idx) => {
         const selected = active === item.id;
         const hasPendingDot = pendingProposalTab === item.id && !selected;
+        const activeTone = slider.ready
+          ? "text-[var(--text-primary)]"
+          : "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-control)]";
         return (
           <button
             key={item.id}
             ref={(el) => { tabRefs.current[idx] = el; }}
             id={`${baseId}-tab-${item.id}`}
+            data-segment-key={item.id}
             type="button"
             role="tab"
             aria-selected={selected}
@@ -144,10 +154,8 @@ function TabBar({
             tabIndex={selected ? 0 : -1}
             disabled={disabled && !selected}
             onClick={() => onChange(item.id)}
-            className={`relative flex min-h-10 flex-1 shrink-0 items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
-              selected
-                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-control)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className={`relative z-10 flex min-h-10 flex-1 shrink-0 items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors duration-[var(--duration-fast)] sm:px-2.5 ${
+              selected ? activeTone : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
             }`}
           >
             <span>{item.label}</span>
@@ -186,7 +194,7 @@ function ModalStatusBanners({
       <div
         role="alert"
         aria-live="assertive"
-        className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] p-3 text-xs text-[var(--status-danger-text)] break-words"
+        className="tg-panel-enter mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] p-3 text-xs text-[var(--status-danger-text)] break-words"
       >
         <span className="min-w-0 flex-1">{err}</span>
         {showSettingsLink && (
@@ -207,7 +215,7 @@ function ModalStatusBanners({
     <div
       role="status"
       aria-live="polite"
-      className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--status-success-soft)] px-3 py-2 text-xs text-[var(--status-success-text)] break-words"
+      className="tg-panel-enter mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--status-success-soft)] px-3 py-2 text-xs text-[var(--status-success-text)] break-words"
     >
       <span className="min-w-0 flex-1">{notice}</span>
       {showGoWorkflow && (
@@ -367,9 +375,16 @@ function ModalScrollBody({
   primaryFocusRef: RefObject<HTMLElement | null>;
 }) {
   const showRecentBatches = (ctrl.tab !== "settings" && props.config.enabled) || Boolean(ctrl.history.undoConflict);
+  const tabAnimated = useAnimateOnKeyChange(ctrl.tab);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5 sm:px-5 sm:py-4">
-      <div role="tabpanel" id={`${tabBaseId}-panel-${ctrl.tab}`} aria-labelledby={`${tabBaseId}-tab-${ctrl.tab}`}>
+      <div
+        key={ctrl.tab}
+        role="tabpanel"
+        id={`${tabBaseId}-panel-${ctrl.tab}`}
+        aria-labelledby={`${tabBaseId}-tab-${ctrl.tab}`}
+        className={tabAnimated ? "tg-view-enter" : undefined}
+      >
         <ActivePanel props={props} ctrl={ctrl} primaryFocusRef={primaryFocusRef} />
       </div>
       {ctrl.runner.streaming && ctrl.tab !== "settings" && <AIStreamStatusPanel stream={ctrl.runner.stream} />}
@@ -415,7 +430,7 @@ export function AICopilotModal(props: AICopilotModalProps) {
 
   return (
     <div
-      className="safe-top safe-bottom fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] p-3 backdrop-blur-[2px] sm:p-4"
+      className="tg-scrim-enter safe-top safe-bottom fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] p-3 backdrop-blur-[2px] sm:p-4"
       onClick={(e) => { if (e.target === e.currentTarget && !ctrl.busy) props.onClose(); }}
     >
       <div
@@ -424,7 +439,7 @@ export function AICopilotModal(props: AICopilotModalProps) {
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="tg-panel-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] shadow-[var(--shadow-floating)]"
+        className="tg-dialog-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] shadow-[var(--shadow-floating)]"
       >
         <div className="shrink-0 border-b border-[var(--border-subtle)] px-4 pt-4 pb-3 sm:px-5 sm:pt-5">
           <ModalHeader titleId={titleId} config={props.config} busy={ctrl.busy} onClose={props.onClose} />

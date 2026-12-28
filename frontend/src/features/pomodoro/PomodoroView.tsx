@@ -2,6 +2,8 @@ import { useState } from "react";
 import type { FocusStats, Phase, Snapshot, State, Status as SyncStatus, TaskView } from "../../generated/mygo";
 import { MenuIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
+import { SlidingPill } from "../../components/SlidingIndicator";
+import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import { buildTaskTitleMap, FocusStatsSection } from "./FocusStatsSection";
 import { TimerRing } from "./TimerRing";
 
@@ -52,20 +54,23 @@ function FocusPresetSelector({
   onDurationChange: (m: number) => void;
   onTaskChange: (id: string) => void;
 }) {
+  const slider = useSlidingIndicator(String(durationMin));
   return (
     <div className="mb-5 flex w-full max-w-md flex-col items-center gap-3">
-      <div className="inline-flex rounded-xl bg-[var(--bg-surface-muted)] p-1" role="group" aria-label="选择专注时长">
+      <div ref={slider.containerRef} className="relative inline-flex rounded-xl bg-[var(--bg-surface-muted)] p-1" role="group" aria-label="选择专注时长">
+        <SlidingPill ready={slider.ready} style={slider.style} className="rounded-lg" />
         {PRESETS.map((m) => {
           const active = durationMin === m;
           return (
             <button
               key={m}
               type="button"
+              data-segment-key={String(m)}
               aria-pressed={active}
               onClick={() => onDurationChange(m)}
-              className={`min-h-9 rounded-lg px-4 py-1.5 text-xs font-medium tabular-nums transition-colors ${
+              className={`relative z-10 min-h-9 rounded-lg px-4 py-1.5 text-xs font-medium tabular-nums transition-colors duration-[var(--duration-fast)] ${
                 active
-                  ? "bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-[var(--shadow-control)]"
+                  ? `text-[var(--accent-text)] ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -114,12 +119,12 @@ function PomodoroActionControls({
   onStop: () => void;
 }) {
   const secondaryBtn = "tg-btn-secondary min-h-11 rounded-xl px-4 py-2.5 text-sm font-medium disabled:opacity-50";
-  const stopBtn = "min-h-11 rounded-xl border border-[var(--status-danger-border)] bg-[var(--bg-surface)] px-5 py-2.5 text-sm font-medium text-[var(--status-danger-text)] transition-colors hover:bg-[var(--status-danger-soft)] disabled:opacity-50";
+  const stopBtn = "tg-pressable min-h-11 rounded-xl border border-[var(--status-danger-border)] bg-[var(--bg-surface)] px-5 py-2.5 text-sm font-medium text-[var(--status-danger-text)] hover:bg-[var(--status-danger-soft)] disabled:opacity-50";
 
   if (isBreakIdle) {
     return (
       <div className="flex w-full max-w-md flex-col gap-2.5 sm:flex-row sm:justify-center">
-        <button type="button" disabled={busy} onClick={() => onStartBreak(phase === "long_break")} className="min-h-11 rounded-xl bg-emerald-700 px-6 py-2.5 text-sm font-semibold text-white shadow-[var(--shadow-control)] transition-colors hover:bg-emerald-800 active:bg-emerald-900 disabled:opacity-50">
+        <button type="button" disabled={busy} onClick={() => onStartBreak(phase === "long_break")} className="tg-pressable min-h-11 rounded-xl bg-emerald-700 px-6 py-2.5 text-sm font-semibold text-white shadow-[var(--shadow-control)] hover:bg-emerald-800 active:bg-emerald-900 disabled:opacity-50">
           {phase === "long_break" ? "开始长休 15 分钟" : "开始短休 5 分钟"}
         </button>
         <button type="button" disabled={busy} onClick={onStartFocus} className={secondaryBtn}>跳过休息，开始专注</button>
@@ -142,7 +147,7 @@ function PomodoroActionControls({
   return (
     <div className="flex flex-wrap items-center justify-center gap-2.5">
       {state === "running" ? (
-        <button type="button" disabled={busy} onClick={onPause} className="min-h-11 rounded-xl bg-amber-700 px-6 py-2.5 text-sm font-semibold text-white shadow-[var(--shadow-control)] transition-colors hover:bg-amber-800 active:bg-amber-900 disabled:opacity-50">
+        <button type="button" disabled={busy} onClick={onPause} className="tg-pressable min-h-11 rounded-xl bg-amber-700 px-6 py-2.5 text-sm font-semibold text-white shadow-[var(--shadow-control)] hover:bg-amber-800 active:bg-amber-900 disabled:opacity-50">
           暂停
         </button>
       ) : (

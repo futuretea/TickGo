@@ -22,7 +22,7 @@ export function ToastBanner({
           <div
             role="alert"
             aria-live="assertive"
-            className="tg-panel-enter pointer-events-auto mx-auto flex max-w-2xl items-center justify-between gap-3 rounded-xl border border-[var(--status-danger-border)] bg-[var(--bg-floating)] px-4 py-2.5 text-xs text-[var(--status-danger-text)] shadow-[var(--shadow-floating)]"
+            className="tg-toast-top-enter pointer-events-auto mx-auto flex max-w-2xl items-center justify-between gap-3 rounded-xl border border-[var(--status-danger-border)] bg-[var(--bg-floating)] px-4 py-2.5 text-xs text-[var(--status-danger-text)] shadow-[var(--shadow-floating)]"
           >
             <span className="min-w-0 flex-1 leading-relaxed break-words font-medium">{error}</span>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -52,17 +52,19 @@ export function ToastBanner({
         <div
           role="status"
           aria-live="polite"
-          className="tg-panel-enter fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-1/2 z-[70] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-50 shadow-[var(--shadow-floating)] md:bottom-6 dark:border-[var(--border-strong)] dark:bg-[#222938]"
+          className="pointer-events-none fixed inset-x-0 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-[70] flex justify-center px-4 md:bottom-6"
         >
-          <span className="min-w-0 break-words">{toast}</span>
-          <button
-            type="button"
-            onClick={onDismissToast}
-            aria-label="关闭提示"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
-          >
-            <CloseIcon className="h-3 w-3" />
-          </button>
+          <div className="tg-toast-bottom-enter pointer-events-auto flex max-w-full items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-50 shadow-[var(--shadow-floating)] dark:border-[var(--border-strong)] dark:bg-[#222938]">
+            <span className="min-w-0 break-words">{toast}</span>
+            <button
+              type="button"
+              onClick={onDismissToast}
+              aria-label="关闭提示"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-300 transition-[background-color,color,scale] duration-[var(--duration-fast)] hover:bg-white/10 hover:text-white active:scale-95"
+            >
+              <CloseIcon className="h-3 w-3" />
+            </button>
+          </div>
         </div>
       )}
     </>

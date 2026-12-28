@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type { Subtask } from "../../generated/mygo";
 import { CloseIcon, PencilIcon } from "../../components/Icons";
+import { TaskCheckButton } from "../../components/TaskCheckButton";
 import { isIMEComposing } from "../../lib/keyboard";
 
 interface SubtaskSectionProps {
@@ -18,25 +19,16 @@ function SubtaskRow({ sub, editing, editTitle, onEditTitleChange, onStartEdit, o
   onStartEdit: () => void; onCancelEdit: () => void; onCommitEdit: () => void; onToggle: () => void; onDelete: () => void;
 }) {
   return (
-    <div className="group flex items-start gap-1 rounded-lg px-1 py-0.5 hover:bg-[var(--bg-hover)]">
-      <button
-        type="button"
-        role="checkbox"
-        aria-checked={sub.done}
-        aria-label={sub.done ? `取消完成子任务「${sub.title}」` : `完成子任务「${sub.title}」`}
-        onClick={onToggle}
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
-      >
-        <span
-          className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] transition-colors ${
-            sub.done
-              ? "border-[var(--status-success)] bg-[var(--status-success)] text-white"
-              : "border-[var(--border-strong)] bg-[var(--bg-surface)]"
-          }`}
-        >
-          {sub.done && "✓"}
-        </span>
-      </button>
+    <div className="group flex items-start gap-1 rounded-lg px-1 py-0.5 transition-colors duration-[var(--duration-fast)] hover:bg-[var(--bg-hover)]">
+      <TaskCheckButton
+        itemId={sub.id}
+        done={sub.done}
+        variant="square"
+        roleCheckbox={true}
+        ariaLabel={sub.done ? `取消完成子任务「${sub.title}」` : `完成子任务「${sub.title}」`}
+        buttonClassName="flex h-9 w-9 shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
+        onToggle={onToggle}
+      />
       {editing ? (
         <input
           type="text"
@@ -94,7 +86,10 @@ function SubtaskProgressHeader({ doneCount, total }: { doneCount: number; total:
       </div>
       {total > 0 && (
         <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--bg-surface-muted)]" aria-hidden="true">
-          <div className="h-full rounded-full bg-[var(--status-success)] transition-[width] duration-200" style={{ width: `${ratio}%` }} />
+          <div
+            className="h-full w-full origin-left rounded-full bg-[var(--status-success)] transition-transform duration-300 ease-[var(--ease-decelerate)]"
+            style={{ transform: `scaleX(${ratio / 100})` }}
+          />
         </div>
       )}
     </div>

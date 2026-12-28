@@ -47,7 +47,7 @@ function ReviewReportCard({
   const hasBody =
     report.highlights.length > 0 || report.procrastinationNotes.length > 0 || report.nextActions.length > 0;
   return (
-    <div className="space-y-3 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4">
+    <div className="tg-panel-enter space-y-3 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-sm font-semibold text-[var(--text-primary)] break-words">
           {report.headline || "周期专注复盘"}

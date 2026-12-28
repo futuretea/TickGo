@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type { List, Priority, TaskView } from "../../generated/mygo";
 import { PlusIcon } from "../../components/Icons";
+import { TaskCheckButton } from "../../components/TaskCheckButton";
 import { formatDueBadge } from "../../lib/date";
 import { priorityMeta } from "../../lib/taskMeta";
 
@@ -26,6 +27,7 @@ interface QuadrantCardProps {
   items: TaskView[];
   listMap: Map<string, List>;
   selectedTaskId: string | null;
+  draggingId?: string | null;
   isDragOver: boolean;
   isDraggingAny: boolean;
   onDragOver: () => void;
@@ -64,6 +66,7 @@ function QuadrantTaskRow({
   task,
   list,
   selected,
+  dragging,
   onDragStart,
   onDragEnd,
   onToggleComplete,
@@ -73,6 +76,7 @@ function QuadrantTaskRow({
   task: TaskView;
   list?: List;
   selected: boolean;
+  dragging: boolean;
   onDragStart: () => void;
   onDragEnd: () => void;
   onToggleComplete: () => void;
@@ -90,20 +94,22 @@ function QuadrantTaskRow({
         onDragStart();
       }}
       onDragEnd={onDragEnd}
-      className={`group flex items-start gap-1 rounded-xl border px-1.5 py-1 transition-colors ${
+      className={`group flex items-start gap-1 rounded-xl border px-1.5 py-1 transition-[background-color,border-color,opacity,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] ${
+        dragging ? "scale-[0.98] opacity-45" : ""
+      } ${
         selected
           ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
           : "border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
       }`}
     >
-      <button
-        type="button"
-        onClick={onToggleComplete}
-        aria-label={`完成任务「${task.title}」`}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] active:scale-95"
-      >
-        <span className={`flex h-[18px] w-[18px] items-center justify-center rounded-full border-[1.75px] bg-[var(--bg-surface)] transition-colors hover:border-[var(--status-success)] ${pMeta.border}`} />
-      </button>
+      <TaskCheckButton
+        itemId={task.id}
+        done={false}
+        size="sm"
+        ariaLabel={`完成任务「${task.title}」`}
+        borderClass={pMeta.border}
+        onToggle={onToggleComplete}
+      />
 
       <button type="button" onClick={onSelect} className="min-h-10 min-w-0 flex-1 rounded-lg px-1 py-1.5 text-left">
         <div className="text-[13.5px] leading-snug font-medium text-[var(--text-primary)] break-words">{task.title}</div>
@@ -164,7 +170,7 @@ function QuadrantQuickAddForm({
         className="min-h-9 min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
       />
       {draft.trim().length > 0 && (
-        <button type="submit" disabled={submitting} className="tg-btn-primary min-h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50">
+        <button type="submit" disabled={submitting} className="tg-btn-primary tg-chip-enter min-h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50">
           {submitting ? "…" : "添加"}
         </button>
       )}
@@ -189,8 +195,8 @@ export function QuadrantCard(props: QuadrantCardProps) {
         const taskId = e.dataTransfer.getData("text/plain");
         if (taskId) void props.onDrop(taskId, quadrant.priority);
       }}
-      className={`flex min-h-[248px] flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-[var(--shadow-card)] transition-[border-color,box-shadow] ${
-        props.isDragOver ? `ring-2 ${quadrant.ring}` : "border-[var(--border-default)]"
+      className={`flex min-h-[248px] flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-[var(--shadow-card)] transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ${
+        props.isDragOver ? `bg-[var(--accent-soft)]/25 ring-2 ${quadrant.ring}` : "border-[var(--border-default)]"
       } ${props.isDraggingAny ? "select-none" : ""}`}
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
@@ -221,6 +227,7 @@ export function QuadrantCard(props: QuadrantCardProps) {
               task={task}
               list={task.listId ? props.listMap.get(task.listId) : undefined}
               selected={task.id === props.selectedTaskId}
+              dragging={task.id === props.draggingId}
               onDragStart={() => props.onDragStartTask(task.id)}
               onDragEnd={props.onDragEndTask}
               onToggleComplete={() => void props.onToggleComplete(task.id)}

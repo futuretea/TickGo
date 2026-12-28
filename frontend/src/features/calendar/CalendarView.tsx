@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { List, Status as SyncStatus, TaskUpdateInput, TaskView } from "../../generated/mygo";
 import { ChevronLeftIcon, ChevronRightIcon, MenuIcon, PlusIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
+import { SlidingPill } from "../../components/SlidingIndicator";
+import { useAnimateOnKeyChange, useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import { dateInputToMs, msToDateInput } from "../../lib/date";
 import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 import {
@@ -58,6 +60,7 @@ function CalendarNavControls({
   onGoToday: () => void;
   onScaleChange: (s: CalendarScale) => void;
 }) {
+  const slider = useSlidingIndicator(scale);
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <button type="button" onClick={onGoToday} aria-label="回到今天" className="tg-btn-secondary min-h-10 rounded-lg px-3 text-xs font-medium">
@@ -71,16 +74,18 @@ function CalendarNavControls({
           <ChevronRightIcon className="h-4 w-4" />
         </button>
       </div>
-      <div className="inline-flex rounded-lg bg-[var(--bg-surface-muted)] p-0.5" role="group" aria-label="切换日历视图">
+      <div ref={slider.containerRef} className="relative inline-flex rounded-lg bg-[var(--bg-surface-muted)] p-0.5" role="group" aria-label="切换日历视图">
+        <SlidingPill ready={slider.ready} style={slider.style} className="rounded-md" />
         {(["month", "week"] as const).map((mode) => (
           <button
             key={mode}
             type="button"
+            data-segment-key={mode}
             aria-pressed={scale === mode}
             onClick={() => onScaleChange(mode)}
-            className={`min-h-10 min-w-10 rounded-md px-3 text-xs font-medium transition-colors ${
+            className={`relative z-10 min-h-10 min-w-10 rounded-md px-3 text-xs font-medium transition-colors duration-[var(--duration-fast)] ${
               scale === mode
-                ? "bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-[var(--shadow-control)]"
+                ? `text-[var(--accent-text)] ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -233,7 +238,7 @@ function SelectedDateQuickAddBar({
           className="min-h-10 min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
         />
         {draft.trim().length > 0 && (
-          <button type="submit" disabled={submitting} className="tg-btn-primary min-h-10 min-w-10 shrink-0 rounded-lg px-3.5 text-xs font-medium disabled:opacity-50">
+          <button type="submit" disabled={submitting} className="tg-btn-primary tg-chip-enter min-h-10 min-w-10 shrink-0 rounded-lg px-3.5 text-xs font-medium disabled:opacity-50">
             {submitting ? "添加中…" : "添加"}
           </button>
         )}
@@ -241,10 +246,10 @@ function SelectedDateQuickAddBar({
       {hasPreview && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1 text-[11px] text-[var(--text-secondary)]">
           <span className="text-[var(--text-tertiary)]">识别：</span>
-          {parsed.priorityLabel && <span className="rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-primary)]">{parsed.priorityLabel}</span>}
-          {parsed.dueLabel && <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">{parsed.dueLabel}</span>}
-          {parsed.tags.map((t) => (
-            <span key={t} className="rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">#{t}</span>
+          {parsed.priorityLabel && <span className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-primary)]">{parsed.priorityLabel}</span>}
+          {parsed.dueLabel && <span className="tg-chip-enter rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">{parsed.dueLabel}</span>}
+          {parsed.tags.map((t, idx) => (
+            <span key={idx} className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">#{t}</span>
           ))}
         </div>
       )}
@@ -318,9 +323,11 @@ export function CalendarView(props: CalendarViewProps) {
     c.setSelectedDateKey((cur) => (c.scale === "month" ? shiftMonthAnchor(cur, delta, c.todayKey) : shiftDateKey(cur, delta * 7)));
   };
 
+  const scaleAnimated = useAnimateOnKeyChange(c.scale);
   const gridShared = {
     byDate: c.buckets.byDate, listMap: c.listMap, selectedDateKey: c.selectedDateKey, selectedDateLabel,
     selectedTaskId: props.selectedTaskId, todayKey: c.todayKey, dragOverDateKey: c.dragOverDateKey,
+    draggingId: c.draggingId,
     isDraggingAny: c.draggingId !== null,
     onSelectDate: (key: string) => { c.setSelectedDateKey(key); c.setExpandedDayOpen(false); },
     onSelectTask: props.onSelectTask, onToggleComplete: props.onToggleComplete,
@@ -345,15 +352,17 @@ export function CalendarView(props: CalendarViewProps) {
       />
       <SelectedDateQuickAddBar selectedDateKey={c.selectedDateKey} selectedDateLabel={selectedDateLabel} targetListId={c.targetListId} onQuickAddToDate={props.onQuickAddToDate} />
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden xl:flex-row">
-        {c.scale === "month" ? (
-          <MonthGrid {...gridShared} cells={c.monthCells} expandedDayOpen={c.expandedDayOpen} onExpandDay={(key) => { c.setSelectedDateKey(key); c.setExpandedDayOpen(true); }} onCloseExpandedDay={() => c.setExpandedDayOpen(false)} />
-        ) : (
-          <WeekGrid {...gridShared} cells={c.weekCells} />
-        )}
+        <div key={c.scale} className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${scaleAnimated ? "tg-view-enter" : ""}`}>
+          {c.scale === "month" ? (
+            <MonthGrid {...gridShared} cells={c.monthCells} expandedDayOpen={c.expandedDayOpen} onExpandDay={(key) => { c.setSelectedDateKey(key); c.setExpandedDayOpen(true); }} onCloseExpandedDay={() => c.setExpandedDayOpen(false)} />
+          ) : (
+            <WeekGrid {...gridShared} cells={c.weekCells} />
+          )}
+        </div>
         <UnscheduledDrawer
           open={c.drawerOpen} overdue={c.buckets.overdue} unscheduled={c.buckets.unscheduled}
           listMap={c.listMap} selectedTaskId={props.selectedTaskId} selectedDateLabel={selectedDateLabel}
-          todayDate={todayDate} isUnscheduleDragOver={c.unscheduleDragOver}
+          todayDate={todayDate} draggingId={c.draggingId} isUnscheduleDragOver={c.unscheduleDragOver}
           onDragStartTask={c.setDraggingId} onDragEndTask={clearDrag}
           onUnscheduleDragOver={() => c.setUnscheduleDragOver(true)} onUnscheduleDragLeave={() => c.setUnscheduleDragOver(false)}
           onDropToUnschedule={(taskId) => { clearDrag(); c.clearTaskDue(taskId); }} onSelectTask={props.onSelectTask}

@@ -402,9 +402,27 @@ function useModalLifecycleSync(
   }, [open, initialTab, initialBreakdownTask]);
 }
 
+function useSyncTargetTabOnOpen(
+  open: boolean,
+  initialTab: AITab | undefined,
+  breakdownId: string | undefined,
+  tab: AITab,
+  setTab: (t: AITab) => void
+) {
+  const [prev, setPrev] = useState({ open, initialTab, breakdownId });
+  const target: AITab | null = breakdownId ? "breakdown" : initialTab ?? null;
+  if (open && (!prev.open || prev.initialTab !== initialTab || prev.breakdownId !== breakdownId)) {
+    setPrev({ open, initialTab, breakdownId });
+    if (target && tab !== target) setTab(target);
+  } else if (!open && prev.open) {
+    setPrev({ open: false, initialTab, breakdownId });
+  }
+}
+
 export function useAICopilotController(args: ControllerArgs) {
   const client = args.client ?? defaultAIClient;
-  const [tab, setTab] = useState<AITab>(args.initialTab ?? "capture");
+  const [tab, setTab] = useState<AITab>(args.initialBreakdownTask?.id ? "breakdown" : args.initialTab ?? "capture");
+  useSyncTargetTabOnOpen(args.open, args.initialTab, args.initialBreakdownTask?.id, tab, setTab);
   const [proposal, setProposal] = useState<AIProposal | null>(null);
   const [appliedFocusReady, setAppliedFocusReady] = useState<AppliedFocusReady | null>(null);
   const [reviewReport, setReviewReport] = useState<AIReviewReport | null>(null);

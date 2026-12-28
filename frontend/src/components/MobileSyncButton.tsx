@@ -9,6 +9,7 @@ interface MobileSyncButtonProps {
 
 export function MobileSyncButton({ syncStatus, onClick }: MobileSyncButtonProps) {
   const showDot = Boolean(syncStatus?.loggedIn && syncStatus.pendingCount > 0);
+  const syncing = syncStatus?.state === "syncing";
   return (
     <button
       type="button"
@@ -16,7 +17,7 @@ export function MobileSyncButton({ syncStatus, onClick }: MobileSyncButtonProps)
       aria-label="打开同步设置"
       className="tg-btn-ghost relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden"
     >
-      <CloudIcon className={`h-5 w-5 ${syncIconColorClass(syncStatus)}`} />
+      <CloudIcon className={`h-5 w-5 ${syncIconColorClass(syncStatus)} ${syncing ? "tg-sync-breathe" : ""}`} />
       {showDot && (
         <span
           aria-hidden="true"

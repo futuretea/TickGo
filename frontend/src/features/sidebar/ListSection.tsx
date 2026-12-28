@@ -23,9 +23,9 @@ function ColorSwatchRow({ selected, onSelect }: { selected: string; onSelect: (c
           onClick={() => onSelect(c.value)}
           aria-label={`颜色：${c.name}`}
           aria-pressed={selected === c.value}
-          className={`flex h-7 w-7 items-center justify-center rounded-full transition-transform ${
+          className={`flex h-7 w-7 items-center justify-center rounded-full transition-transform duration-[var(--duration-fast)] ease-[var(--ease-spring)] active:scale-90 ${
             selected === c.value
-              ? "ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-surface)]"
+              ? "scale-110 ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-surface)]"
               : "hover:scale-105"
           }`}
         >
@@ -62,7 +62,7 @@ function ListForm({
   onSubmit: (e: FormEvent) => void;
 }) {
   return (
-    <form onSubmit={onSubmit} className="mb-2 space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-[var(--shadow-card)]">
+    <form onSubmit={onSubmit} className="tg-panel-enter mb-2 space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-[var(--shadow-card)]">
       <input
         type="text"
         name={inputName}
@@ -107,12 +107,18 @@ function ListRow({
         type="button"
         onClick={onSelect}
         aria-current={active ? "page" : undefined}
-        className={`flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13.5px] transition-colors ${
+        className={`relative flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13.5px] transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] ${
           active
             ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]"
             : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"
         }`}
       >
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-2 bottom-2 left-0 w-[2.5px] rounded-full bg-[var(--accent)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${
+            active ? "scale-y-100 opacity-100" : "scale-y-50 opacity-0"
+          }`}
+        />
         <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: list.color || LIST_COLORS[0].value }} />
         <span className="min-w-0 flex-1 truncate text-left">{list.name}</span>
         {count > 0 && (
@@ -176,7 +182,7 @@ export function ListSection({ lists, counts, activeListId, onSelectList, onCreat
       <div className="mb-1 flex items-center justify-between px-2">
         <span className="text-[11px] font-semibold tracking-wider text-[var(--text-tertiary)] uppercase">清单</span>
         <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建清单" aria-expanded={adding} title="新建清单" className="tg-btn-ghost flex h-8 w-8 items-center justify-center rounded-md">
-          <PlusIcon className="h-4 w-4" />
+          <PlusIcon className={`h-4 w-4 transition-transform duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${adding ? "rotate-45" : ""}`} />
         </button>
       </div>
       {adding && (

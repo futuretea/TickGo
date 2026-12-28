@@ -74,9 +74,22 @@ function ModalHeader({ titleId, disabled, onClose }: { titleId: string; disabled
   );
 }
 
+function useResetAuthModeOnOpen(
+  open: boolean,
+  mode: "login" | "register",
+  setMode: (m: "login" | "register") => void
+) {
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open && mode !== "login") setMode("login");
+  }
+}
+
 export function SyncModal(props: SyncModalProps) {
   const { open, status, onClose } = props;
   const [mode, setMode] = useState<"login" | "register">("login");
+  useResetAuthModeOnOpen(open, mode, setMode);
   const [serverUrl, setServerUrl] = useState(status?.serverUrl || "http://127.0.0.1:8080");
   const [email, setEmail] = useState(status?.userEmail || "");
   const [password, setPassword] = useState("");
@@ -102,8 +115,8 @@ export function SyncModal(props: SyncModalProps) {
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] p-4 backdrop-blur-[2px]" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="tg-panel-enter max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] p-5 shadow-[var(--shadow-floating)]">
+    <div className="tg-scrim-enter fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] p-4 backdrop-blur-[2px]" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="tg-dialog-enter max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] p-5 shadow-[var(--shadow-floating)]">
         <ModalHeader titleId={titleId} disabled={busy} onClose={onClose} />
         {status?.loggedIn && !isAuthExpired ? (
           <SyncStatusPanel status={status} busy={busy} err={err} onSyncNow={actions.handleSync} onLogout={actions.handleLogout} />

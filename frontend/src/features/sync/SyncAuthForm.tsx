@@ -1,4 +1,6 @@
 import { useId, type FormEvent } from "react";
+import { SlidingPill } from "../../components/SlidingIndicator";
+import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import { checkInsecureRemoteHTTP } from "../../lib/url";
 
 interface SyncAuthFormProps {
@@ -28,6 +30,8 @@ function AuthModeHeader({
   mode: "login" | "register";
   onModeChange: (m: "login" | "register") => void;
 }) {
+  const slider = useSlidingIndicator(isReauth ? null : mode);
+
   if (isReauth) {
     return (
       <div role="alert" aria-live="assertive" className="rounded-xl border border-amber-500/30 bg-[var(--status-warning-soft)] p-3 text-xs leading-relaxed text-[var(--status-warning-text)]">
@@ -36,17 +40,18 @@ function AuthModeHeader({
     );
   }
   const tabCls = (active: boolean) =>
-    `min-h-9 rounded-lg py-1.5 transition-colors ${
+    `relative z-10 min-h-9 rounded-lg py-1.5 transition-colors duration-[var(--duration-fast)] ${
       active
-        ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-control)]"
+        ? `text-[var(--text-primary)] ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
     }`;
   return (
-    <div className="grid grid-cols-2 rounded-xl bg-[var(--bg-surface-muted)] p-1 text-xs font-medium">
-      <button type="button" onClick={() => onModeChange("login")} aria-pressed={mode === "login"} className={tabCls(mode === "login")}>
+    <div ref={slider.containerRef} className="relative grid grid-cols-2 rounded-xl bg-[var(--bg-surface-muted)] p-1 text-xs font-medium">
+      <SlidingPill ready={slider.ready} style={slider.style} className="rounded-lg" />
+      <button type="button" data-segment-key="login" onClick={() => onModeChange("login")} aria-pressed={mode === "login"} className={tabCls(mode === "login")}>
         登录已有账号
       </button>
-      <button type="button" onClick={() => onModeChange("register")} aria-pressed={mode === "register"} className={tabCls(mode === "register")}>
+      <button type="button" data-segment-key="register" onClick={() => onModeChange("register")} aria-pressed={mode === "register"} className={tabCls(mode === "register")}>
         注册新账号
       </button>
     </div>

@@ -72,11 +72,22 @@ function resolveSyncFooterLabel(syncStatus: SyncStatus | null): string {
 }
 
 function navItemClass(active: boolean): string {
-  return `flex min-h-10 w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13.5px] transition-colors ${
+  return `relative flex min-h-10 w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13.5px] transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] ${
     active
       ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]"
       : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"
   }`;
+}
+
+function ActiveNavRail({ active }: { active: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`pointer-events-none absolute top-2 bottom-2 left-0 w-[2.5px] rounded-full bg-[var(--accent)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${
+        active ? "scale-y-100 opacity-100" : "scale-y-50 opacity-0"
+      }`}
+    />
+  );
 }
 
 function SidebarHeader({
@@ -174,12 +185,13 @@ function SmartViewRow({
 }) {
   return (
     <button type="button" onClick={onClick} aria-current={active ? "page" : undefined} className={navItemClass(active)}>
+      <ActiveNavRail active={active} />
       <span className="flex min-w-0 items-center gap-2.5">
-        <Icon className={`h-4 w-4 shrink-0 ${active ? "text-[var(--accent-text)]" : color}`} />
+        <Icon className={`h-4 w-4 shrink-0 transition-colors duration-[var(--duration-fast)] ${active ? "text-[var(--accent-text)]" : color}`} />
         <span className="truncate">{label}</span>
       </span>
       {count > 0 && (
-        <span className={`shrink-0 text-xs tabular-nums ${active ? "text-[var(--accent-text)]" : "text-[var(--text-tertiary)]"}`}>
+        <span className={`shrink-0 text-xs tabular-nums transition-colors duration-[var(--duration-fast)] ${active ? "text-[var(--accent-text)]" : "text-[var(--text-tertiary)]"}`}>
           {count}
         </span>
       )}
@@ -203,20 +215,23 @@ function ToolViewsSection({
   return (
     <div className="space-y-0.5 border-t border-[var(--border-subtle)] pt-3">
       <button type="button" onClick={() => onSelect({ kind: "calendar" })} aria-current={calendarActive ? "page" : undefined} className={navItemClass(calendarActive)}>
+        <ActiveNavRail active={calendarActive} />
         <span className="flex items-center gap-2.5">
-          <CalendarIcon className={`h-4 w-4 shrink-0 ${calendarActive ? "text-[var(--accent-text)]" : "text-sky-600 dark:text-sky-400"}`} />
+          <CalendarIcon className={`h-4 w-4 shrink-0 transition-colors duration-[var(--duration-fast)] ${calendarActive ? "text-[var(--accent-text)]" : "text-sky-600 dark:text-sky-400"}`} />
           <span>日历</span>
         </span>
       </button>
       <button type="button" onClick={() => onSelect({ kind: "quadrant" })} aria-current={quadrantActive ? "page" : undefined} className={navItemClass(quadrantActive)}>
+        <ActiveNavRail active={quadrantActive} />
         <span className="flex items-center gap-2.5">
-          <QuadrantIcon className={`h-4 w-4 shrink-0 ${quadrantActive ? "text-[var(--accent-text)]" : "text-rose-600 dark:text-rose-400"}`} />
+          <QuadrantIcon className={`h-4 w-4 shrink-0 transition-colors duration-[var(--duration-fast)] ${quadrantActive ? "text-[var(--accent-text)]" : "text-rose-600 dark:text-rose-400"}`} />
           <span>四象限</span>
         </span>
       </button>
       <button type="button" onClick={() => onSelect({ kind: "pomodoro" })} aria-current={pomodoroActive ? "page" : undefined} className={navItemClass(pomodoroActive)}>
+        <ActiveNavRail active={pomodoroActive} />
         <span className="flex items-center gap-2.5">
-          <TimerIcon className={`h-4 w-4 shrink-0 ${pomodoroActive ? "text-[var(--accent-text)]" : "text-[var(--accent)]"}`} />
+          <TimerIcon className={`h-4 w-4 shrink-0 transition-colors duration-[var(--duration-fast)] ${pomodoroActive ? "text-[var(--accent-text)]" : "text-[var(--accent)]"}`} />
           <span>番茄专注</span>
         </span>
         {pomodoro?.trayText && (
@@ -321,7 +336,7 @@ function SidebarSyncFooter({
         className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-[var(--text-primary)]"
       >
         <span className="flex min-w-0 items-center gap-2">
-          <CloudIcon className={`h-4 w-4 shrink-0 ${syncIconColorClass(syncStatus)}`} />
+          <CloudIcon className={`h-4 w-4 shrink-0 ${syncIconColorClass(syncStatus)} ${syncStatus?.state === "syncing" ? "tg-sync-breathe" : ""}`} />
           <span className="truncate">{resolveSyncFooterLabel(syncStatus)}</span>
         </span>
         {showPending && syncStatus && (

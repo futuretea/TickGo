@@ -35,7 +35,7 @@ function TagChips({
             type="button"
             aria-pressed={assigned}
             onClick={() => onToggle(tag.id)}
-            className={`min-h-8 max-w-full truncate rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`tg-pressable min-h-8 max-w-full truncate rounded-lg border px-2.5 py-1 text-xs font-medium ${
               assigned
                 ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent-soft-hover)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
@@ -99,7 +99,7 @@ export function TagPickerSection({
       </div>
 
       {adding && (
-        <form onSubmit={handleCreateInline} className="flex items-center gap-1.5">
+        <form onSubmit={handleCreateInline} className="tg-panel-enter flex items-center gap-1.5">
           <input
             type="text"
             name="inlineNewTag"

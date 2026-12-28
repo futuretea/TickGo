@@ -11,6 +11,7 @@ interface UnscheduledDrawerProps {
   selectedTaskId: string | null;
   selectedDateLabel: string;
   todayDate?: Date;
+  draggingId?: string | null;
   isUnscheduleDragOver: boolean;
   onDragStartTask: (taskId: string) => void;
   onDragEndTask: () => void;
@@ -26,6 +27,7 @@ function DrawerTaskItem({
   task,
   list,
   selected,
+  dragging,
   showDue,
   selectedDateLabel,
   todayDate,
@@ -37,6 +39,7 @@ function DrawerTaskItem({
   task: TaskView;
   list?: List;
   selected: boolean;
+  dragging: boolean;
   showDue: boolean;
   selectedDateLabel: string;
   todayDate?: Date;
@@ -56,7 +59,9 @@ function DrawerTaskItem({
         onDragStart();
       }}
       onDragEnd={onDragEnd}
-      className={`flex items-center gap-1.5 rounded-xl border px-2 py-1.5 transition-colors ${
+      className={`flex items-center gap-1.5 rounded-xl border px-2 py-1.5 transition-[background-color,border-color,opacity,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] ${
+        dragging ? "scale-[0.98] opacity-45" : ""
+      } ${
         selected
           ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
           : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-default)]"
@@ -91,13 +96,14 @@ function OverdueSection({
   selectedTaskId,
   selectedDateLabel,
   todayDate,
+  draggingId,
   onDragStartTask,
   onDragEndTask,
   onSelectTask,
   onScheduleToSelected,
 }: Pick<
   UnscheduledDrawerProps,
-  "overdue" | "listMap" | "selectedTaskId" | "selectedDateLabel" | "todayDate" | "onDragStartTask" | "onDragEndTask" | "onSelectTask" | "onScheduleToSelected"
+  "overdue" | "listMap" | "selectedTaskId" | "selectedDateLabel" | "todayDate" | "draggingId" | "onDragStartTask" | "onDragEndTask" | "onSelectTask" | "onScheduleToSelected"
 >) {
   if (overdue.length === 0) return null;
   return (
@@ -113,6 +119,7 @@ function OverdueSection({
             task={task}
             list={task.listId ? listMap.get(task.listId) : undefined}
             selected={task.id === selectedTaskId}
+            dragging={task.id === draggingId}
             showDue={true}
             selectedDateLabel={selectedDateLabel}
             todayDate={todayDate}
@@ -144,7 +151,7 @@ function UnscheduledDropSection(props: Omit<UnscheduledDrawerProps, "open" | "ov
         const taskId = e.dataTransfer.getData("text/plain");
         if (taskId) props.onDropToUnschedule(taskId);
       }}
-      className={`space-y-1.5 rounded-xl p-1.5 transition-colors ${
+      className={`space-y-1.5 rounded-xl p-1.5 transition-[background-color,box-shadow] duration-[var(--duration-fast)] ${
         props.isUnscheduleDragOver ? "bg-[var(--accent-soft)] ring-2 ring-[var(--accent-focus)]" : "bg-transparent"
       }`}
     >
@@ -164,6 +171,7 @@ function UnscheduledDropSection(props: Omit<UnscheduledDrawerProps, "open" | "ov
               task={task}
               list={task.listId ? props.listMap.get(task.listId) : undefined}
               selected={task.id === props.selectedTaskId}
+              dragging={task.id === props.draggingId}
               showDue={false}
               selectedDateLabel={props.selectedDateLabel}
               onDragStart={() => props.onDragStartTask(task.id)}
@@ -184,7 +192,7 @@ export function UnscheduledDrawer(props: UnscheduledDrawerProps) {
   return (
     <aside
       aria-label="待排期与已过期任务"
-      className="flex max-h-72 shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] xl:max-h-none xl:w-72 xl:border-t-0 xl:border-l"
+      className="tg-drawer-responsive-enter flex max-h-72 shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] xl:max-h-none xl:w-72 xl:border-t-0 xl:border-l"
     >
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
         <div className="min-w-0">
@@ -208,6 +216,7 @@ export function UnscheduledDrawer(props: UnscheduledDrawerProps) {
           selectedTaskId={props.selectedTaskId}
           selectedDateLabel={props.selectedDateLabel}
           todayDate={props.todayDate}
+          draggingId={props.draggingId}
           onDragStartTask={props.onDragStartTask}
           onDragEndTask={props.onDragEndTask}
           onSelectTask={props.onSelectTask}
@@ -218,6 +227,7 @@ export function UnscheduledDrawer(props: UnscheduledDrawerProps) {
           listMap={props.listMap}
           selectedTaskId={props.selectedTaskId}
           selectedDateLabel={props.selectedDateLabel}
+          draggingId={props.draggingId}
           isUnscheduleDragOver={props.isUnscheduleDragOver}
           onDragStartTask={props.onDragStartTask}
           onDragEndTask={props.onDragEndTask}

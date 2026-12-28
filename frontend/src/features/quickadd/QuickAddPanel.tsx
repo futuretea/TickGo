@@ -56,17 +56,17 @@ function QuickAddFooter({ raw, error }: { raw: string; error: string | null }) {
       <div className="flex items-center justify-between gap-2 text-xs">
         <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
           {parsed.priorityLabel && (
-            <span className="shrink-0 rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
+            <span className="tg-chip-enter shrink-0 rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
               {parsed.priorityLabel}
             </span>
           )}
           {parsed.dueLabel && (
-            <span className="shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-text)]">
+            <span className="tg-chip-enter shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-text)]">
               {parsed.dueLabel}
             </span>
           )}
-          {parsed.tags.slice(0, 3).map((t) => (
-            <span key={t} className="truncate rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+          {parsed.tags.slice(0, 3).map((t, idx) => (
+            <span key={idx} className="tg-chip-enter truncate rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
               #{t}
             </span>
           ))}

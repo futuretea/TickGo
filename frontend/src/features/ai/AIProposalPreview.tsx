@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import type { AIProposal, BreakdownAdvice, ProposalItemView } from "../../generated/mygo";
 import { ChevronRightIcon, TimerIcon } from "../../components/Icons";
 import type { AppliedFocusReady, StreamProgressState } from "./aiClient";
@@ -37,7 +37,7 @@ export function ReasoningDisclosure({
     >
       <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-3 py-2 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] select-none tabular-nums">
         <span>思考过程（{trimmed.length} 字）</span>
-        <ChevronRightIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)] transition-transform group-open:rotate-90" />
+        <ChevronRightIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--duration-fast)] ease-[var(--ease-standard)] group-open:rotate-90" />
       </summary>
       <pre
         ref={preRef}
@@ -58,7 +58,7 @@ export function AIStreamStatusPanel({ stream }: { stream: StreamProgressState })
   return (
     <section
       aria-label="流式生成进度"
-      className="mt-3 space-y-2.5 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 p-3.5"
+      className="tg-panel-enter mt-3 space-y-2.5 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 p-3.5"
     >
       <div
         role="status"
@@ -87,7 +87,7 @@ export function AppliedFocusReadyCard({
   return (
     <section
       aria-label="拆解已应用专注建议"
-      className="mt-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3.5 text-xs"
+      className="tg-panel-enter mt-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3.5 text-xs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 font-semibold text-[var(--accent-text)] tabular-nums">
@@ -178,10 +178,13 @@ function BreakdownAdviceCard({
   );
 }
 
-function ProposalItemCard({ item }: { item: ProposalItemView }) {
+function ProposalItemCard({ item, order }: { item: ProposalItemView; order: number }) {
   const warnings = item.highImpactWarnings ?? [];
   return (
-    <li className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
+    <li
+      style={{ "--stagger-i": order } as CSSProperties}
+      className="tg-stagger-item rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <span className="rounded-md bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
           {item.badge}
@@ -241,7 +244,7 @@ export function AIProposalPreview({
     <section
       ref={sectionRef}
       aria-label="变更预览"
-      className="space-y-3 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/60 p-3.5"
+      className="tg-panel-enter space-y-3 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/60 p-3.5"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
@@ -272,8 +275,8 @@ export function AIProposalPreview({
       )}
 
       <ul className="space-y-2">
-        {proposal.items.map((item) => (
-          <ProposalItemCard key={`${item.index}-${item.op}`} item={item} />
+        {proposal.items.map((item, idx) => (
+          <ProposalItemCard key={`${item.index}-${item.op}`} item={item} order={idx} />
         ))}
       </ul>
 

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { List, Priority, Tag, TaskDetail, TaskUpdateInput } from "../../generated/mygo";
 import { CloseIcon, SparklesIcon, TimerIcon, TrashIcon } from "../../components/Icons";
+import { SlidingPill } from "../../components/SlidingIndicator";
+import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import { isIMEComposing } from "../../lib/keyboard";
 import { PRIORITY_LIST } from "../../lib/taskMeta";
 import { ScheduleRecurrenceSection } from "./ScheduleRecurrenceSection";
@@ -261,7 +263,7 @@ function DetailHeader({
       <button
         type="button"
         onClick={onToggleComplete}
-        className={`min-h-10 shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+        className={`tg-pressable min-h-10 shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium ${
           done
             ? "border-[var(--status-success)]/30 bg-[var(--status-success-soft)] text-[var(--status-success-text)]"
             : "tg-btn-secondary"
@@ -272,7 +274,8 @@ function DetailHeader({
 
       <div className="flex items-center gap-1.5">
         {savedNotice && (
-          <span role="status" aria-live="polite" className="text-xs font-medium text-[var(--status-success-text)]">
+          <span role="status" aria-live="polite" className="tg-chip-enter inline-flex items-center gap-1 text-xs font-medium text-[var(--status-success-text)]">
+            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[var(--status-success)]" />
             已保存
           </span>
         )}
@@ -290,7 +293,7 @@ function DetailHeader({
           <button
             type="button"
             onClick={onStartFocus}
-            className="inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--accent-soft-hover)]"
+            className="tg-pressable inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--accent-soft-hover)]"
           >
             <TimerIcon className="h-4 w-4" />
             <span>专注</span>
@@ -320,6 +323,7 @@ function ListAndPriorityRow({
   onUpdateTask: (id: string, patch: TaskUpdateInput) => Promise<boolean>;
 }) {
   const listSelectId = useId();
+  const slider = useSlidingIndicator(String(detail.priority), detail.id);
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div className="space-y-1.5">
@@ -342,19 +346,21 @@ function ListAndPriorityRow({
       </div>
       <div className="space-y-1.5">
         <span className="block text-[11px] font-medium text-[var(--text-secondary)]">优先级 / 象限</span>
-        <div className="grid grid-cols-4 gap-0.5 rounded-lg bg-[var(--bg-surface-muted)] p-0.5" role="group" aria-label="优先级">
+        <div ref={slider.containerRef} className="relative grid grid-cols-4 gap-0.5 rounded-lg bg-[var(--bg-surface-muted)] p-0.5" role="group" aria-label="优先级">
+          <SlidingPill ready={slider.ready} style={slider.style} className="rounded-md" />
           {PRIORITY_LIST.map((p) => {
             const active = detail.priority === p.value;
             return (
               <button
                 key={p.value}
                 type="button"
+                data-segment-key={String(p.value)}
                 aria-pressed={active}
                 aria-label={p.label}
                 onClick={() => void onUpdateTask(detail.id, { priority: p.value as Priority })}
-                className={`min-h-9 rounded-md text-xs font-medium transition-colors ${
+                className={`relative z-10 min-h-9 rounded-md text-xs font-medium transition-colors duration-[var(--duration-fast)] ${
                   active
-                    ? `${p.badgeBg} bg-[var(--bg-surface)] shadow-[var(--shadow-control)]`
+                    ? `${p.value === 0 ? "text-[var(--text-primary)]" : p.color} ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -376,7 +382,7 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
   if (!detail) return null;
 
   return (
-    <aside className="tg-panel-enter flex h-full w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:w-[400px]">
+    <aside className="flex h-full w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:w-[400px]">
       <DetailHeader
         done={detail.status === "done"}
         savedNotice={draft.savedNotice}
@@ -424,7 +430,7 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
         <button
           type="button"
           onClick={() => props.onRequestDeleteTask(detail.id, detail.title, detail.subtaskCount)}
-          className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs font-medium text-[var(--status-danger-text)] transition-colors hover:bg-[var(--status-danger)] hover:text-white"
+          className="tg-pressable flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs font-medium text-[var(--status-danger-text)] hover:bg-[var(--status-danger)] hover:text-white"
         >
           <TrashIcon className="h-4 w-4" />
           <span>删除任务</span>

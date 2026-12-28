@@ -68,7 +68,7 @@ export function PresetSelector({
               disabled={disabled}
               aria-pressed={active}
               onClick={() => onSelect(item.id)}
-              className={`min-h-10 rounded-xl border px-3 py-2 text-xs font-medium transition-colors disabled:opacity-50 ${
+              className={`tg-pressable min-h-10 rounded-xl border px-3 py-2 text-xs font-medium disabled:opacity-50 ${
                 active
                   ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
                   : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -137,7 +137,7 @@ function DiscoveredModelSelect({
 }) {
   const discoveredId = useId();
   return (
-    <div className="space-y-1">
+    <div className="tg-panel-enter space-y-1">
       <label htmlFor={discoveredId} className="block text-[11px] text-[var(--text-tertiary)]">
         选择已拉取模型
       </label>
@@ -237,7 +237,7 @@ function ClearKeyConfirmBanner({
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
+      className="tg-panel-enter flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
     >
       <span>确认从系统钥匙串永久删除该预设的 API Key？</span>
       <div className="flex items-center gap-1.5">
