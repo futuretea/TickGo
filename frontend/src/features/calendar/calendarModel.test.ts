@@ -149,13 +149,31 @@ describe("calendar date utilities", () => {
     });
     const unscheduledTodo = makeTask({ id: "unsched-todo", title: "待排期任务", priority: 2 });
     const unscheduledDone = makeTask({ id: "unsched-done", title: "已完成无日期", status: "done" });
+    const overdueWontDo = makeTask({
+      id: "overdue-wontdo",
+      title: "过期不做",
+      status: "wont_do",
+      priority: 3,
+      dueAtMs: localEndMs(2026, 12, 25),
+    });
+    const unscheduledWontDo = makeTask({ id: "unsched-wontdo", title: "无日期不做", status: "wont_do" });
 
     const res = bucketTasksByDate(
-      [overdueTodo, pastDone, todayLow, todayHigh, todayDone, unscheduledTodo, unscheduledDone],
+      [
+        overdueTodo,
+        pastDone,
+        overdueWontDo,
+        todayLow,
+        todayHigh,
+        todayDone,
+        unscheduledTodo,
+        unscheduledDone,
+        unscheduledWontDo,
+      ],
       "2026-12-27"
     );
 
-    expect(res.byDate.get("2026-12-25")?.map((t) => t.id)).toEqual(["overdue-todo", "past-done"]);
+    expect(res.byDate.get("2026-12-25")?.map((t) => t.id)).toEqual(["overdue-todo", "past-done", "overdue-wontdo"]);
     expect(res.overdue.map((t) => t.id)).toEqual(["overdue-todo"]);
     expect(res.byDate.get("2026-12-27")?.map((t) => t.id)).toEqual([
       "today-high",

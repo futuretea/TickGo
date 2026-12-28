@@ -47,6 +47,7 @@ interface QuadrantViewProps {
   tasks: TaskView[];
   lists: List[];
   selectedTaskId: string | null;
+  completingIds?: ReadonlySet<string>;
   syncStatus: SyncStatus | null;
   onSelectTask: (id: string) => void;
   onToggleComplete: (id: string) => Promise<void>;
@@ -126,6 +127,11 @@ export function QuadrantView(props: QuadrantViewProps) {
   const activeTasks = filterTasksByList(props.tasks, effectiveFilter);
   const targetListId = effectiveFilter !== "all" && effectiveFilter !== "inbox" ? effectiveFilter : undefined;
 
+  const clearDrag = () => {
+    setDraggingId(null);
+    setDragOverPriority(null);
+  };
+
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
       <QuadrantHeader lists={props.lists} listFilter={effectiveFilter} syncStatus={props.syncStatus} onFilterChange={setListFilter} onOpenMobileDrawer={props.onOpenMobileDrawer} onOpenSync={props.onOpenSync} />
@@ -139,20 +145,19 @@ export function QuadrantView(props: QuadrantViewProps) {
               items={activeTasks.filter((t) => t.priority === q.priority)}
               listMap={listMap}
               selectedTaskId={props.selectedTaskId}
+              completingIds={props.completingIds}
               draggingId={draggingId}
               isDragOver={dragOverPriority === q.priority}
               isDraggingAny={draggingId !== null}
               onDragOver={() => setDragOverPriority(q.priority)}
               onDragLeave={() => setDragOverPriority((cur) => (cur === q.priority ? null : cur))}
               onDrop={async (taskId, targetPriority) => {
+                clearDrag();
                 const task = props.tasks.find((t) => t.id === taskId);
                 if (task && task.priority !== targetPriority) await props.onMovePriority(taskId, targetPriority);
               }}
               onDragStartTask={setDraggingId}
-              onDragEndTask={() => {
-                setDraggingId(null);
-                setDragOverPriority(null);
-              }}
+              onDragEndTask={clearDrag}
               onSelectTask={props.onSelectTask}
               onToggleComplete={props.onToggleComplete}
               onMovePriority={props.onMovePriority}

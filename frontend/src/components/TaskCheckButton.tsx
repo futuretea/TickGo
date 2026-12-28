@@ -51,7 +51,7 @@ export function TaskCheckButton({
   onToggle,
   variant = "circle",
   size = "md",
-  borderClass = "border-[var(--border-strong)]",
+  borderClass = "border-[var(--border-control)]",
   buttonClassName = "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)]",
   roleCheckbox = false,
 }: TaskCheckButtonProps) {
@@ -81,7 +81,7 @@ export function TaskCheckButton({
         <span
           className={`flex items-center justify-center border-[1.75px] transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-[var(--ease-standard)] ${shape} ${dims.box} ${
             done
-              ? "border-[var(--status-success)] bg-[var(--status-success)] text-white"
+              ? "border-[var(--status-success)] bg-[var(--status-success)] text-[var(--status-success-fg)]"
               : `${borderClass} bg-[var(--bg-surface)] group-hover/check:border-[var(--status-success)]`
           } ${justCompleted ? "tg-check-pop" : ""}`}
         >

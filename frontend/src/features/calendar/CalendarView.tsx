@@ -5,6 +5,7 @@ import { MobileSyncButton } from "../../components/MobileSyncButton";
 import { SlidingPill } from "../../components/SlidingIndicator";
 import { useAnimateOnKeyChange, useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import { dateInputToMs, msToDateInput } from "../../lib/date";
+import { preventIMEFormSubmit } from "../../lib/keyboard";
 import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 import {
   bucketTasksByDate,
@@ -29,6 +30,7 @@ interface CalendarViewProps {
   tasks: TaskView[];
   lists: List[];
   selectedTaskId: string | null;
+  completingIds?: ReadonlySet<string>;
   includeCompleted: boolean;
   syncStatus: SyncStatus | null;
   initialDateKey?: string;
@@ -234,6 +236,7 @@ function SelectedDateQuickAddBar({
           aria-label={`添加任务到${selectedDateLabel}`}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={preventIMEFormSubmit}
           placeholder={`添加到 ${selectedDateLabel}（支持 !高 #标签）…`}
           className="min-h-10 min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
         />
@@ -326,7 +329,7 @@ export function CalendarView(props: CalendarViewProps) {
   const scaleAnimated = useAnimateOnKeyChange(c.scale);
   const gridShared = {
     byDate: c.buckets.byDate, listMap: c.listMap, selectedDateKey: c.selectedDateKey, selectedDateLabel,
-    selectedTaskId: props.selectedTaskId, todayKey: c.todayKey, dragOverDateKey: c.dragOverDateKey,
+    selectedTaskId: props.selectedTaskId, completingIds: props.completingIds, todayKey: c.todayKey, dragOverDateKey: c.dragOverDateKey,
     draggingId: c.draggingId,
     isDraggingAny: c.draggingId !== null,
     onSelectDate: (key: string) => { c.setSelectedDateKey(key); c.setExpandedDayOpen(false); },

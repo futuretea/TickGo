@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { List, Priority, Tag, TaskDetail, TaskUpdateInput } from "../../generated/mygo";
+import type { List, Priority, Tag, TaskDetail, TaskStatus, TaskUpdateInput } from "../../generated/mygo";
 import { CloseIcon, SparklesIcon, TimerIcon, TrashIcon } from "../../components/Icons";
 import { SlidingPill } from "../../components/SlidingIndicator";
 import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
@@ -241,37 +241,65 @@ function AutoSizeTitleField({
   );
 }
 
+function DetailStatusButton({
+  status,
+  onToggleComplete,
+  onRestoreTodo,
+}: {
+  status: TaskStatus;
+  onToggleComplete: () => void;
+  onRestoreTodo: () => void;
+}) {
+  if (status === "wont_do") {
+    return (
+      <button
+        type="button"
+        onClick={onRestoreTodo}
+        className="tg-pressable min-h-10 shrink-0 whitespace-nowrap rounded-lg border border-amber-500/30 bg-[var(--status-warning-soft)] px-3 py-1.5 text-xs font-medium text-[var(--status-warning-text)] hover:brightness-95"
+      >
+        不做了（恢复待办）
+      </button>
+    );
+  }
+  const isDone = status === "done";
+  return (
+    <button
+      type="button"
+      onClick={onToggleComplete}
+      className={`tg-pressable min-h-10 shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium ${
+        isDone
+          ? "border-[var(--status-success)]/30 bg-[var(--status-success-soft)] text-[var(--status-success-text)] hover:brightness-95"
+          : "tg-btn-secondary"
+      }`}
+    >
+      {isDone ? "已完成（点击撤销）" : "标记完成"}
+    </button>
+  );
+}
+
 function DetailHeader({
-  done,
+  status,
   savedNotice,
   showAIBreakdown,
   onToggleComplete,
+  onRestoreTodo,
   onStartFocus,
   onBreakdown,
   onClose,
 }: {
-  done: boolean;
+  status: TaskStatus;
   savedNotice: boolean;
   showAIBreakdown?: boolean;
   onToggleComplete: () => void;
+  onRestoreTodo: () => void;
   onStartFocus: () => void;
   onBreakdown?: () => void;
   onClose: () => void;
 }) {
+  const isTodo = status === "todo";
   return (
     <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-      <button
-        type="button"
-        onClick={onToggleComplete}
-        className={`tg-pressable min-h-10 shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium ${
-          done
-            ? "border-[var(--status-success)]/30 bg-[var(--status-success-soft)] text-[var(--status-success-text)]"
-            : "tg-btn-secondary"
-        }`}
-      >
-        {done ? "已完成（点击撤销）" : "标记完成"}
-      </button>
-
+      <DetailStatusButton status={status} onToggleComplete={onToggleComplete} onRestoreTodo={onRestoreTodo} />
       <div className="flex items-center gap-1.5">
         {savedNotice && (
           <span role="status" aria-live="polite" className="tg-chip-enter inline-flex items-center gap-1 text-xs font-medium text-[var(--status-success-text)]">
@@ -279,7 +307,7 @@ function DetailHeader({
             已保存
           </span>
         )}
-        {!done && showAIBreakdown && onBreakdown && (
+        {isTodo && showAIBreakdown && onBreakdown && (
           <button
             type="button"
             onClick={onBreakdown}
@@ -289,7 +317,7 @@ function DetailHeader({
             <span>AI 拆解</span>
           </button>
         )}
-        {!done && (
+        {isTodo && (
           <button
             type="button"
             onClick={onStartFocus}
@@ -358,7 +386,7 @@ function ListAndPriorityRow({
                 aria-pressed={active}
                 aria-label={p.label}
                 onClick={() => void onUpdateTask(detail.id, { priority: p.value as Priority })}
-                className={`relative z-10 min-h-9 rounded-md text-xs font-medium transition-colors duration-[var(--duration-fast)] ${
+                className={`relative z-10 min-h-10 rounded-md text-xs font-medium transition-colors duration-[var(--duration-fast)] lg:min-h-9 ${
                   active
                     ? `${p.value === 0 ? "text-[var(--text-primary)]" : p.color} ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -382,12 +410,13 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
   if (!detail) return null;
 
   return (
-    <aside className="flex h-full w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:w-[400px]">
+    <aside aria-label="任务详情面板" className="flex h-full w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:w-[400px]">
       <DetailHeader
-        done={detail.status === "done"}
+        status={detail.status}
         savedNotice={draft.savedNotice}
         showAIBreakdown={Boolean(props.aiEnabled && props.onBreakdownTask && detail.status === "todo")}
         onToggleComplete={() => void props.onToggleComplete(detail.id)}
+        onRestoreTodo={() => void props.onUpdateTask(detail.id, { status: "todo" })}
         onStartFocus={() => props.onStartFocus(detail.id, detail.title)}
         onBreakdown={
           props.onBreakdownTask ? () => props.onBreakdownTask?.(detail.id, detail.title) : undefined

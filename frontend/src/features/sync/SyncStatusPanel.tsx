@@ -1,5 +1,6 @@
 import type { Status as SyncStatus } from "../../generated/mygo";
 import { formatSyncTimestamp } from "../../lib/date";
+import { formatSyncError } from "../../lib/errors";
 
 interface SyncStatusPanelProps {
   status: SyncStatus;
@@ -57,7 +58,7 @@ function StatusMetaCard({ status }: { status: SyncStatus }) {
 }
 
 export function SyncStatusPanel({ status, busy, err, onSyncNow, onLogout }: SyncStatusPanelProps) {
-  const errorMessage = err || status.lastError;
+  const errorMessage = err || (status.lastError ? formatSyncError(status.lastError) : null);
   return (
     <div className="space-y-4">
       <StatusMetaCard status={status} />

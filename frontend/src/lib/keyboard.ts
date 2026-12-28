@@ -11,3 +11,16 @@ export function isIMEComposing(e: {
       e.nativeEvent?.keyCode === 229
   );
 }
+
+/** Prevents premature form submission when pressing Enter during active IME composition. */
+export function preventIMEFormSubmit(e: {
+  key: string;
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+  preventDefault: () => void;
+}): void {
+  if (e.key === "Enter" && isIMEComposing(e)) {
+    e.preventDefault();
+  }
+}

@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent } from "react";
 import type { Status as SyncStatus } from "../../generated/mygo";
 import { CloseIcon, CloudIcon } from "../../components/Icons";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
+import { formatSyncError } from "../../lib/errors";
 import { SyncAuthForm } from "./SyncAuthForm";
 import { SyncStatusPanel } from "./SyncStatusPanel";
 
@@ -28,7 +29,7 @@ function useSyncModalActions(
     try {
       await fn();
     } catch (e) {
-      setters.setErr(e instanceof Error ? e.message : fallbackMsg);
+      setters.setErr(formatSyncError(e, fallbackMsg));
     } finally {
       setters.setBusy(false);
     }
@@ -115,7 +116,7 @@ export function SyncModal(props: SyncModalProps) {
   if (!open) return null;
 
   return (
-    <div className="tg-scrim-enter fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] p-4 backdrop-blur-[2px]" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+    <div className="tg-scrim-enter safe-p-modal fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] px-4 backdrop-blur-[2px]" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="tg-dialog-enter max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] p-5 shadow-[var(--shadow-floating)]">
         <ModalHeader titleId={titleId} disabled={busy} onClose={onClose} />
         {status?.loggedIn && !isAuthExpired ? (

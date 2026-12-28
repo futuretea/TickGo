@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FocusStats, Phase, Snapshot, State, Status as SyncStatus, TaskView } from "../../generated/mygo";
 import { MenuIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
@@ -68,7 +68,7 @@ function FocusPresetSelector({
               data-segment-key={String(m)}
               aria-pressed={active}
               onClick={() => onDurationChange(m)}
-              className={`relative z-10 min-h-9 rounded-lg px-4 py-1.5 text-xs font-medium tabular-nums transition-colors duration-[var(--duration-fast)] ${
+              className={`relative z-10 min-h-10 rounded-lg px-4 py-1.5 text-xs font-medium tabular-nums transition-colors duration-[var(--duration-fast)] md:min-h-9 ${
                 active
                   ? `text-[var(--accent-text)] ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -160,15 +160,92 @@ function PomodoroActionControls({
   );
 }
 
-export function PomodoroView(props: PomodoroViewProps) {
-  const [selectedTaskId, setSelectedTaskId] = useState("");
+function usePomodoroSelection(tasks: TaskView[], snapshot: Snapshot | null) {
+  const [selectedTaskOverride, setSelectedTaskOverride] = useState<string | null>(null);
   const [durationMin, setDurationMin] = useState(25);
+  const [lastFocusDurationMin, setLastFocusDurationMin] = useState<number | null>(null);
+
+  const snapPhase = snapshot?.phase;
+  const snapState = snapshot?.state;
+  const snapPlannedSec = snapshot?.plannedSec ?? 0;
+
+  useEffect(() => {
+    if (snapPhase === "focus" && snapState && snapState !== "idle" && snapPlannedSec >= 60) {
+      setLastFocusDurationMin(Math.round(snapPlannedSec / 60));
+    }
+  }, [snapPhase, snapState, snapPlannedSec]);
+
+  const activeTodoTasks = tasks.filter((t) => t.status === "todo");
+  const candidateTaskId = selectedTaskOverride ?? snapshot?.taskId ?? "";
+  const effectiveTask = activeTodoTasks.find((t) => t.id === candidateTaskId);
+  const effectiveTaskId = effectiveTask?.id ?? "";
+  const setDuration = (min: number) => {
+    setDurationMin(min);
+    setLastFocusDurationMin(null);
+  };
+
+  return {
+    activeTodoTasks,
+    effectiveTask,
+    effectiveTaskId,
+    durationMin,
+    lastFocusDurationMin,
+    setDuration,
+    setSelectedTaskOverride,
+  };
+}
+
+function PomodoroHeader({
+  completedCycles,
+  syncStatus,
+  onOpenMobileDrawer,
+  onOpenSync,
+}: {
+  completedCycles: number;
+  syncStatus: SyncStatus | null;
+  onOpenMobileDrawer: () => void;
+  onOpenSync: () => void;
+}) {
+  return (
+    <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:px-6 md:py-3.5">
+      <div className="flex min-w-0 items-center gap-2">
+        <button type="button" onClick={onOpenMobileDrawer} aria-label="打开侧边栏" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden">
+          <MenuIcon className="h-5 w-5" />
+        </button>
+        <div className="min-w-0">
+          <h1 className="truncate text-[17px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">番茄专注</h1>
+          <p className="truncate text-xs text-[var(--text-secondary)]">
+            <span className="hidden md:inline">桌面菜单栏实时同步倒计时 · </span>
+            已完成 <span className="tabular-nums">{completedCycles}</span> 个循环
+          </p>
+        </div>
+      </div>
+      <MobileSyncButton syncStatus={syncStatus} onClick={onOpenSync} />
+    </header>
+  );
+}
+
+function resolveTaskContextPill(
+  m: ReturnType<typeof computeTimerMetrics>,
+  snapshot: Snapshot | null,
+  effectiveTask: TaskView | undefined
+): string | null {
+  if (m.state !== "idle" && m.phase === "focus" && snapshot?.taskTitle) {
+    return `关联任务：${snapshot.taskTitle}`;
+  }
+  if (m.isBreakIdle && effectiveTask) {
+    return `继续关联任务：${effectiveTask.title}`;
+  }
+  return null;
+}
+
+export function PomodoroView(props: PomodoroViewProps) {
+  const sel = usePomodoroSelection(props.tasks, props.snapshot);
   const [busy, setBusy] = useState(false);
 
-  const activeTodoTasks = props.tasks.filter((t) => t.status === "todo");
-  const effectiveTaskId = activeTodoTasks.some((t) => t.id === selectedTaskId) ? selectedTaskId : "";
-  const m = computeTimerMetrics(props.snapshot, durationMin);
-  const showActiveTaskBadge = m.state !== "idle" && Boolean(props.snapshot?.taskTitle);
+  const m = computeTimerMetrics(props.snapshot, sel.durationMin);
+  const contextPill = resolveTaskContextPill(m, props.snapshot, sel.effectiveTask);
+  const nextFocusDuration = m.isBreakIdle && sel.lastFocusDurationMin ? sel.lastFocusDurationMin : sel.durationMin;
 
   const runAction = async (fn: () => Promise<void>) => {
     if (busy) return;
@@ -182,21 +259,12 @@ export function PomodoroView(props: PomodoroViewProps) {
 
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
-      <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:px-6 md:py-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <button type="button" onClick={props.onOpenMobileDrawer} aria-label="打开侧边栏" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden">
-            <MenuIcon className="h-5 w-5" />
-          </button>
-          <div className="min-w-0">
-            <h1 className="truncate text-[17px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">番茄专注</h1>
-            <p className="truncate text-xs text-[var(--text-secondary)]">
-              <span className="hidden md:inline">桌面菜单栏实时同步倒计时 · </span>
-              已完成 <span className="tabular-nums">{props.snapshot?.completedCycles ?? 0}</span> 个循环
-            </p>
-          </div>
-        </div>
-        <MobileSyncButton syncStatus={props.syncStatus} onClick={props.onOpenSync} />
-      </header>
+      <PomodoroHeader
+        completedCycles={props.snapshot?.completedCycles ?? 0}
+        syncStatus={props.syncStatus}
+        onOpenMobileDrawer={props.onOpenMobileDrawer}
+        onOpenSync={props.onOpenSync}
+      />
 
       <div className="flex-1 overflow-y-auto p-4 md:p-8">
         <div className="mx-auto max-w-xl space-y-5">
@@ -204,14 +272,14 @@ export function PomodoroView(props: PomodoroViewProps) {
             <span className="rounded-md bg-[var(--bg-surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)]">
               {PHASE_LABELS[m.phase]}
             </span>
-            {showActiveTaskBadge && props.snapshot?.taskTitle && (
+            {contextPill && (
               <p className="mt-2 max-w-full truncate rounded-lg bg-[var(--accent-soft)] px-3 py-1 text-xs font-medium text-[var(--accent-text)]">
-                关联任务：{props.snapshot.taskTitle}
+                {contextPill}
               </p>
             )}
             <TimerRing phase={m.phase} state={m.state} remainingSec={m.remainingSec} progress={m.progress} />
             {m.state === "idle" && !m.isBreakIdle && (
-              <FocusPresetSelector durationMin={durationMin} selectedTaskId={effectiveTaskId} activeTodoTasks={activeTodoTasks} onDurationChange={setDurationMin} onTaskChange={setSelectedTaskId} />
+              <FocusPresetSelector durationMin={sel.durationMin} selectedTaskId={sel.effectiveTaskId} activeTodoTasks={sel.activeTodoTasks} onDurationChange={sel.setDuration} onTaskChange={sel.setSelectedTaskOverride} />
             )}
             <PomodoroActionControls
               state={m.state}
@@ -219,7 +287,7 @@ export function PomodoroView(props: PomodoroViewProps) {
               isBreakIdle={m.isBreakIdle}
               busy={busy}
               stopLabel={m.stopLabel}
-              onStartFocus={() => void runAction(() => props.onStartFocus(effectiveTaskId, durationMin))}
+              onStartFocus={() => void runAction(() => props.onStartFocus(sel.effectiveTaskId, nextFocusDuration))}
               onStartBreak={(long) => void runAction(() => props.onStartBreak(long))}
               onPause={() => void runAction(props.onPause)}
               onResume={() => void runAction(props.onResume)}

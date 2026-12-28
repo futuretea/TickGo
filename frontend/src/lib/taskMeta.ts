@@ -26,7 +26,7 @@ export const PRIORITY_LIST: PriorityMeta[] = [
     shortLabel: "!中",
     quadrantLabel: "II 重要不紧急",
     color: "text-amber-700 dark:text-amber-400",
-    border: "border-amber-500 dark:border-amber-400",
+    border: "border-amber-700 dark:border-amber-400",
     badgeBg: "bg-amber-500/12 text-amber-800 dark:bg-amber-500/18 dark:text-amber-300",
   },
   {
@@ -35,7 +35,7 @@ export const PRIORITY_LIST: PriorityMeta[] = [
     shortLabel: "!低",
     quadrantLabel: "III 不重要但紧急",
     color: "text-sky-700 dark:text-sky-400",
-    border: "border-sky-500 dark:border-sky-400",
+    border: "border-sky-600 dark:border-sky-400",
     badgeBg: "bg-sky-500/10 text-sky-700 dark:bg-sky-500/16 dark:text-sky-300",
   },
   {
@@ -44,7 +44,7 @@ export const PRIORITY_LIST: PriorityMeta[] = [
     shortLabel: "!无",
     quadrantLabel: "IV 不重要不紧急",
     color: "text-[var(--text-secondary)]",
-    border: "border-slate-400/80 dark:border-slate-500",
+    border: "border-[var(--border-control)]",
     badgeBg: "bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]",
   },
 ];

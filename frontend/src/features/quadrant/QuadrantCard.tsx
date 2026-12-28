@@ -3,6 +3,7 @@ import type { List, Priority, TaskView } from "../../generated/mygo";
 import { PlusIcon } from "../../components/Icons";
 import { TaskCheckButton } from "../../components/TaskCheckButton";
 import { formatDueBadge } from "../../lib/date";
+import { preventIMEFormSubmit } from "../../lib/keyboard";
 import { priorityMeta } from "../../lib/taskMeta";
 
 const COMPACT_QUADRANT_OPTIONS: Array<{ value: Priority; label: string }> = [
@@ -27,6 +28,7 @@ interface QuadrantCardProps {
   items: TaskView[];
   listMap: Map<string, List>;
   selectedTaskId: string | null;
+  completingIds?: ReadonlySet<string>;
   draggingId?: string | null;
   isDragOver: boolean;
   isDraggingAny: boolean;
@@ -66,6 +68,7 @@ function QuadrantTaskRow({
   task,
   list,
   selected,
+  optimisticDone,
   dragging,
   onDragStart,
   onDragEnd,
@@ -76,6 +79,7 @@ function QuadrantTaskRow({
   task: TaskView;
   list?: List;
   selected: boolean;
+  optimisticDone: boolean;
   dragging: boolean;
   onDragStart: () => void;
   onDragEnd: () => void;
@@ -83,6 +87,7 @@ function QuadrantTaskRow({
   onSelect: () => void;
   onMovePriority: (p: Priority) => void;
 }) {
+  const done = task.status === "done" || optimisticDone;
   const pMeta = priorityMeta(task.priority);
   return (
     <div
@@ -104,24 +109,25 @@ function QuadrantTaskRow({
     >
       <TaskCheckButton
         itemId={task.id}
-        done={false}
+        done={done}
         size="sm"
-        ariaLabel={`完成任务「${task.title}」`}
+        ariaLabel={done ? `标记「${task.title}」为未完成` : `完成任务「${task.title}」`}
         borderClass={pMeta.border}
         onToggle={onToggleComplete}
       />
 
-      <button type="button" onClick={onSelect} className="min-h-10 min-w-0 flex-1 rounded-lg px-1 py-1.5 text-left">
-        <div className="text-[13.5px] leading-snug font-medium text-[var(--text-primary)] break-words">{task.title}</div>
+      <button type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} className="min-h-10 min-w-0 flex-1 rounded-lg px-1 py-1.5 text-left">
+        <div className={`text-[13.5px] leading-snug break-words ${done ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"}`}>{task.title}</div>
         <QuadrantTaskMeta task={task} list={list} />
       </button>
 
       <select
+        name={`quadrantPriority-${task.id}`}
         aria-label={`调整「${task.title}」的象限`}
         title="切换象限"
         value={task.priority}
         onChange={(e) => onMovePriority(Number(e.target.value) as Priority)}
-        className="tg-input mt-1 min-h-9 shrink-0 rounded-lg px-1.5 py-1 text-xs transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+        className="tg-input mt-0.5 min-h-10 shrink-0 rounded-lg px-1.5 py-1 text-xs transition-opacity md:mt-1 md:min-h-9 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
       >
         {COMPACT_QUADRANT_OPTIONS.map((opt) => (
           <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -156,7 +162,7 @@ function QuadrantQuickAddForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className="flex items-center gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-3 py-1.5 transition-colors focus-within:bg-[var(--bg-surface)] focus-within:ring-2 focus-within:ring-inset focus-within:ring-[var(--accent-soft-hover)]"
+      className="flex items-center gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-3 py-1.5 transition-[background-color,box-shadow] focus-within:bg-[var(--bg-surface)] focus-within:ring-2 focus-within:ring-inset focus-within:ring-[var(--accent-focus)]"
     >
       <PlusIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
       <input
@@ -166,11 +172,12 @@ function QuadrantQuickAddForm({
         aria-label={`添加任务到${quadrant.title}`}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={preventIMEFormSubmit}
         placeholder={`添加到${quadrant.title}…`}
-        className="min-h-9 min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
+        className="min-h-10 min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none md:min-h-9"
       />
       {draft.trim().length > 0 && (
-        <button type="submit" disabled={submitting} className="tg-btn-primary tg-chip-enter min-h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50">
+        <button type="submit" disabled={submitting} className="tg-btn-primary tg-chip-enter min-h-10 shrink-0 rounded-lg px-3 text-xs font-medium disabled:opacity-50 md:min-h-8 md:px-2.5">
           {submitting ? "…" : "添加"}
         </button>
       )}
@@ -227,6 +234,7 @@ export function QuadrantCard(props: QuadrantCardProps) {
               task={task}
               list={task.listId ? props.listMap.get(task.listId) : undefined}
               selected={task.id === props.selectedTaskId}
+              optimisticDone={Boolean(props.completingIds?.has(task.id))}
               dragging={task.id === props.draggingId}
               onDragStart={() => props.onDragStartTask(task.id)}
               onDragEnd={props.onDragEndTask}

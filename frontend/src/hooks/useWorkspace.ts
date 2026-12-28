@@ -20,20 +20,26 @@ import {
 } from "../generated/mygo";
 import { formatUserError } from "../lib/errors";
 import { localTimezone } from "../lib/date";
-import type { NavMode } from "../lib/types";
+import type { NavMode, ToastMessage } from "../lib/types";
 
 export interface WorkspaceState {
   navMode: NavMode;
   setNavMode: (mode: NavMode) => void;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
+  isSearching: boolean;
+  searchLoading: boolean;
+  searchTasks: TaskView[];
   includeCompleted: boolean;
   setIncludeCompleted: (v: boolean) => void;
+  effectiveIncludeCompleted: boolean;
   lists: List[];
   tags: Tag[];
   counts: SidebarCounts | null;
   tasks: TaskView[];
   allActiveTasks: TaskView[];
+  completingIds: ReadonlySet<string>;
+  markCompleting: (taskId: string, active: boolean) => void;
   selectedTaskId: string | null;
   selectTask: (id: string | null) => void;
   detail: TaskDetail | null;
@@ -45,11 +51,11 @@ export interface WorkspaceState {
   error: string | null;
   errorRetryable: boolean;
   setError: (msg: string | null, retryable?: boolean) => void;
-  toast: string | null;
-  showToast: (msg: string) => void;
+  toast: ToastMessage | null;
+  showToast: (msg: string | ToastMessage) => void;
   dismissToast: () => void;
   selectedTaskIdRef: React.RefObject<string | null>;
-  scheduleRefresh: () => void;
+  scheduleRefresh: (delayMs?: number) => void;
   refreshNow: () => Promise<void>;
   refreshDetailIfSelected: (taskId: string) => Promise<void>;
   setPomodoro: React.Dispatch<React.SetStateAction<Snapshot | null>>;
@@ -80,7 +86,7 @@ const EMPTY_DATA: WorkspaceData = {
   appInfo: null,
 };
 
-function buildTaskFilter(
+export function buildTaskFilter(
   navMode: NavMode,
   searchQuery: string,
   includeCompleted: boolean,
@@ -89,24 +95,38 @@ function buildTaskFilter(
 ): TaskFilter {
   const trimmed = searchQuery.trim();
   const baseView = navMode.kind === "tasks" ? navMode.view : "all";
+  const includeDone =
+    baseView === "completed" || (!trimmed && navMode.kind === "pomodoro") ? true : includeCompleted;
   return {
     view: trimmed ? "all" : baseView,
     listId: !trimmed && navMode.kind === "tasks" ? navMode.listId : undefined,
     tagId: !trimmed && navMode.kind === "tasks" ? navMode.tagId : undefined,
     searchQuery: trimmed || undefined,
-    includeCompleted: !trimmed && baseView === "completed" ? true : includeCompleted,
+    includeCompleted: includeDone,
     nowMs,
     timezone: tz,
   };
 }
 
+function isSameAsAllActive(filter: TaskFilter): boolean {
+  return (
+    filter.view === "all" &&
+    !filter.listId &&
+    !filter.tagId &&
+    !filter.searchQuery &&
+    !filter.includeCompleted
+  );
+}
+
 async function fetchWorkspaceSnapshot(filter: TaskFilter, nowMs: number, tz: string): Promise<WorkspaceData> {
+  const allActivePromise = TaskService.query({ view: "all", includeCompleted: false, nowMs, timezone: tz });
+  const tasksPromise = isSameAsAllActive(filter) ? allActivePromise : TaskService.query(filter);
   const [ls, ts, cnt, tlist, allActive, pomoSnap, fStats, sStatus, info] = await Promise.all([
     ListService.list(),
     TagService.list(),
     TaskService.sidebarCounts(nowMs, tz),
-    TaskService.query(filter),
-    TaskService.query({ view: "all", includeCompleted: false, nowMs, timezone: tz }),
+    tasksPromise,
+    allActivePromise,
     PomodoroService.state(),
     PomodoroService.stats(nowMs, tz),
     SyncService.status(),
@@ -126,7 +146,7 @@ async function fetchWorkspaceSnapshot(filter: TaskFilter, nowMs: number, tz: str
 }
 
 function useToastMessage() {
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
   const timerRef = useRef<number | null>(null);
 
   const dismissToast = useCallback(() => {
@@ -137,13 +157,15 @@ function useToastMessage() {
     setToast(null);
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const showToast = useCallback((msg: string | ToastMessage) => {
+    const normalized: ToastMessage = typeof msg === "string" ? { message: msg } : msg;
+    setToast(normalized);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    const timeoutMs = normalized.actionLabel ? 4500 : 3500;
     timerRef.current = window.setTimeout(() => {
       setToast(null);
       timerRef.current = null;
-    }, 3500);
+    }, timeoutMs);
   }, []);
 
   useEffect(() => () => {
@@ -201,7 +223,7 @@ function useDetailSelection() {
 function useDebouncedValue(value: string, delayMs: number): string {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
-    if (!value) {
+    if (!value.trim()) {
       setDebounced("");
       return;
     }
@@ -231,59 +253,132 @@ function useWorkspaceSubscriptions(
   }, [scheduleRefresh, setData]);
 }
 
-function useSearchEffect(
-  readyRef: React.RefObject<boolean>,
-  queryReqIdRef: React.RefObject<number>,
-  navModeRef: React.RefObject<NavMode>,
-  includeCompletedRef: React.RefObject<boolean>,
+function useSearchState(
+  searchQuery: string,
   debouncedSearch: string,
+  effectiveIncludeCompleted: boolean,
+  navMode: NavMode,
   tz: string,
-  setData: React.Dispatch<React.SetStateAction<WorkspaceData>>,
   setError: (msg: string | null, retryable?: boolean) => void
 ) {
-  useEffect(() => {
-    if (!readyRef.current) return;
-    const reqId = ++queryReqIdRef.current;
-    const filter = buildTaskFilter(navModeRef.current, debouncedSearch, includeCompletedRef.current, Date.now(), tz);
-    void TaskService.query(filter)
-      .then((res) => {
+  const [searchTasks, setSearchTasks] = useState<TaskView[]>([]);
+  const [resolvedKey, setResolvedKey] = useState("");
+  const [fetching, setFetching] = useState(false);
+  const queryReqIdRef = useRef(0);
+  const navModeRef = useRef(navMode);
+  navModeRef.current = navMode;
+
+  const trimmed = searchQuery.trim();
+  const debouncedTrimmed = debouncedSearch.trim();
+  const activeKey = trimmed ? `${trimmed}::${effectiveIncludeCompleted ? "1" : "0"}` : "";
+
+  const runSearchQuery = useCallback(
+    async (query: string, includeDone: boolean) => {
+      const reqId = ++queryReqIdRef.current;
+      const key = `${query}::${includeDone ? "1" : "0"}`;
+      setFetching(true);
+      try {
+        const filter = buildTaskFilter(navModeRef.current, query, includeDone, Date.now(), tz);
+        const res = await TaskService.query(filter);
         if (reqId !== queryReqIdRef.current) return;
-        setData((prev) => ({ ...prev, tasks: res ?? [] }));
+        setSearchTasks(res ?? []);
+        setResolvedKey(key);
         setError(null);
-      })
-      .catch((err) => {
+      } catch (err) {
         if (reqId !== queryReqIdRef.current) return;
+        setSearchTasks([]);
+        setResolvedKey(key);
         setError(formatUserError("搜索任务失败", err), true);
-      });
-  }, [readyRef, queryReqIdRef, navModeRef, includeCompletedRef, debouncedSearch, tz, setData, setError]);
+      } finally {
+        if (reqId === queryReqIdRef.current) setFetching(false);
+      }
+    },
+    [setError, tz]
+  );
+
+  useEffect(() => {
+    if (!debouncedTrimmed) {
+      queryReqIdRef.current += 1;
+      setSearchTasks([]);
+      setResolvedKey("");
+      setFetching(false);
+      return;
+    }
+    void runSearchQuery(debouncedTrimmed, effectiveIncludeCompleted);
+  }, [debouncedTrimmed, effectiveIncludeCompleted, runSearchQuery]);
+
+  const isSearching = trimmed.length > 0;
+  const searchLoading = isSearching && (fetching || resolvedKey !== activeKey);
+  const visibleSearchTasks = isSearching && resolvedKey === activeKey ? searchTasks : [];
+
+  return {
+    isSearching,
+    searchLoading,
+    searchTasks: visibleSearchTasks,
+    refreshActiveSearch: useCallback(async () => {
+      if (debouncedTrimmed) await runSearchQuery(debouncedTrimmed, effectiveIncludeCompleted);
+    }, [debouncedTrimmed, effectiveIncludeCompleted, runSearchQuery]),
+  };
 }
 
 function useCoalescedRefresh(
   loadWorkspace: () => Promise<void>,
   loadDetail: (id: string | null) => Promise<void>,
-  selectedTaskIdRef: React.RefObject<string | null>
+  selectedTaskIdRef: React.RefObject<string | null>,
+  holdUntilRef: React.RefObject<number>
 ) {
   const wsRef = useRef(loadWorkspace);
   wsRef.current = loadWorkspace;
   const detailRef = useRef(loadDetail);
   detailRef.current = loadDetail;
   const timerRef = useRef<number | null>(null);
+  const scheduledAtRef = useRef(0);
 
-  const scheduleRefresh = useCallback(() => {
-    if (timerRef.current !== null) return;
+  const scheduleRefresh = useCallback((delayMs = 30) => {
+    const now = Date.now();
+    const holdRemaining = Math.max(0, holdUntilRef.current - now);
+    const effectiveDelay = Math.max(delayMs, holdRemaining);
+    const targetAt = now + effectiveDelay;
+    if (timerRef.current !== null) {
+      if (scheduledAtRef.current >= targetAt - 5 && effectiveDelay > 30) return;
+      window.clearTimeout(timerRef.current);
+    }
+    scheduledAtRef.current = targetAt;
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
+      scheduledAtRef.current = 0;
       void wsRef.current();
       const activeId = selectedTaskIdRef.current;
       if (activeId) void detailRef.current(activeId);
-    }, 30);
-  }, [selectedTaskIdRef]);
+    }, effectiveDelay);
+  }, [holdUntilRef, selectedTaskIdRef]);
 
   useEffect(() => () => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
   }, []);
 
   return scheduleRefresh;
+}
+
+function useCompletingSet() {
+  const [completingIds, setCompletingIds] = useState<Set<string>>(() => new Set());
+  const holdUntilRef = useRef(0);
+  const markCompleting = useCallback((taskId: string, active: boolean) => {
+    holdUntilRef.current = active ? Math.max(holdUntilRef.current, Date.now() + 260) : 0;
+    setCompletingIds((prev) => {
+      const has = prev.has(taskId);
+      if (active === has) return prev;
+      const next = new Set(prev);
+      if (active) next.add(taskId);
+      else next.delete(taskId);
+      return next;
+    });
+  }, []);
+  const clearAllCompleting = useCallback(() => {
+    holdUntilRef.current = 0;
+    setCompletingIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, []);
+  return { completingIds, holdUntilRef, markCompleting, clearAllCompleting };
 }
 
 function useWorkspaceError() {
@@ -297,61 +392,83 @@ function useWorkspaceError() {
   return { error: state.message, errorRetryable: state.retryable, setError };
 }
 
-export function useWorkspace(): WorkspaceState {
+function useWorkspaceControls(selectTask: (id: string | null) => void) {
   const [navMode, setNavModeState] = useState<NavMode>({ kind: "tasks", view: "today" });
-  const [searchQuery, setSearchQuery] = useState("");
-  const debouncedSearch = useDebouncedValue(searchQuery, 180);
-  const [includeCompleted, setIncludeCompleted] = useState(false);
+  const [searchQuery, setSearchQueryState] = useState("");
+  const [includeCompleted, setIncludeCompletedState] = useState(false);
+  const [searchIncludeOverride, setSearchIncludeOverride] = useState<boolean | null>(null);
+
+  const setSearchQuery = useCallback((q: string) => {
+    setSearchQueryState(q);
+    if (!q.trim()) setSearchIncludeOverride(null);
+  }, []);
+
+  const isCompletedView = navMode.kind === "tasks" && navMode.view === "completed";
+  const effectiveIncludeCompleted = searchQuery.trim()
+    ? (searchIncludeOverride ?? (isCompletedView ? true : includeCompleted))
+    : includeCompleted;
+
+  const setIncludeCompleted = useCallback(
+    (v: boolean) => {
+      if (searchQuery.trim()) setSearchIncludeOverride(v);
+      else setIncludeCompletedState(v);
+    },
+    [searchQuery]
+  );
+
+  const setNavMode = useCallback(
+    (mode: NavMode) => {
+      setNavModeState(mode);
+      setSearchQueryState("");
+      setSearchIncludeOverride(null);
+      selectTask(null);
+    },
+    [selectTask]
+  );
+
+  return {
+    navMode, setNavMode, searchQuery, setSearchQuery,
+    includeCompleted, setIncludeCompleted, effectiveIncludeCompleted,
+  };
+}
+
+export function useWorkspace(): WorkspaceState {
+  const sel = useDetailSelection();
+  const ctrl = useWorkspaceControls(sel.selectTask);
+  const debouncedSearch = useDebouncedValue(ctrl.searchQuery, 180);
   const [data, setData] = useState<WorkspaceData>(EMPTY_DATA);
   const [loading, setLoading] = useState(true);
   const { error, errorRetryable, setError } = useWorkspaceError();
 
   const tz = useMemo(() => localTimezone(), []);
   const { toast, showToast, dismissToast } = useToastMessage();
-  const sel = useDetailSelection();
+  const { completingIds, holdUntilRef, markCompleting, clearAllCompleting } = useCompletingSet();
   const workspaceReqIdRef = useRef(0);
-  const queryReqIdRef = useRef(0);
-  const initialLoadedRef = useRef(false);
-  const navModeRef = useRef(navMode);
-  navModeRef.current = navMode;
-  const includeCompletedRef = useRef(includeCompleted);
-  includeCompletedRef.current = includeCompleted;
-  const searchQueryRef = useRef(searchQuery);
-  searchQueryRef.current = searchQuery;
 
-  const setNavMode = useCallback(
-    (mode: NavMode) => {
-      setNavModeState(mode);
-      setSearchQuery("");
-      sel.selectTask(null);
-    },
-    [sel.selectTask]
-  );
+  const search = useSearchState(ctrl.searchQuery, debouncedSearch, ctrl.effectiveIncludeCompleted, ctrl.navMode, tz, setError);
+  const refreshSearchRef = useRef(search.refreshActiveSearch);
+  refreshSearchRef.current = search.refreshActiveSearch;
 
   const loadWorkspace = useCallback(async () => {
     const reqId = ++workspaceReqIdRef.current;
-    const queryReqId = ++queryReqIdRef.current;
     const nowMs = Date.now();
     try {
-      const filter = buildTaskFilter(navMode, searchQueryRef.current, includeCompleted, nowMs, tz);
+      const filter = buildTaskFilter(ctrl.navMode, "", ctrl.includeCompleted, nowMs, tz);
       const next = await fetchWorkspaceSnapshot(filter, nowMs, tz);
       if (reqId !== workspaceReqIdRef.current) return;
-      setData((prev) => ({
-        ...next,
-        tasks: queryReqId === queryReqIdRef.current ? next.tasks : prev.tasks,
-      }));
+      setData(next);
       setError(null);
-      initialLoadedRef.current = true;
+      await refreshSearchRef.current();
+      if (reqId === workspaceReqIdRef.current) clearAllCompleting();
     } catch (err) {
       if (reqId === workspaceReqIdRef.current) setError(formatUserError("加载工作区失败", err), true);
     } finally {
       if (reqId === workspaceReqIdRef.current) setLoading(false);
     }
-  }, [includeCompleted, navMode, setError, tz]);
+  }, [clearAllCompleting, ctrl.includeCompleted, ctrl.navMode, setError, tz]);
 
-  const scheduleRefresh = useCoalescedRefresh(loadWorkspace, sel.loadDetail, sel.selectedTaskIdRef);
+  const scheduleRefresh = useCoalescedRefresh(loadWorkspace, sel.loadDetail, sel.selectedTaskIdRef, holdUntilRef);
   useEffect(() => { void loadWorkspace(); }, [loadWorkspace]);
-  useSearchEffect(initialLoadedRef, queryReqIdRef, navModeRef, includeCompletedRef, debouncedSearch, tz, setData, setError);
   useWorkspaceSubscriptions(scheduleRefresh, setData);
 
   const setPomodoro: React.Dispatch<React.SetStateAction<Snapshot | null>> = useCallback((val) => {
@@ -362,8 +479,9 @@ export function useWorkspace(): WorkspaceState {
   }, []);
 
   return {
-    navMode, setNavMode, searchQuery, setSearchQuery, includeCompleted, setIncludeCompleted,
-    ...data, selectedTaskId: sel.selectedTaskId, selectTask: sel.selectTask, detail: sel.detail,
+    ...ctrl, isSearching: search.isSearching, searchLoading: search.searchLoading, searchTasks: search.searchTasks,
+    ...data, completingIds, markCompleting,
+    selectedTaskId: sel.selectedTaskId, selectTask: sel.selectTask, detail: sel.detail,
     loading, error, errorRetryable, setError,
     toast, showToast, dismissToast, selectedTaskIdRef: sel.selectedTaskIdRef,
     scheduleRefresh, refreshNow: loadWorkspace, refreshDetailIfSelected: sel.refreshDetailIfSelected,

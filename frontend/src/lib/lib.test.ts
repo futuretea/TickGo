@@ -8,10 +8,12 @@ import {
   formatSyncTimestamp,
   msToDateInput,
 } from "./date";
-import { formatUserError } from "./errors";
+import { formatSyncError, formatUserError } from "./errors";
+import { preventIMEFormSubmit } from "./keyboard";
 import { runWithMyGoChannel } from "./mygoChannel";
 import { parseQuickAddPreview } from "./quickaddPreview";
 import { encodeRecurrenceRule, formatRecurrenceLabel, parseRecurrenceRule } from "./recurrence";
+import { syncIconColorClass, syncStatusAccessibleSuffix } from "./syncDisplay";
 import { PRIORITY_LIST, priorityMeta } from "./taskMeta";
 import { checkInsecureRemoteHTTP } from "./url";
 
@@ -168,6 +170,64 @@ describe("lib helpers", () => {
       tags: ["工作"],
     });
     expect(parseQuickAddPreview("普通任务")).toEqual({ tags: [] });
+  });
+
+  test("formatSyncError localizes sync diagnostics without misattributing to Ollama and preserves custom messages", () => {
+    const connRefused = formatSyncError(new Error("dial tcp 127.0.0.1:8080: connect: connection refused"));
+    expect(connRefused).toContain("无法连接到同步服务器");
+    expect(connRefused).not.toContain("Ollama");
+
+    expect(formatSyncError(new Error("invalid credentials"))).toContain("邮箱或密码错误");
+    expect(formatSyncError(new Error("email already exists"))).toContain("该邮箱已注册");
+    expect(formatSyncError(new Error("password must be at least 8 characters"))).toContain("至少需要 8 位");
+    expect(formatSyncError(new Error("session expired"))).toContain("登录凭据已失效");
+    expect(formatSyncError(new Error("network timeout"))).toBe("network timeout");
+    expect(formatSyncError("", "自定义兜底提示")).toBe("自定义兜底提示");
+  });
+
+  test("syncDisplay distinguishes offline warning color and exposes accessible status suffixes", () => {
+    const base = {
+      loggedIn: true,
+      serverUrl: "https://sync.example.com",
+      userEmail: "a@b.com",
+      pendingCount: 0,
+      lastSyncAtMs: 0,
+      insecureHttpWarning: false,
+    };
+    expect(syncIconColorClass({ ...base, state: "offline" })).toBe("text-[var(--status-warning)]");
+    expect(syncIconColorClass({ ...base, state: "syncing" })).toBe("text-[var(--accent)]");
+    expect(syncIconColorClass({ ...base, state: "error" })).toBe("text-[var(--status-danger)]");
+    expect(syncIconColorClass({ ...base, state: "auth_expired" })).toBe("text-[var(--status-danger)]");
+    expect(syncIconColorClass({ ...base, state: "idle" })).toBe("text-[var(--status-success)]");
+    expect(syncIconColorClass({ ...base, loggedIn: false, state: "local_only" })).toBe("text-[var(--text-tertiary)]");
+
+    expect(syncStatusAccessibleSuffix({ ...base, loggedIn: false, state: "local_only" })).toBe("");
+    expect(syncStatusAccessibleSuffix({ ...base, state: "idle" })).toBe("");
+    expect(syncStatusAccessibleSuffix({ ...base, state: "offline" })).toBe("（离线）");
+    expect(syncStatusAccessibleSuffix({ ...base, state: "auth_expired" })).toBe("（需重登）");
+    expect(syncStatusAccessibleSuffix({ ...base, state: "error" })).toBe("（同步异常）");
+    expect(syncStatusAccessibleSuffix({ ...base, state: "syncing" })).toBe("（同步中）");
+  });
+
+  test("preventIMEFormSubmit blocks Enter only during IME composition", () => {
+    let prevented = 0;
+    const makeEvt = (key: string, isComposing: boolean, keyCode = 13) =>
+      ({
+        key,
+        nativeEvent: { isComposing, keyCode },
+        preventDefault: () => {
+          prevented += 1;
+        },
+      }) as unknown as React.KeyboardEvent;
+
+    preventIMEFormSubmit(makeEvt("Enter", true, 229));
+    expect(prevented).toBe(1);
+    preventIMEFormSubmit(makeEvt("Enter", false, 229));
+    expect(prevented).toBe(2);
+    preventIMEFormSubmit(makeEvt("Enter", false, 13));
+    expect(prevented).toBe(2);
+    preventIMEFormSubmit(makeEvt("a", true, 229));
+    expect(prevented).toBe(2);
   });
 });
 

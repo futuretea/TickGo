@@ -34,6 +34,20 @@ const ERROR_PATTERNS: Array<[RegExp, string]> = [
   [/(?:^|[\s:])(?:task|list|tag|subtask|action batch|batch)\b[^\n]*not found|^not found$/i, "目标记录不存在或已被删除"],
 ];
 
+const SYNC_ERROR_PATTERNS: Array<[RegExp, string]> = [
+  [/already belongs to a different account/i, "当前本地数据已绑定其他同步账号，请使用独立数据目录或清理本地数据后再切换账号"],
+  [/server url must be|invalid server url|unsupported protocol scheme/i, "自建服务器地址格式无效，请填写完整的 http:// 或 https:// 地址"],
+  [/keychain storage is unavailable/i, "系统钥匙串暂不可用，请检查系统权限设置"],
+  [/token.*reuse|session.*revoked|auth_expired|refresh token.*(?:expired|invalid|revoked)|session expired/i, "登录凭据已失效，请重新登录以恢复多端同步"],
+  [/invalid (?:email or password|credentials)|http 401|unauthorized/i, "邮箱或密码错误，请核对后重试"],
+  [/password[^\n]*(?:at least|too short|8 characters)/i, "密码长度至少需要 8 位"],
+  [/email[^\n]*(?:already|exists|registered|taken)|http 409|conflict/i, "该邮箱已注册，请直接切换到「登录已有账号」"],
+  [/registration[^\n]*(?:disabled|closed|not allowed)|http 403|forbidden/i, "服务端已关闭新账号注册，请使用已有账号登录或联系管理员"],
+  [/connection refused|no such host|dial tcp|connectex/i, "无法连接到同步服务器，请确认服务已启动且地址正确"],
+  [/context deadline exceeded|client\.timeout exceeded/i, "连接同步服务器超时，请检查网络或服务器状态后重试"],
+  [/http 5\d\d|internal server error|bad gateway|service unavailable/i, "同步服务器暂时异常，请稍后重试"],
+];
+
 export function formatUserError(prefix: string, err: unknown): string {
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   const cleaned = raw.trim();
@@ -44,4 +58,17 @@ export function formatUserError(prefix: string, err: unknown): string {
     }
   }
   return `${prefix}：${cleaned}`;
+}
+
+/** Translates known Go syncer authentication/network diagnostics into actionable Chinese UI copy. */
+export function formatSyncError(err: unknown, fallback = "操作失败，请稍后重试。"): string {
+  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const cleaned = raw.trim();
+  if (!cleaned) return fallback;
+  for (const [pattern, localized] of SYNC_ERROR_PATTERNS) {
+    if (pattern.test(cleaned)) {
+      return localized;
+    }
+  }
+  return cleaned;
 }

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { CloseIcon } from "../../components/Icons";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { formatUserError } from "../../lib/errors";
+import { preventIMEFormSubmit } from "../../lib/keyboard";
 
 interface MobileQuickAddSheetProps {
   open: boolean;
@@ -109,6 +110,7 @@ export function MobileQuickAddSheet({ open, contextLabel, onClose, onQuickAdd }:
               setText(e.target.value);
               if (error) setError(null);
             }}
+            onKeyDown={preventIMEFormSubmit}
             placeholder="例如：准备周报 !高 #工作 明天…"
             className="tg-input min-h-12 w-full rounded-xl px-3.5 py-3 text-base"
           />

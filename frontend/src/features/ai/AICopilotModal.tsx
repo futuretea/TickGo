@@ -430,7 +430,7 @@ export function AICopilotModal(props: AICopilotModalProps) {
 
   return (
     <div
-      className="tg-scrim-enter safe-top safe-bottom fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] p-3 backdrop-blur-[2px] sm:p-4"
+      className="tg-scrim-enter safe-p-modal fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] px-3 backdrop-blur-[2px] sm:px-4"
       onClick={(e) => { if (e.target === e.currentTarget && !ctrl.busy) props.onClose(); }}
     >
       <div

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type { List, SidebarCounts } from "../../generated/mygo";
 import { PencilIcon, PlusIcon, TrashIcon } from "../../components/Icons";
+import { preventIMEFormSubmit } from "../../lib/keyboard";
 import { LIST_COLORS } from "../../lib/taskMeta";
 
 interface ListSectionProps {
@@ -23,7 +24,7 @@ function ColorSwatchRow({ selected, onSelect }: { selected: string; onSelect: (c
           onClick={() => onSelect(c.value)}
           aria-label={`颜色：${c.name}`}
           aria-pressed={selected === c.value}
-          className={`flex h-7 w-7 items-center justify-center rounded-full transition-transform duration-[var(--duration-fast)] ease-[var(--ease-spring)] active:scale-90 ${
+          className={`flex h-10 w-10 items-center justify-center rounded-full transition-transform duration-[var(--duration-fast)] ease-[var(--ease-spring)] active:scale-90 md:h-7 md:w-7 ${
             selected === c.value
               ? "scale-110 ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-surface)]"
               : "hover:scale-105"
@@ -70,15 +71,16 @@ function ListForm({
         aria-label={ariaLabel}
         value={name}
         onChange={(e) => onNameChange(e.target.value)}
+        onKeyDown={preventIMEFormSubmit}
         placeholder={placeholder}
-        className="tg-input w-full rounded-lg px-2.5 py-1.5 text-sm"
+        className="tg-input min-h-10 w-full rounded-lg px-2.5 py-1.5 text-sm md:min-h-8"
       />
       <ColorSwatchRow selected={color} onSelect={onColorChange} />
       <div className="flex justify-end gap-1.5">
-        <button type="button" onClick={onCancel} className="tg-btn-ghost min-h-8 rounded-lg px-2.5 py-1 text-xs font-medium">
+        <button type="button" onClick={onCancel} className="tg-btn-ghost min-h-10 rounded-lg px-3 py-1 text-xs font-medium md:min-h-8 md:px-2.5">
           取消
         </button>
-        <button type="submit" disabled={submitting || !name.trim()} className="tg-btn-primary min-h-8 rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-50">
+        <button type="submit" disabled={submitting || !name.trim()} className="tg-btn-primary min-h-10 rounded-lg px-3.5 py-1 text-xs font-medium disabled:opacity-50 md:min-h-8 md:px-3">
           {submitting ? "保存中…" : submitLabel}
         </button>
       </div>
@@ -128,10 +130,10 @@ function ListRow({
         )}
       </button>
       <div className="flex shrink-0 items-center gap-0.5 rounded-lg md:pointer-events-none md:absolute md:right-0.5 md:bg-[var(--bg-sidebar)] md:opacity-0 md:transition-opacity md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100">
-        <button type="button" onClick={onEdit} aria-label={`编辑清单 ${list.name}`} title="编辑清单" className="tg-btn-ghost flex h-9 w-9 items-center justify-center rounded-md">
+        <button type="button" onClick={onEdit} aria-label={`编辑清单 ${list.name}`} title="编辑清单" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-9 md:w-9">
           <PencilIcon className="h-3.5 w-3.5" />
         </button>
-        <button type="button" onClick={onDelete} aria-label={`删除清单 ${list.name}`} title="删除清单（任务将回到收集箱）" className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)]">
+        <button type="button" onClick={onDelete} aria-label={`删除清单 ${list.name}`} title="删除清单（任务将回到收集箱）" className="flex h-10 w-10 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] md:h-9 md:w-9">
           <TrashIcon className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -181,7 +183,7 @@ export function ListSection({ lists, counts, activeListId, onSelectList, onCreat
     <section aria-label="自定义清单">
       <div className="mb-1 flex items-center justify-between px-2">
         <span className="text-[11px] font-semibold tracking-wider text-[var(--text-tertiary)] uppercase">清单</span>
-        <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建清单" aria-expanded={adding} title="新建清单" className="tg-btn-ghost flex h-8 w-8 items-center justify-center rounded-md">
+        <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建清单" aria-expanded={adding} title="新建清单" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-8 md:w-8">
           <PlusIcon className={`h-4 w-4 transition-transform duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${adding ? "rotate-45" : ""}`} />
         </button>
       </div>

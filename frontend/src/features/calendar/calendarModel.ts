@@ -102,9 +102,9 @@ export function shiftDateKey(dateKey: string, deltaDays: number): string {
 }
 
 function compareCalendarTasks(a: TaskView, b: TaskView): number {
-  const aDone = a.status === "done" ? 1 : 0;
-  const bDone = b.status === "done" ? 1 : 0;
-  if (aDone !== bDone) return aDone - bDone;
+  const aInactive = a.status === "todo" ? 0 : 1;
+  const bInactive = b.status === "todo" ? 0 : 1;
+  if (aInactive !== bInactive) return aInactive - bInactive;
   if (a.priority !== b.priority) return b.priority - a.priority;
   const aDue = a.dueAtMs ?? Number.MAX_SAFE_INTEGER;
   const bDue = b.dueAtMs ?? Number.MAX_SAFE_INTEGER;
@@ -120,7 +120,7 @@ export function bucketTasksByDate(tasks: TaskView[], todayKey: string): Calendar
 
   for (const task of tasks) {
     if (!task.dueAtMs) {
-      if (task.status !== "done") unscheduled.push(task);
+      if (task.status === "todo") unscheduled.push(task);
       continue;
     }
     const key = msToDateInput(task.dueAtMs);
@@ -129,7 +129,7 @@ export function bucketTasksByDate(tasks: TaskView[], todayKey: string): Calendar
     if (list) list.push(task);
     else byDate.set(key, [task]);
 
-    if (task.status !== "done" && key < todayKey) {
+    if (task.status === "todo" && key < todayKey) {
       overdue.push(task);
     }
   }

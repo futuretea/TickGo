@@ -134,7 +134,10 @@ AI_SETTINGS_AUDIT_JS='(() => {
     .filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
     .map(b => { const r = b.getBoundingClientRect(); return { label: (b.getAttribute("aria-label") || b.innerText || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
     .filter(x => x.w < 40 || x.h < 40);
-  return JSON.stringify({ hasDialog: !!dlg, ariaModal: dlg?.getAttribute("aria-modal"), labelText, bg, overflowX, nestedInteractive, unnamedButtons, unlabeledInputs, bareOutlineNone, tabRowCount: tabTops.size, tabsClipped, smallTargetsUnder40px: smallTargets });
+  const backdrop = dlg?.parentElement;
+  const backdropPadTop = backdrop ? getComputedStyle(backdrop).paddingTop : "";
+  const backdropPadBottom = backdrop ? getComputedStyle(backdrop).paddingBottom : "";
+  return JSON.stringify({ hasDialog: !!dlg, ariaModal: dlg?.getAttribute("aria-modal"), labelText, bg, backdropPadTop, backdropPadBottom, overflowX, nestedInteractive, unnamedButtons, unlabeledInputs, bareOutlineNone, tabRowCount: tabTops.size, tabsClipped, smallTargetsUnder40px: smallTargets });
 })()'
 AI_DESKTOP="$(agent-browser --session "$SESSION" eval "$AI_SETTINGS_AUDIT_JS")"
 echo "AI_DESKTOP=$AI_DESKTOP"
@@ -199,7 +202,17 @@ echo "=== 6. MOBILE DRAWER OPAQUE + DIALOG + ESCAPE + COMPLETED FAB ==="
 agent-browser --session "$SESSION" find role button click --name "打开侧边栏"
 agent-browser --session "$SESSION" wait 250
 capture "mobile-drawer.png"
-DRAWER_OPEN="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ hasDialog: !!document.querySelector("[role=dialog]"), ariaModal: document.querySelector("[role=dialog]")?.getAttribute("aria-modal"), bg: getComputedStyle(document.querySelector("[role=dialog]")).backgroundColor })')"
+DRAWER_OPEN="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const dlg = document.querySelector("[role=dialog]");
+  const smallTargets = Array.from((dlg || document).querySelectorAll("button"))
+    .filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+    .map(b => { const r = b.getBoundingClientRect(); return { label: (b.getAttribute("aria-label") || b.innerText || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({ hasDialog: !!dlg, ariaModal: dlg?.getAttribute("aria-modal"), bg: dlg ? getComputedStyle(dlg).backgroundColor : "", smallTargetsUnder40px: smallTargets });
+})()
+EOF
+)"
 echo "DRAWER_OPEN=$DRAWER_OPEN"
 agent-browser --session "$SESSION" find role button click --name "已完成" --exact
 agent-browser --session "$SESSION" wait 200
@@ -267,14 +280,42 @@ echo "MOBILE_QUAD=$MOBILE_QUAD"
 agent-browser --session "$SESSION" find role button click --name "番茄专注"
 agent-browser --session "$SESSION" wait 250
 capture "mobile-pomodoro.png"
-MOBILE_POMO="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ view: "mobile-pomodoro", overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, headerButtons: Array.from(document.querySelectorAll("header button")).map(b => b.getAttribute("aria-label") || b.innerText.trim()) })')"
+MOBILE_POMO="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const smallTargets = Array.from(document.querySelectorAll("button"))
+    .filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+    .map(b => { const r = b.getBoundingClientRect(); return { label: (b.getAttribute("aria-label") || b.innerText || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({ view: "mobile-pomodoro", overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, headerButtons: Array.from(document.querySelectorAll("header button")).map(b => b.getAttribute("aria-label") || b.innerText.trim()), smallTargetsUnder40px: smallTargets });
+})()
+EOF
+)"
 echo "MOBILE_POMO=$MOBILE_POMO"
+
+agent-browser --session "$SESSION" find role button click --name "打开同步设置"
+agent-browser --session "$SESSION" wait 250
+capture "mobile-sync-modal.png"
+MOBILE_SYNC="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const dlg = document.querySelector("[role=dialog]");
+  const backdrop = dlg?.parentElement;
+  const smallTargets = Array.from((dlg || document).querySelectorAll("button"))
+    .filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+    .map(b => { const r = b.getBoundingClientRect(); return { label: (b.getAttribute("aria-label") || b.innerText || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({ hasDialog: !!dlg, backdropPadTop: backdrop ? getComputedStyle(backdrop).paddingTop : "", backdropPadBottom: backdrop ? getComputedStyle(backdrop).paddingBottom : "", smallTargetsUnder40px: smallTargets });
+})()
+EOF
+)"
+echo "MOBILE_SYNC=$MOBILE_SYNC"
+agent-browser --session "$SESSION" press Escape
+agent-browser --session "$SESSION" wait 200
 
 echo "=== 8. CONSOLE ERRORS ==="
 ERRORS="$(agent-browser --session "$SESSION" errors 2>&1 || true)"
 echo "PAGE_ERRORS=$ERRORS"
 
-python3 - "$DESKTOP_AUDIT" "$DESKTOP_CAL" "$DESKTOP_CAL_WEEK" "$DESKTOP_QUAD" "$DESKTOP_POMO" "$SYNC_OPEN" "$SYNC_AFTER_ESC" "$AI_DESKTOP" "$AI_DESKTOP_DARK" "$AI_DESKTOP_ESC" "$QUICKADD_AUDIT" "$MOBILE_AUDIT" "$SHEET_OPEN" "$SHEET_AFTER_ESC" "$DRAWER_OPEN" "$MOBILE_COMPLETED" "$AI_MOBILE" "$AI_MOBILE_DARK" "$AI_MOBILE_ESC" "$DRAWER_AFTER_ESC" "$MOBILE_CAL" "$MOBILE_QUAD" "$MOBILE_POMO" "$ERRORS" <<'PY'
+python3 - "$DESKTOP_AUDIT" "$DESKTOP_CAL" "$DESKTOP_CAL_WEEK" "$DESKTOP_QUAD" "$DESKTOP_POMO" "$SYNC_OPEN" "$SYNC_AFTER_ESC" "$AI_DESKTOP" "$AI_DESKTOP_DARK" "$AI_DESKTOP_ESC" "$QUICKADD_AUDIT" "$MOBILE_AUDIT" "$SHEET_OPEN" "$SHEET_AFTER_ESC" "$DRAWER_OPEN" "$MOBILE_COMPLETED" "$AI_MOBILE" "$AI_MOBILE_DARK" "$AI_MOBILE_ESC" "$DRAWER_AFTER_ESC" "$MOBILE_CAL" "$MOBILE_QUAD" "$MOBILE_POMO" "$MOBILE_SYNC" "$ERRORS" <<'PY'
 import json, sys
 
 def parse(raw):
@@ -289,9 +330,9 @@ def parse(raw):
     ai_desktop, ai_desktop_dark, ai_desktop_esc, quickadd,
     mobile, sheet_open, sheet_esc, drawer_open, mobile_completed,
     ai_mobile, ai_mobile_dark, ai_mobile_esc, drawer_esc,
-    mobile_cal, mobile_quad, mobile_pomo,
-) = [parse(a) for a in sys.argv[1:24]]
-errors = sys.argv[24].strip()
+    mobile_cal, mobile_quad, mobile_pomo, mobile_sync,
+) = [parse(a) for a in sys.argv[1:25]]
+errors = sys.argv[25].strip()
 
 assert desktop["overflowX"] == 0, f"Desktop overflowX={desktop['overflowX']}"
 assert desktop["unnamedButtons"] == [], f"Unnamed buttons: {desktop['unnamedButtons']}"
@@ -317,6 +358,8 @@ for name, ai_state in (
     assert ai_state["hasDialog"] and ai_state["ariaModal"] == "true", f"{name} ARIA failed: {ai_state}"
     assert ai_state["labelText"] == "AI 助手", f"{name} missing dialog title: {ai_state}"
     assert ai_state["bg"] not in ("", "rgba(0, 0, 0, 0)", "transparent"), f"{name} bg not opaque: {ai_state}"
+    assert ai_state["backdropPadTop"] not in ("", "0px"), f"{name} backdrop top padding collapsed: {ai_state}"
+    assert ai_state["backdropPadBottom"] not in ("", "0px"), f"{name} backdrop bottom padding collapsed: {ai_state}"
     assert ai_state["overflowX"] == 0, f"{name} overflowX={ai_state['overflowX']}"
     assert ai_state["nestedInteractive"] == 0, f"{name} nestedInteractive: {ai_state}"
     assert ai_state["unnamedButtons"] == [], f"{name} unnamedButtons: {ai_state['unnamedButtons']}"
@@ -343,6 +386,7 @@ assert not sheet_esc["dialogStillOpen"], f"Sheet did not close on Escape: {sheet
 
 assert drawer_open["hasDialog"] and drawer_open["ariaModal"] == "true", f"Drawer ARIA failed: {drawer_open}"
 assert drawer_open["bg"] not in ("", "rgba(0, 0, 0, 0)", "transparent"), f"Drawer bg not opaque: {drawer_open}"
+assert drawer_open["smallTargetsUnder40px"] == [], f"Mobile drawer small targets (<40px): {drawer_open['smallTargetsUnder40px']}"
 assert not mobile_completed["fabPresent"], f"FAB should be hidden in Completed view: {mobile_completed}"
 assert not ai_mobile_esc["dialogStillOpen"], f"AI modal mobile did not close on Escape: {ai_mobile_esc}"
 assert not drawer_esc["dialogStillOpen"], f"Drawer did not close on Escape: {drawer_esc}"
@@ -352,6 +396,9 @@ assert "打开同步设置" in mobile_cal["headerButtons"], f"Mobile calendar mi
 assert mobile_quad["overflowX"] == 0 and not mobile_quad["fabPresent"], f"Mobile quadrant failed: {mobile_quad}"
 assert "打开同步设置" in mobile_quad["headerButtons"], f"Mobile quadrant missing sync button: {mobile_quad}"
 assert mobile_pomo["overflowX"] == 0 and "打开同步设置" in mobile_pomo["headerButtons"], f"Mobile pomodoro failed: {mobile_pomo}"
+assert mobile_pomo["smallTargetsUnder40px"] == [], f"Mobile pomodoro small targets (<40px): {mobile_pomo['smallTargetsUnder40px']}"
+assert mobile_sync["hasDialog"] and mobile_sync["backdropPadTop"] not in ("", "0px") and mobile_sync["backdropPadBottom"] not in ("", "0px"), f"Mobile sync modal safe padding failed: {mobile_sync}"
+assert mobile_sync["smallTargetsUnder40px"] == [], f"Mobile sync modal small targets (<40px): {mobile_sync['smallTargetsUnder40px']}"
 assert errors == "", f"Console/page errors detected: {errors}"
 
 print("ALL BROWSER ASSERTIONS PASSED!")
@@ -380,7 +427,7 @@ agent-browser --session "$SESSION" wait 350
 # Check populated Quadrant layout across 1200x780, 1024x768, 1280x800, and 390x844
 agent-browser --session "$SESSION" find role button click --name "四象限"
 agent-browser --session "$SESSION" wait 300
-agent-browser --session "$SESSION" find role button click --name "关闭详情" || true
+agent-browser --session "$SESSION" eval 'document.querySelector("button[aria-label=\"关闭详情\"]")?.click()' >/dev/null
 agent-browser --session "$SESSION" wait 200
 
 QUAD_CHECK_JS='(() => {
@@ -457,9 +504,21 @@ capture "mobile-long-text.png"
 MOBILE_LONG="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth })')"
 echo "MOBILE_LONG=$MOBILE_LONG"
 
-# Open full-screen mobile detail dialog -> click Delete (ConfirmDialog opens) -> Escape closes ONLY ConfirmDialog!
+# Open full-screen mobile detail dialog -> verify touch targets >=40px -> click Delete (ConfirmDialog opens) -> Escape closes ONLY ConfirmDialog!
 agent-browser --session "$SESSION" find text "准备架构评审材料" click
 agent-browser --session "$SESSION" wait 250
+MOBILE_DETAIL="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const dlg = document.querySelector("[role=dialog][aria-label=\"任务详情\"]");
+  const smallTargets = Array.from((dlg || document).querySelectorAll("button"))
+    .filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+    .map(b => { const r = b.getBoundingClientRect(); return { label: (b.getAttribute("aria-label") || b.innerText || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({ hasDetailDialog: !!dlg, smallTargetsUnder40px: smallTargets });
+})()
+EOF
+)"
+echo "MOBILE_DETAIL=$MOBILE_DETAIL"
 agent-browser --session "$SESSION" find role button click --name "删除任务" --exact
 agent-browser --session "$SESSION" wait 200
 agent-browser --session "$SESSION" press Escape
@@ -467,7 +526,7 @@ agent-browser --session "$SESSION" wait 200
 STACKED_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogsOpen: document.querySelectorAll("[role=dialog]").length, detailStillOpen: !!document.querySelector("[role=dialog][aria-label=\"任务详情\"]") })')"
 echo "STACKED_ESC=$STACKED_ESC"
 
-# Trigger invalid tag "#" inside compact TaskDetailPane -> verify role="alert" is top-visible (not occluded behind z-30 DetailPaneHost!)
+# Trigger invalid tag "#" inside compact TaskDetailPane -> verify role="alert" is top-visible (not occluded behind z-30 DetailPaneHost!), has non-zero top padding, and >=40px buttons
 agent-browser --session "$SESSION" find role button click --name "+ 新建标签"
 agent-browser --session "$SESSION" wait 150
 agent-browser --session "$SESSION" fill 'input[name="inlineNewTag"]' "#"
@@ -480,7 +539,13 @@ OVERLAY_ALERT="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
   const r = alert.getBoundingClientRect();
   const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
   const topVisible = !!hit && (alert === hit || alert.contains(hit));
-  return JSON.stringify({ hasAlert: true, topVisible, text: alert.innerText.trim().slice(0, 60) });
+  const wrapper = alert.parentElement;
+  const padTop = wrapper ? getComputedStyle(wrapper).paddingTop : "";
+  const smallTargets = Array.from(alert.querySelectorAll("button"))
+    .filter(b => { const br = b.getBoundingClientRect(); return br.width > 0 && br.height > 0; })
+    .map(b => { const br = b.getBoundingClientRect(); return { label: (b.getAttribute("aria-label") || b.innerText || "").trim().slice(0, 30), w: Math.round(br.width), h: Math.round(br.height) }; })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({ hasAlert: true, topVisible, padTop, smallTargetsUnder40px: smallTargets, text: alert.innerText.trim().slice(0, 60) });
 })()
 EOF
 )"
@@ -495,12 +560,23 @@ agent-browser --session "$SESSION" find role button click --name "四象限"
 agent-browser --session "$SESSION" wait 250
 capture "mobile-quadrant-populated.png"
 QUAD_MOBILE="$(agent-browser --session "$SESSION" eval "$QUAD_CHECK_JS")"
+MOBILE_QUAD_TARGETS="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const smallTargets = Array.from(document.querySelectorAll("button"))
+    .filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+    .map(b => { const r = b.getBoundingClientRect(); return { label: (b.getAttribute("aria-label") || b.innerText || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({ smallTargetsUnder40px: smallTargets });
+})()
+EOF
+)"
 echo "QUAD_MOBILE=$QUAD_MOBILE"
+echo "MOBILE_QUAD_TARGETS=$MOBILE_QUAD_TARGETS"
 
 E2E_ERRORS="$(agent-browser --session "$SESSION" errors 2>&1 || true)"
 echo "E2E_PAGE_ERRORS=$E2E_ERRORS"
 
-python3 - "$QUAD_1200" "$QUAD_1024" "$QUAD_1024_DETAIL" "$CAL_1024_DETAIL" "$QUAD_MOBILE" "$CROSS_SEARCH" "$MOBILE_LONG" "$STACKED_ESC" "$OVERLAY_ALERT" "$E2E_ERRORS" <<'PY'
+python3 - "$QUAD_1200" "$QUAD_1024" "$QUAD_1024_DETAIL" "$CAL_1024_DETAIL" "$QUAD_MOBILE" "$CROSS_SEARCH" "$MOBILE_LONG" "$MOBILE_DETAIL" "$STACKED_ESC" "$OVERLAY_ALERT" "$MOBILE_QUAD_TARGETS" "$E2E_ERRORS" <<'PY'
 import json, sys
 
 def parse(raw):
@@ -510,8 +586,8 @@ def parse(raw):
         v = json.loads(v)
     return v
 
-q1200, q1024, q1024d, cal1024d, qmob, csearch, mlong, sesc, oalert = [parse(a) for a in sys.argv[1:10]]
-e2e_errors = sys.argv[10].strip()
+q1200, q1024, q1024d, cal1024d, qmob, csearch, mlong, mdetail, sesc, oalert, mquad_targets = [parse(a) for a in sys.argv[1:12]]
+e2e_errors = sys.argv[12].strip()
 
 for name, q in [("1200", q1200), ("1024", q1024), ("1024+detail", q1024d), ("mobile390", qmob)]:
     assert q["overflowX"] == 0, f"Quadrant {name} overflow: {q}"
@@ -523,8 +599,12 @@ for name, q in [("1200", q1200), ("1024", q1024), ("1024+detail", q1024d), ("mob
 assert cal1024d["overflowX"] == 0 and cal1024d["hasDetail"], f"Calendar 1024+detail failed: {cal1024d}"
 assert csearch["searchVal"] == "架构评审" and csearch["hasMatch"], f"Cross-view search failed: {csearch}"
 assert mlong["overflowX"] == 0, f"Mobile long text overflow: {mlong}"
+assert mdetail["hasDetailDialog"] and mdetail["smallTargetsUnder40px"] == [], f"Mobile detail small targets (<40px): {mdetail}"
 assert sesc["dialogsOpen"] == 1 and sesc["detailStillOpen"], f"Stacked Escape closed underlying detail: {sesc}"
 assert oalert["hasAlert"] and oalert["topVisible"], f"Error alert occluded behind compact detail overlay: {oalert}"
+assert oalert["padTop"] not in ("", "0px"), f"ToastBanner top safe padding collapsed: {oalert}"
+assert oalert["smallTargetsUnder40px"] == [], f"ToastBanner small targets (<40px): {oalert}"
+assert mquad_targets["smallTargetsUnder40px"] == [], f"Mobile populated quadrant small targets (<40px): {mquad_targets}"
 assert e2e_errors == "", f"E2E page errors: {e2e_errors}"
 
 print("ALL E2E + POPULATED QUADRANT + SEARCH + STACKED ESCAPE + OVERLAY ALERT ASSERTIONS PASSED!")

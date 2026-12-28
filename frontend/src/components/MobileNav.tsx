@@ -5,6 +5,7 @@ import { CalendarIcon, ListIcon, QuadrantIcon, SunIcon, TimerIcon } from "./Icon
 interface MobileNavProps {
   navMode: NavMode;
   mobileDrawerOpen: boolean;
+  isSearching?: boolean;
   pomodoro: Snapshot | null;
   onSelectToday: () => void;
   onSelectCalendar: () => void;
@@ -50,6 +51,7 @@ function MobileNavTab({
 export function MobileNav({
   navMode,
   mobileDrawerOpen,
+  isSearching = false,
   pomodoro,
   onSelectToday,
   onSelectCalendar,
@@ -57,12 +59,13 @@ export function MobileNav({
   onSelectQuadrant,
   onSelectPomodoro,
 }: MobileNavProps) {
-  const isTodayActive = !mobileDrawerOpen && navMode.kind === "tasks" && navMode.view === "today";
-  const isCalendarActive = !mobileDrawerOpen && navMode.kind === "calendar";
+  const active = !mobileDrawerOpen && !isSearching;
+  const isTodayActive = active && navMode.kind === "tasks" && navMode.view === "today";
+  const isCalendarActive = active && navMode.kind === "calendar";
   const isListsActive =
-    mobileDrawerOpen || (navMode.kind === "tasks" && navMode.view !== "today");
-  const isQuadrantActive = !mobileDrawerOpen && navMode.kind === "quadrant";
-  const isPomodoroActive = !mobileDrawerOpen && navMode.kind === "pomodoro";
+    mobileDrawerOpen || (active && navMode.kind === "tasks" && navMode.view !== "today");
+  const isQuadrantActive = active && navMode.kind === "quadrant";
+  const isPomodoroActive = active && navMode.kind === "pomodoro";
 
   return (
     <nav

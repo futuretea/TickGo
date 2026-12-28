@@ -40,13 +40,13 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
           截止日期
         </label>
         {detail.dueAtMs && (
-          <button type="button" onClick={() => void onUpdateTask(detail.id, { clearDue: true })} className="tg-pressable min-h-8 rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)]">
+          <button type="button" onClick={() => void onUpdateTask(detail.id, { clearDue: true })} className="tg-pressable min-h-10 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] lg:min-h-8 lg:px-2">
             清除
           </button>
         )}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <div ref={slider.containerRef} className="relative inline-flex rounded-lg bg-[var(--bg-surface-muted)] p-0.5">
+        <div ref={slider.containerRef} role="group" aria-label="快捷截止日期" className="relative inline-flex rounded-lg bg-[var(--bg-surface-muted)] p-0.5">
           <SlidingPill ready={slider.ready} style={slider.style} className="rounded-md" />
           {QUICK_DATES.map((btn) => {
             const selected = activeQuick === btn.label;
@@ -57,7 +57,7 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
                 data-segment-key={btn.label}
                 aria-pressed={selected}
                 onClick={() => void onUpdateTask(detail.id, { dueAtMs: endOfDayMs(btn.offset), dueAllDay: true })}
-                className={`relative z-10 min-h-8 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-[var(--duration-fast)] ${
+                className={`relative z-10 min-h-10 rounded-md px-3 py-1 text-xs font-medium transition-colors duration-[var(--duration-fast)] lg:min-h-8 lg:px-2.5 ${
                   selected
                     ? `text-[var(--accent-text)] ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -77,7 +77,7 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
             const ms = dateInputToMs(e.target.value);
             void onUpdateTask(detail.id, ms ? { dueAtMs: ms, dueAllDay: true } : { clearDue: true });
           }}
-          className="tg-input min-h-9 min-w-0 flex-1 rounded-lg px-2 py-1 text-xs tabular-nums"
+          className="tg-input min-h-10 min-w-0 flex-1 rounded-lg px-2 py-1 text-xs tabular-nums lg:min-h-9"
         />
       </div>
     </div>
@@ -93,7 +93,7 @@ function RemindField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
           本地提醒时间
         </label>
         {detail.remindAtMs && (
-          <button type="button" onClick={() => void onUpdateTask(detail.id, { clearRemind: true })} className="min-h-8 rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)]">
+          <button type="button" onClick={() => void onUpdateTask(detail.id, { clearRemind: true })} className="min-h-10 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] lg:min-h-8 lg:px-2">
             清除
           </button>
         )}
@@ -169,7 +169,7 @@ function RecurrenceField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProp
           name="recurrenceFreq"
           value={recurrence?.freq ?? ""}
           onChange={(e) => void onUpdateTask(detail.id, buildFreqPatch(detail, recurrence, e.target.value))}
-          className="tg-input min-h-9 min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-xs"
+          className="tg-input min-h-10 min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-xs lg:min-h-9"
         >
           <option value="">不重复</option>
           <option value="daily">按天重复</option>
@@ -196,7 +196,7 @@ function RecurrenceField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProp
                   e.currentTarget.blur();
                 }
               }}
-              className="tg-input min-h-9 w-16 rounded-lg px-2 py-1 text-xs tabular-nums"
+              className="tg-input min-h-10 w-16 rounded-lg px-2 py-1 text-xs tabular-nums lg:min-h-9"
             />
           </label>
         )}

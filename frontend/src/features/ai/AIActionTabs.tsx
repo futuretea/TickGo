@@ -1,6 +1,6 @@
 import { useId, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import type { List, TaskView } from "../../generated/mygo";
-import { isIMEComposing } from "../../lib/keyboard";
+import { isIMEComposing, preventIMEFormSubmit } from "../../lib/keyboard";
 import { summarizeScheduleScope, truncateLabel } from "./aiDisplay";
 import { AppliedFocusReadyCard } from "./AIProposalPreview";
 import type { AppliedFocusReady } from "./aiClient";
@@ -251,7 +251,7 @@ export function ScheduleTab(props: ScheduleTabProps) {
           autoComplete="off"
           value={props.goal}
           onChange={(e) => props.onGoalChange(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && isIMEComposing(e)) e.preventDefault(); }}
+          onKeyDown={preventIMEFormSubmit}
           placeholder="例如：优先清理逾期任务，每天不超过 3 项高优工作…"
           className={AI_INPUT_CLS}
         />
@@ -347,7 +347,7 @@ export function BreakdownTab(props: BreakdownTabProps) {
               autoComplete="off"
               value={props.extraContext}
               onChange={(e) => props.onExtraContextChange(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && isIMEComposing(e)) e.preventDefault(); }}
+              onKeyDown={preventIMEFormSubmit}
               placeholder="例如：拆成可在单次 25 分钟番茄内完成的具体步骤…"
               className={AI_INPUT_CLS}
             />

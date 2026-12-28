@@ -3,7 +3,7 @@ import { TaskService } from "../../generated/mygo";
 import { PlusIcon } from "../../components/Icons";
 import { formatUserError } from "../../lib/errors";
 import { localTimezone } from "../../lib/date";
-import { isIMEComposing } from "../../lib/keyboard";
+import { isIMEComposing, preventIMEFormSubmit } from "../../lib/keyboard";
 import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 
 function useQuickAddPanelWindow(
@@ -133,6 +133,7 @@ export function QuickAddPanel() {
               setText(e.target.value);
               if (error) setError(null);
             }}
+            onKeyDown={preventIMEFormSubmit}
             placeholder="快速记录任务，例如：准备周报 !高 #工作 明天…"
             className="min-h-10 min-w-0 flex-1 bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
           />

@@ -12,6 +12,7 @@ interface MonthGridProps {
   selectedDateKey: string;
   selectedDateLabel: string;
   selectedTaskId: string | null;
+  completingIds?: ReadonlySet<string>;
   todayKey: string;
   dragOverDateKey: string | null;
   draggingId?: string | null;
@@ -38,10 +39,26 @@ function priorityDotColor(priority: TaskView["priority"]): string {
   return "bg-slate-400";
 }
 
+function DayTaskRowMeta({ list, showOverdue }: { list?: List; showOverdue: boolean }) {
+  if (!list && !showOverdue) return null;
+  return (
+    <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[11px]">
+      {showOverdue && <span className="shrink-0 font-medium text-[var(--status-danger-text)]">已过期</span>}
+      {list && (
+        <span className="inline-flex min-w-0 max-w-[140px] items-center gap-1 text-[var(--text-secondary)]">
+          <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: list.color || "#1f5fe0" }} />
+          <span className="truncate">{list.name}</span>
+        </span>
+      )}
+    </div>
+  );
+}
+
 function DayTaskListRow({
   task,
   list,
   selected,
+  optimisticDone,
   overdue,
   onSelect,
   onToggleComplete,
@@ -49,11 +66,14 @@ function DayTaskListRow({
   task: TaskView;
   list?: List;
   selected: boolean;
+  optimisticDone: boolean;
   overdue: boolean;
   onSelect: () => void;
   onToggleComplete: () => void;
 }) {
-  const done = task.status === "done";
+  const done = task.status === "done" || optimisticDone;
+  const wontDo = !done && task.status === "wont_do";
+  const muted = done || wontDo;
   const pMeta = priorityMeta(task.priority);
   return (
     <li
@@ -71,21 +91,18 @@ function DayTaskListRow({
         borderClass={pMeta.border}
         onToggle={onToggleComplete}
       />
-      <button type="button" onClick={onSelect} className="min-h-10 min-w-0 flex-1 rounded-lg px-1 py-1 text-left">
-        <div className={`truncate text-sm ${done ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"}`}>
-          {task.title}
+      <button type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} className="min-h-10 min-w-0 flex-1 rounded-lg px-1 py-1 text-left">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={`min-w-0 truncate text-sm ${muted ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"}`}>
+            {task.title}
+          </span>
+          {wontDo && (
+            <span className="shrink-0 rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+              不做了
+            </span>
+          )}
         </div>
-        {(list || overdue) && (
-          <div className="mt-0.5 flex items-center gap-2 text-[11px]">
-            {overdue && !done && <span className="font-medium text-[var(--status-danger-text)]">已过期</span>}
-            {list && (
-              <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-                <span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ backgroundColor: list.color || "#1f5fe0" }} />
-                <span className="truncate">{list.name}</span>
-              </span>
-            )}
-          </div>
-        )}
+        <DayTaskRowMeta list={list} showOverdue={overdue && !muted} />
       </button>
     </li>
   );
@@ -94,6 +111,7 @@ function DayTaskListRow({
 function MonthTaskChip({
   task,
   active,
+  optimisticDone,
   dragging,
   isOverdueDay,
   onSelect,
@@ -103,6 +121,7 @@ function MonthTaskChip({
 }: {
   task: TaskView;
   active: boolean;
+  optimisticDone: boolean;
   dragging: boolean;
   isOverdueDay: boolean;
   onSelect: () => void;
@@ -110,12 +129,14 @@ function MonthTaskChip({
   onDragStart: () => void;
   onDragEnd: () => void;
 }) {
-  const done = task.status === "done";
-  const textClass = done
-    ? "text-[var(--text-tertiary)] line-through"
-    : isOverdueDay
-      ? "font-medium text-[var(--status-danger-text)]"
-      : "font-medium text-[var(--text-primary)]";
+  const done = task.status === "done" || optimisticDone;
+  const wontDo = !done && task.status === "wont_do";
+  const textClass =
+    done || wontDo
+      ? "text-[var(--text-tertiary)] line-through"
+      : isOverdueDay
+        ? "font-medium text-[var(--status-danger-text)]"
+        : "font-medium text-[var(--text-primary)]";
   return (
     <div
       draggable
@@ -142,7 +163,7 @@ function MonthTaskChip({
         buttonClassName="flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
         onToggle={onToggleComplete}
       />
-      <button type="button" onClick={onSelect} className={`min-w-0 flex-1 truncate text-left ${textClass}`}>
+      <button type="button" onClick={onSelect} aria-current={active ? "true" : undefined} className={`min-w-0 flex-1 truncate text-left ${textClass}`}>
         {task.title}
       </button>
     </div>
@@ -154,6 +175,7 @@ interface DesktopMonthCellProps {
   items: TaskView[];
   selectedDate: boolean;
   selectedTaskId: string | null;
+  completingIds?: ReadonlySet<string>;
   draggingId?: string | null;
   isDragOver: boolean;
   isOverdueDay: boolean;
@@ -192,6 +214,11 @@ function DesktopMonthCell(p: DesktopMonthCellProps) {
   return (
     <div
       data-date-key={p.cell.dateKey}
+      onClick={(e) => {
+        if (!(e.target as HTMLElement).closest("button, a, input, select")) {
+          p.onSelectDate();
+        }
+      }}
       onDragOver={(e) => { e.preventDefault(); p.onDragOverDate(); }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) p.onDragLeaveDate(); }}
       onDrop={(e) => {
@@ -200,7 +227,7 @@ function DesktopMonthCell(p: DesktopMonthCellProps) {
         const taskId = e.dataTransfer.getData("text/plain");
         if (taskId) p.onDropOnDate(taskId);
       }}
-      className={`flex min-h-[116px] flex-col border-r border-b border-[var(--border-subtle)] p-1.5 transition-[background-color,box-shadow] duration-[var(--duration-fast)] ${cls.surface}`}
+      className={`flex min-h-[116px] min-w-0 cursor-pointer flex-col border-r border-b border-[var(--border-subtle)] p-1.5 transition-[background-color,box-shadow] duration-[var(--duration-fast)] ${cls.surface}`}
     >
       <div className="mb-1 flex items-center justify-between">
         <button type="button" onClick={p.onSelectDate} aria-label={`选择 ${p.cell.dateKey}`} aria-pressed={p.selectedDate} className={`tg-pressable flex h-7 min-w-7 items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums ${cls.dayNum}`}>
@@ -215,6 +242,7 @@ function DesktopMonthCell(p: DesktopMonthCellProps) {
             key={task.id}
             task={task}
             active={task.id === p.selectedTaskId}
+            optimisticDone={Boolean(p.completingIds?.has(task.id))}
             dragging={task.id === p.draggingId}
             isOverdueDay={p.isOverdueDay}
             onSelect={() => p.onSelectTask(task.id)}
@@ -238,6 +266,7 @@ function SelectedDayAgenda({
   items,
   listMap,
   selectedTaskId,
+  completingIds,
   overdue,
   onSelectTask,
   onToggleComplete,
@@ -247,6 +276,7 @@ function SelectedDayAgenda({
   items: TaskView[];
   listMap: Map<string, List>;
   selectedTaskId: string | null;
+  completingIds?: ReadonlySet<string>;
   overdue: boolean;
   onSelectTask: (id: string) => void;
   onToggleComplete: (id: string) => Promise<void>;
@@ -260,7 +290,7 @@ function SelectedDayAgenda({
           <span className="text-xs tabular-nums text-[var(--text-tertiary)]">{items.length} 条任务</span>
         </div>
         {onClose && (
-          <button type="button" onClick={onClose} aria-label="收起当天任务列表" className="tg-btn-ghost flex h-8 w-8 items-center justify-center rounded-lg">
+          <button type="button" onClick={onClose} aria-label="收起当天任务列表" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-lg md:h-8 md:w-8">
             <CloseIcon className="h-3.5 w-3.5" />
           </button>
         )}
@@ -275,6 +305,7 @@ function SelectedDayAgenda({
               task={task}
               list={task.listId ? listMap.get(task.listId) : undefined}
               selected={task.id === selectedTaskId}
+              optimisticDone={Boolean(completingIds?.has(task.id))}
               overdue={overdue}
               onSelect={() => onSelectTask(task.id)}
               onToggleComplete={() => void onToggleComplete(task.id)}
@@ -366,6 +397,7 @@ export function MonthGrid(props: MonthGridProps) {
                 items={props.byDate.get(cell.dateKey) ?? []}
                 selectedDate={cell.dateKey === props.selectedDateKey}
                 selectedTaskId={props.selectedTaskId}
+                completingIds={props.completingIds}
                 draggingId={props.draggingId}
                 isDragOver={props.dragOverDateKey === cell.dateKey}
                 isOverdueDay={cell.dateKey < props.todayKey}
@@ -384,14 +416,14 @@ export function MonthGrid(props: MonthGridProps) {
         </div>
         {props.expandedDayOpen && (
           <div ref={expandedRef} className="tg-panel-enter mt-3">
-            <SelectedDayAgenda label={props.selectedDateLabel} items={selectedTasks} listMap={props.listMap} selectedTaskId={props.selectedTaskId} overdue={selectedOverdue} onSelectTask={props.onSelectTask} onToggleComplete={props.onToggleComplete} onClose={props.onCloseExpandedDay} />
+            <SelectedDayAgenda label={props.selectedDateLabel} items={selectedTasks} listMap={props.listMap} selectedTaskId={props.selectedTaskId} completingIds={props.completingIds} overdue={selectedOverdue} onSelectTask={props.onSelectTask} onToggleComplete={props.onToggleComplete} onClose={props.onCloseExpandedDay} />
           </div>
         )}
       </div>
 
       <div className="space-y-3 @[640px]:hidden">
         <CompactMonthCalendar cells={props.cells} byDate={props.byDate} selectedDateKey={props.selectedDateKey} onSelectDate={props.onSelectDate} />
-        <SelectedDayAgenda label={props.selectedDateLabel} items={selectedTasks} listMap={props.listMap} selectedTaskId={props.selectedTaskId} overdue={selectedOverdue} onSelectTask={props.onSelectTask} onToggleComplete={props.onToggleComplete} />
+        <SelectedDayAgenda label={props.selectedDateLabel} items={selectedTasks} listMap={props.listMap} selectedTaskId={props.selectedTaskId} completingIds={props.completingIds} overdue={selectedOverdue} onSelectTask={props.onSelectTask} onToggleComplete={props.onToggleComplete} />
       </div>
     </div>
   );

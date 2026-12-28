@@ -68,7 +68,7 @@ function DrawerTaskItem({
       }`}
     >
       <span aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 rounded-full border-2 ${pMeta.border}`} />
-      <button type="button" onClick={onSelect} className="min-h-10 min-w-0 flex-1 text-left">
+      <button type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} className="min-h-10 min-w-0 flex-1 text-left">
         <div className="truncate text-xs font-medium text-[var(--text-primary)]">{task.title}</div>
         {(due || list) && (
           <div className="mt-0.5 flex items-center gap-1.5 text-[11px]">
@@ -156,7 +156,9 @@ function UnscheduledDropSection(props: Omit<UnscheduledDrawerProps, "open" | "ov
       }`}
     >
       <div className="flex items-center justify-between px-1">
-        <span className="text-[11px] font-semibold text-[var(--text-secondary)]">待排期（拖入此处可取消日期）</span>
+        <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+          待排期<span className="hidden md:inline">（拖入此处可取消日期）</span>
+        </span>
         <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">{props.unscheduled.length}</span>
       </div>
       {props.unscheduled.length === 0 ? (
@@ -197,7 +199,11 @@ export function UnscheduledDrawer(props: UnscheduledDrawerProps) {
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
         <div className="min-w-0">
           <h2 className="truncate text-xs font-semibold text-[var(--text-primary)]">待排期与已过期</h2>
-          <p className="truncate text-[11px] text-[var(--text-tertiary)]">拖拽到日期格，或点击排入选中日期</p>
+          <p className="truncate text-[11px] text-[var(--text-tertiary)]">
+            <span className="hidden md:inline">拖拽到日期格，或点击排入 </span>
+            <span className="md:hidden">点击「排入此日」排期至 </span>
+            <span className="font-medium text-[var(--accent-text)]">{props.selectedDateLabel}</span>
+          </p>
         </div>
         <button
           type="button"

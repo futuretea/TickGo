@@ -299,4 +299,67 @@ describe("CalendarView interactions, rescheduling, quick-add, and fault invarian
     fireEvent.drop(weekTarget, makeDropEvent("t-1"));
     expect(onReschedule).toHaveBeenCalledWith("t-1", { dueAtMs: localEndMs(2026, 12, 23), dueAllDay: true });
   });
+
+  test("clicking empty desktop cell/column selects date without nested buttons, renders wont_do & aria-current, and preserves selected-day contrast", () => {
+    const selectedTask = makeTask({ id: "t-sel", title: "已选中任务", dueAtMs: localEndMs(2026, 12, 27) });
+    const wontDoTask = makeTask({ id: "t-wont", title: "搁置任务", status: "wont_do", dueAtMs: localEndMs(2026, 12, 24) });
+    const unschedTask = makeTask({ id: "t-unsched", title: "待排期条目" });
+    const onSelectTask = mock(() => {});
+
+    const view = render(
+      <CalendarView
+        tasks={[selectedTask, wontDoTask, unschedTask]}
+        lists={[workList]}
+        selectedTaskId="t-sel"
+        includeCompleted={true}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={onSelectTask}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={async () => true}
+        onQuickAddToDate={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    // Zero nested interactive buttons inside role="button" or button
+    expect(view.container.querySelectorAll('[role="button"] button, button button').length).toBe(0);
+
+    // Clicking empty cell body of 2026-12-29 selects 2026-12-29
+    const emptyMonthCell = view.container.querySelector('[data-date-key="2026-12-29"]')!;
+    fireEvent.click(emptyMonthCell);
+    expect(view.getByLabelText(/添加任务到12 月 29 日/)).toBeTruthy();
+
+    // Clicking inner task button selects task without changing date
+    const taskBtn = view.getAllByRole("button", { name: "已选中任务" })[0];
+    expect(taskBtn.getAttribute("aria-current")).toBe("true");
+    fireEvent.click(taskBtn);
+    expect(onSelectTask).toHaveBeenCalledWith("t-sel");
+    expect(view.getByLabelText(/添加任务到12 月 29 日/)).toBeTruthy();
+
+    // UnscheduledDrawer excludes wont_do from overdue count (only 1 unscheduled task) and displays target date
+    fireEvent.click(view.getByRole("button", { name: "待排期 (1)" }));
+    expect(view.getByText(/点击「排入此日」排期至/)).toBeTruthy();
+    expect(view.getByRole("button", { name: /将「待排期条目」排期到12 月 29 日/ })).toBeTruthy();
+    expect(view.queryByLabelText("已过期任务")).toBeNull();
+
+    // Switch to WeekGrid -> click empty body of 2026-12-28 column selects 2026-12-28
+    fireEvent.click(view.getByRole("button", { name: "周" }));
+    const weekCol = view.container.querySelector('[data-date-key="2026-12-28"]')!;
+    fireEvent.click(weekCol);
+    expect(view.getByLabelText(/添加任务到12 月 28 日/)).toBeTruthy();
+
+    // CompactWeekStrip selected day uses crisp text-white (no text-white/85 or text-white/90 contrast regressions)
+    const selectedStripBtn = view.getByRole("button", { name: /^选择 2026-12-28，/ });
+    expect(selectedStripBtn.innerHTML).not.toContain("text-white/85");
+    expect(selectedStripBtn.innerHTML).not.toContain("text-white/90");
+
+    // Navigate to week containing 2026-12-24 and verify wont_do badge renders without overdue warning
+    fireEvent.click(view.getByRole("button", { name: "上一周" }));
+    fireEvent.click(view.getByRole("button", { name: "选择 2026-12-24" }));
+    expect(view.getAllByText("不做了").length > 0).toBe(true);
+    expect(view.queryByText("已过期")).toBeNull();
+  });
 });

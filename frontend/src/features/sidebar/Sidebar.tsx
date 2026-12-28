@@ -120,7 +120,7 @@ function SidebarHeader({
             type="button"
             onClick={onCloseMobile}
             aria-label="关闭侧边栏"
-            className="tg-btn-ghost flex h-9 w-9 items-center justify-center rounded-lg md:hidden"
+            className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-lg md:hidden"
           >
             <CloseIcon className="h-4 w-4" />
           </button>
@@ -151,14 +151,14 @@ function SidebarSearchBox({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder="搜索任务…"
-          className="tg-input min-h-10 w-full rounded-lg py-1.5 pr-8 pl-8 text-[13.5px]"
+          className="tg-input min-h-10 w-full rounded-lg py-1.5 pr-10 pl-8 text-[13.5px] md:pr-8"
         />
         {value && (
           <button
             type="button"
             onClick={() => onChange("")}
             aria-label="清空搜索"
-            className="tg-btn-ghost absolute right-1 flex h-8 w-8 items-center justify-center rounded-md"
+            className="tg-btn-ghost absolute right-0.5 flex h-10 w-10 items-center justify-center rounded-md md:right-1 md:h-8 md:w-8"
           >
             <CloseIcon className="h-3.5 w-3.5" />
           </button>
@@ -365,7 +365,7 @@ export function Sidebar(props: SidebarProps) {
   const activeTagId = !hasSearch && props.navMode.kind === "tasks" && props.navMode.view === "tag" ? props.navMode.tagId : undefined;
 
   return (
-    <aside className="flex h-full w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] md:w-64">
+    <aside aria-label="侧边导航栏" className="flex h-full w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] md:w-64">
       <SidebarHeader syncStatus={props.syncStatus} onCloseMobile={props.onCloseMobile} />
       <SidebarSearchBox value={props.searchQuery} onChange={props.onSearchChange} onSubmit={handleSearchSubmit} />
       <nav aria-label="主导航" className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-2.5 pb-4">

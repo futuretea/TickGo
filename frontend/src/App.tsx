@@ -141,6 +141,7 @@ function renderCalendarView(ws: WorkspaceState, mut: ReturnType<typeof useWorksp
       tasks={ws.tasks}
       lists={ws.lists}
       selectedTaskId={ws.selectedTaskId}
+      completingIds={ws.completingIds}
       includeCompleted={ws.includeCompleted}
       syncStatus={ws.syncStatus}
       onSelectTask={ws.selectTask}
@@ -156,6 +157,12 @@ function renderCalendarView(ws: WorkspaceState, mut: ReturnType<typeof useWorksp
   );
 }
 
+function resolveTaskListViewKey(navMode: NavMode, isSearching: boolean): string {
+  if (isSearching) return "search";
+  if (navMode.kind !== "tasks") return navMode.kind;
+  return `${navMode.view}:${navMode.listId ?? ""}:${navMode.tagId ?? ""}`;
+}
+
 function renderTaskListView(
   ws: WorkspaceState,
   mut: ReturnType<typeof useWorkspaceMutations>,
@@ -165,30 +172,27 @@ function renderTaskListView(
   onOpenSync: () => void
 ) {
   const taskView = !isSearching && ws.navMode.kind === "tasks" ? ws.navMode.view : null;
-  const viewKey = isSearching
-    ? "search"
-    : ws.navMode.kind === "tasks"
-      ? `${ws.navMode.view}:${ws.navMode.listId ?? ""}:${ws.navMode.tagId ?? ""}`
-      : ws.navMode.kind;
+  const activeIncludeCompleted = isSearching ? ws.effectiveIncludeCompleted : ws.includeCompleted;
   return (
     <TaskListPane
-      viewKey={viewKey}
+      viewKey={resolveTaskListViewKey(ws.navMode, isSearching)}
       title={viewHeader.title}
       subtitle={viewHeader.subtitle}
-      isTodayView={taskView === "today"}
+      isTodayView={taskView === "today" || taskView === "next7"}
       isCompletedView={taskView === "completed"}
       searchQuery={ws.searchQuery}
       onClearSearch={() => ws.setSearchQuery("")}
-      tasks={ws.tasks}
+      tasks={isSearching ? ws.searchTasks : ws.tasks}
       lists={ws.lists}
       tags={ws.tags}
       selectedTaskId={ws.selectedTaskId}
-      includeCompleted={ws.includeCompleted}
+      completingIds={ws.completingIds}
+      includeCompleted={activeIncludeCompleted}
       showCompletedToggle={isSearching || (taskView !== null && taskView !== "completed")}
       showInlineQuickAdd={!isSearching && taskView !== null && taskView !== "completed"}
-      loading={ws.loading}
+      loading={isSearching ? ws.searchLoading : ws.loading}
       syncStatus={ws.syncStatus}
-      onToggleIncludeCompleted={() => ws.setIncludeCompleted(!ws.includeCompleted)}
+      onToggleIncludeCompleted={() => ws.setIncludeCompleted(!activeIncludeCompleted)}
       onSelectTask={ws.selectTask}
       onToggleComplete={mut.toggleComplete}
       onQuickAddTask={mut.quickAddTask}
@@ -199,7 +203,7 @@ function renderTaskListView(
 }
 
 function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }: MainContentProps) {
-  const isSearching = ws.searchQuery.trim().length > 0;
+  const isSearching = ws.isSearching;
   const sectionKey = isSearching ? "tasks" : ws.navMode.kind;
   const shouldAnimate = useAnimateOnKeyChange(sectionKey);
 
@@ -212,6 +216,7 @@ function WorkspaceMainContent({ ws, mut, viewHeader, onOpenDrawer, onOpenSync }:
         tasks={ws.allActiveTasks}
         lists={ws.lists}
         selectedTaskId={ws.selectedTaskId}
+        completingIds={ws.completingIds}
         syncStatus={ws.syncStatus}
         onSelectTask={ws.selectTask}
         onToggleComplete={mut.toggleComplete}
@@ -356,7 +361,7 @@ function WorkspaceOverlays(props: WorkspaceOverlaysProps) {
           <PlusIcon className="h-6 w-6" />
         </button>
       )}
-      <MobileNav navMode={ws.navMode} mobileDrawerOpen={props.drawerOpen} pomodoro={ws.pomodoro} onSelectToday={() => goNav({ kind: "tasks", view: "today" })} onSelectCalendar={() => goNav({ kind: "calendar" })} onOpenDrawer={props.onOpenDrawer} onSelectQuadrant={() => goNav({ kind: "quadrant" })} onSelectPomodoro={() => goNav({ kind: "pomodoro" })} />
+      <MobileNav navMode={ws.navMode} mobileDrawerOpen={props.drawerOpen} isSearching={ws.isSearching} pomodoro={ws.pomodoro} onSelectToday={() => goNav({ kind: "tasks", view: "today" })} onSelectCalendar={() => goNav({ kind: "calendar" })} onOpenDrawer={props.onOpenDrawer} onSelectQuadrant={() => goNav({ kind: "quadrant" })} onSelectPomodoro={() => goNav({ kind: "pomodoro" })} />
       <MobileQuickAddSheet open={props.quickAddOpen} contextLabel={props.viewTitle || "收集箱"} onClose={props.onCloseQuickAdd} onQuickAdd={(raw) => mut.quickAddTask(raw)} />
       <SyncModal open={props.syncOpen} status={ws.syncStatus} onClose={props.onCloseSync} onLogin={mut.syncLogin} onRegister={mut.syncRegister} onSyncNow={mut.syncNow} onLogout={mut.syncLogout} />
       <AICopilotModal open={ai.open} config={ai.config} lists={ws.lists} tasks={ws.allActiveTasks} initialTab={ai.initialTab} initialBreakdownTask={ai.breakdownTask} onClose={ai.close} onConfigChange={ai.setConfig} onApplied={handleAIApplied} onStartFocus={handleAIStartFocus} onBusyChange={ai.setBusy} />

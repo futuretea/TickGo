@@ -24,7 +24,7 @@ export function ConfirmDialog({ request, busy = false, onCancel, onConfirm }: Co
 
   return (
     <div
-      className="tg-scrim-enter fixed inset-0 z-[var(--z-confirm)] flex items-center justify-center bg-[var(--bg-scrim)] p-4 backdrop-blur-[2px]"
+      className="tg-scrim-enter safe-p-modal fixed inset-0 z-[var(--z-confirm)] flex items-center justify-center bg-[var(--bg-scrim)] px-4 backdrop-blur-[2px]"
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}

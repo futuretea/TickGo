@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type { SidebarCounts, Tag } from "../../generated/mygo";
 import { PencilIcon, PlusIcon, TrashIcon } from "../../components/Icons";
+import { preventIMEFormSubmit } from "../../lib/keyboard";
 
 interface TagSectionProps {
   tags: Tag[];
@@ -34,12 +35,13 @@ function TagEditForm({
         aria-label="编辑标签名称"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="tg-input min-w-0 flex-1 rounded-lg px-2.5 py-1 text-xs"
+        onKeyDown={preventIMEFormSubmit}
+        className="tg-input min-h-10 min-w-0 flex-1 rounded-lg px-2.5 py-1 text-xs md:min-h-8"
       />
-      <button type="submit" disabled={submitting || !value.trim()} className="tg-btn-primary min-h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50">
+      <button type="submit" disabled={submitting || !value.trim()} className="tg-btn-primary min-h-10 shrink-0 rounded-lg px-3 text-xs font-medium disabled:opacity-50 md:min-h-8 md:px-2.5">
         保存
       </button>
-      <button type="button" onClick={onCancel} className="tg-btn-ghost min-h-8 shrink-0 rounded-lg px-2 text-xs">
+      <button type="button" onClick={onCancel} className="tg-btn-ghost min-h-10 shrink-0 rounded-lg px-2.5 text-xs md:min-h-8 md:px-2">
         取消
       </button>
     </form>
@@ -67,7 +69,7 @@ function TagRow({
         type="button"
         onClick={onSelect}
         aria-current={active ? "page" : undefined}
-        className={`relative flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1 text-[13.5px] transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] ${
+        className={`relative flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1 text-[13.5px] transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] md:min-h-9 ${
           active
             ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]"
             : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"
@@ -90,10 +92,10 @@ function TagRow({
         )}
       </button>
       <div className="flex shrink-0 items-center gap-0.5 rounded-lg md:pointer-events-none md:absolute md:right-0.5 md:bg-[var(--bg-sidebar)] md:opacity-0 md:transition-opacity md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100">
-        <button type="button" onClick={onEdit} aria-label={`编辑标签 ${tag.name}`} title="重命名标签" className="tg-btn-ghost flex h-9 w-9 items-center justify-center rounded-md">
+        <button type="button" onClick={onEdit} aria-label={`编辑标签 ${tag.name}`} title="重命名标签" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-9 md:w-9">
           <PencilIcon className="h-3.5 w-3.5" />
         </button>
-        <button type="button" onClick={onDelete} aria-label={`删除标签 ${tag.name}`} title="删除标签" className="flex h-9 w-9 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)]">
+        <button type="button" onClick={onDelete} aria-label={`删除标签 ${tag.name}`} title="删除标签" className="flex h-10 w-10 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] md:h-9 md:w-9">
           <TrashIcon className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -142,14 +144,14 @@ export function TagSection({ tags, counts, activeTagId, onSelectTag, onCreateTag
     <section aria-label="标签">
       <div className="mb-1 flex items-center justify-between px-2">
         <span className="text-[11px] font-semibold tracking-wider text-[var(--text-tertiary)] uppercase">标签</span>
-        <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建标签" aria-expanded={adding} title="新建标签" className="tg-btn-ghost flex h-8 w-8 items-center justify-center rounded-md">
+        <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建标签" aria-expanded={adding} title="新建标签" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-8 md:w-8">
           <PlusIcon className={`h-4 w-4 transition-transform duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${adding ? "rotate-45" : ""}`} />
         </button>
       </div>
       {adding && (
         <form onSubmit={handleCreate} className="tg-panel-enter mb-2 flex items-center gap-1.5 px-1">
-          <input type="text" name="newTagName" autoComplete="off" aria-label="新标签名称" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="标签名…" className="tg-input min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-sm" />
-          <button type="submit" disabled={submitting || !newName.trim()} className="tg-btn-primary min-h-9 shrink-0 rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-50">
+          <input type="text" name="newTagName" autoComplete="off" aria-label="新标签名称" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={preventIMEFormSubmit} placeholder="标签名…" className="tg-input min-h-10 min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-sm md:min-h-9" />
+          <button type="submit" disabled={submitting || !newName.trim()} className="tg-btn-primary min-h-10 shrink-0 rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-50 md:min-h-9">
             添加
           </button>
         </form>

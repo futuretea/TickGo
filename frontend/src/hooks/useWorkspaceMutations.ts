@@ -7,6 +7,7 @@ import {
   TaskService,
   type Snapshot,
   type Task,
+  type TaskStatus,
   type TaskUpdateInput,
 } from "../generated/mygo";
 import { formatUserError } from "../lib/errors";
@@ -22,9 +23,19 @@ function isDesktopViewport(): boolean {
     : window.matchMedia("(min-width: 1024px)").matches;
 }
 
-function getActiveQuickAddDefaults(navMode: WorkspaceState["navMode"]): QuickAddContextDefaults {
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+export function getActiveQuickAddDefaults(navMode: WorkspaceState["navMode"]): QuickAddContextDefaults {
   if (navMode.kind !== "tasks") return {};
-  if (navMode.view === "today") return { defaultDueAtMs: endOfDayMs(0), defaultDueAllDay: true };
+  if (navMode.view === "today" || navMode.view === "next7") {
+    return { defaultDueAtMs: endOfDayMs(0), defaultDueAllDay: true };
+  }
   if (navMode.view === "list" && navMode.listId) return { defaultListId: navMode.listId };
   if (navMode.view === "tag" && navMode.tagId) return { defaultTagIds: [navMode.tagId] };
   return {};
@@ -59,6 +70,67 @@ function notifyCreatedPlacement(ws: WorkspaceState, created: Task) {
   if (msg) ws.showToast(msg);
 }
 
+function findWorkspaceTask(ws: WorkspaceState, id: string): Pick<Task, "id" | "status" | "title"> | undefined {
+  for (const list of [ws.tasks, ws.allActiveTasks, ws.searchTasks]) {
+    const found = list?.find((t) => t.id === id);
+    if (found) return found;
+  }
+  return ws.detail?.id === id ? ws.detail : undefined;
+}
+
+function shouldAnimateCompletion(ws: WorkspaceState, id: string): boolean {
+  const existing = findWorkspaceTask(ws, id);
+  if (!existing || existing.status === "done") return false;
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && !prefersReducedMotion();
+}
+
+function notifyCompletionFeedback(
+  ws: WorkspaceState,
+  res: { task: Task; spawnedTask?: Task },
+  onUndo: () => void
+) {
+  if (res.spawnedTask) {
+    const due = formatDueBadge(res.spawnedTask.dueAtMs, false);
+    ws.showToast(due ? `已完成，已自动创建下一次任务（${due.text}）` : "已完成，已自动创建下一次重复任务");
+    return;
+  }
+  if (res.task.status !== "done") {
+    ws.markCompleting?.(res.task.id, false);
+    ws.dismissToast?.();
+    return;
+  }
+  const label = res.task.title.length > 24 ? `${res.task.title.slice(0, 24)}…` : res.task.title;
+  ws.showToast({ message: `已完成「${label}」`, actionLabel: "撤销", onAction: onUndo });
+}
+
+function createToggleCompleteHandler(ws: WorkspaceState, tz: string, run: RunMutationFn) {
+  const undoComplete = async (id: string, priorStatus: TaskStatus) => {
+    ws.markCompleting?.(id, false);
+    const updated = await run("撤销完成失败", () => TaskService.update(id, { status: priorStatus }));
+    if (!updated) return;
+    ws.showToast("已撤销完成");
+    void ws.refreshDetailIfSelected?.(id);
+    ws.scheduleRefresh(30);
+  };
+
+  return async (id: string) => {
+    const existing = findWorkspaceTask(ws, id);
+    const priorStatus: TaskStatus = existing?.status === "wont_do" ? "wont_do" : "todo";
+    const animateCompletion = shouldAnimateCompletion(ws, id);
+    if (animateCompletion) ws.markCompleting?.(id, true);
+    const res = await run("更新任务状态失败", () => TaskService.toggleComplete(id, tz));
+    if (!res) {
+      ws.markCompleting?.(id, false);
+      return;
+    }
+    notifyCompletionFeedback(ws, res, () => {
+      void undoComplete(id, priorStatus);
+    });
+    void ws.refreshDetailIfSelected?.(id);
+    ws.scheduleRefresh(animateCompletion && res.task.status === "done" ? 260 : 30);
+  };
+}
+
 function buildTaskActions(
   ws: WorkspaceState,
   tz: string,
@@ -87,15 +159,7 @@ function buildTaskActions(
     return true;
   };
 
-  const toggleComplete = async (id: string) => {
-    const res = await run("更新任务状态失败", () => TaskService.toggleComplete(id, tz));
-    if (!res) return;
-    if (res.spawnedTask) {
-      const due = formatDueBadge(res.spawnedTask.dueAtMs, false);
-      ws.showToast(due ? `已完成，已自动创建下一次任务（${due.text}）` : "已完成，已自动创建下一次重复任务");
-    }
-    ws.scheduleRefresh();
-  };
+  const toggleComplete = createToggleCompleteHandler(ws, tz, run);
 
   const updateTask = async (id: string, patch: TaskUpdateInput): Promise<boolean> => {
     if (!(await run("保存任务失败", () => TaskService.update(id, patch)))) return false;

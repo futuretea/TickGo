@@ -21,3 +21,9 @@ export interface ConfirmRequest {
   tone?: "danger" | "primary";
   onConfirm: () => Promise<void> | void;
 }
+
+export interface ToastMessage {
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}

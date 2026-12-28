@@ -5,6 +5,7 @@ import { MobileSyncButton } from "../../components/MobileSyncButton";
 import { TaskCheckButton } from "../../components/TaskCheckButton";
 import { endOfDayMs, formatDueBadge } from "../../lib/date";
 import { formatRecurrenceLabel } from "../../lib/recurrence";
+import { preventIMEFormSubmit } from "../../lib/keyboard";
 import { priorityMeta } from "../../lib/taskMeta";
 import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 import type { QuickAddContextDefaults } from "../../lib/types";
@@ -21,6 +22,7 @@ interface TaskListPaneProps {
   lists: List[];
   tags: Tag[];
   selectedTaskId: string | null;
+  completingIds?: ReadonlySet<string>;
   includeCompleted: boolean;
   showCompletedToggle: boolean;
   showInlineQuickAdd?: boolean;
@@ -249,6 +251,7 @@ function InlineQuickAddBar({
             aria-label={`添加任务到${title}`}
             value={draftTitle}
             onChange={(e) => setDraftTitle(e.target.value)}
+            onKeyDown={preventIMEFormSubmit}
             placeholder={`添加到「${title}」（支持 !高 #标签 明天）…`}
             className="min-h-10 min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
           />
@@ -318,6 +321,7 @@ function TaskMetaRow({
 function TaskRow({
   task,
   selected,
+  optimisticDone,
   list,
   taskTags,
   onSelect,
@@ -325,12 +329,14 @@ function TaskRow({
 }: {
   task: TaskView;
   selected: boolean;
+  optimisticDone: boolean;
   list?: List;
   taskTags: Tag[];
   onSelect: () => void;
   onToggleComplete: () => void;
 }) {
-  const done = task.status === "done";
+  const done = task.status === "done" || optimisticDone;
+  const wontDo = !done && task.status === "wont_do";
   const pMeta = priorityMeta(task.priority);
 
   return (
@@ -350,15 +356,27 @@ function TaskRow({
         onToggle={onToggleComplete}
       />
 
-      <button type="button" onClick={onSelect} className="min-h-10 min-w-0 flex-1 rounded-lg px-1.5 py-1.5 text-left transition-colors duration-[var(--duration-fast)]">
-        <div
-          className={`text-[14px] leading-snug break-words transition-colors duration-[var(--duration-fast)] ${
-            done ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"
-          }`}
-        >
-          {task.title}
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-current={selected ? "true" : undefined}
+        className="min-h-10 min-w-0 flex-1 rounded-lg px-1.5 py-1.5 text-left transition-colors duration-[var(--duration-fast)]"
+      >
+        <div className="flex min-w-0 flex-wrap items-baseline gap-1.5">
+          <span
+            className={`min-w-0 max-w-full text-[14px] leading-snug break-words transition-colors duration-[var(--duration-fast)] ${
+              done || wontDo ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"
+            }`}
+          >
+            {task.title}
+          </span>
+          {wontDo && (
+            <span className="shrink-0 rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+              不做了
+            </span>
+          )}
         </div>
-        <TaskMetaRow task={task} done={done} list={list} taskTags={taskTags} />
+        <TaskMetaRow task={task} done={done || wontDo} list={list} taskTags={taskTags} />
       </button>
     </li>
   );
@@ -368,20 +386,34 @@ function EmptyTasksState({
   isSearching,
   searchQuery,
   isCompletedView,
+  includeCompleted,
   onClearSearch,
+  onIncludeCompleted,
 }: {
   isSearching: boolean;
   searchQuery: string;
   isCompletedView: boolean;
+  includeCompleted: boolean;
   onClearSearch: () => void;
+  onIncludeCompleted?: () => void;
 }) {
   if (isSearching) {
     return (
       <div className="flex flex-col items-center justify-center gap-3 py-20 text-center">
         <p className="text-sm font-medium text-[var(--text-primary)] break-words">没有找到匹配「{searchQuery.trim()}」的任务</p>
-        <button type="button" onClick={onClearSearch} className="tg-btn-secondary min-h-10 rounded-lg px-3.5 py-1.5 text-xs font-medium">
-          清除搜索条件
-        </button>
+        {!includeCompleted && (
+          <p className="text-xs text-[var(--text-secondary)]">当前搜索未包含已完成任务</p>
+        )}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {!includeCompleted && onIncludeCompleted && (
+            <button type="button" onClick={onIncludeCompleted} className="tg-btn-primary min-h-10 rounded-lg px-3.5 py-1.5 text-xs font-medium">
+              包含已完成任务
+            </button>
+          )}
+          <button type="button" onClick={onClearSearch} className="tg-btn-secondary min-h-10 rounded-lg px-3.5 py-1.5 text-xs font-medium">
+            清除搜索条件
+          </button>
+        </div>
       </div>
     );
   }
@@ -439,9 +471,18 @@ export function TaskListPane(props: TaskListPaneProps) {
       <div className="flex-1 overflow-y-auto px-2 py-1.5 pb-24 md:px-6 md:pb-6">
         <div className="mx-auto max-w-3xl">
           {props.loading && props.tasks.length === 0 ? (
-            <div className="py-16 text-center text-sm text-[var(--text-secondary)]">正在加载任务…</div>
+            <div role="status" aria-live="polite" className="py-16 text-center text-sm text-[var(--text-secondary)]">
+              {isSearching ? "正在搜索…" : "正在加载任务…"}
+            </div>
           ) : props.tasks.length === 0 ? (
-            <EmptyTasksState isSearching={isSearching} searchQuery={props.searchQuery} isCompletedView={props.isCompletedView} onClearSearch={props.onClearSearch} />
+            <EmptyTasksState
+              isSearching={isSearching}
+              searchQuery={props.searchQuery}
+              isCompletedView={props.isCompletedView}
+              includeCompleted={props.includeCompleted}
+              onClearSearch={props.onClearSearch}
+              onIncludeCompleted={props.showCompletedToggle ? props.onToggleIncludeCompleted : undefined}
+            />
           ) : (
             <ul className="divide-y divide-[var(--border-subtle)]">
               {props.tasks.map((task) => (
@@ -449,6 +490,7 @@ export function TaskListPane(props: TaskListPaneProps) {
                   key={task.id}
                   task={task}
                   selected={task.id === props.selectedTaskId}
+                  optimisticDone={Boolean(props.completingIds?.has(task.id))}
                   list={task.listId ? listMap.get(task.listId) : undefined}
                   taskTags={(task.tagIds ?? []).map((id) => tagMap.get(id)).filter((t): t is Tag => Boolean(t))}
                   onSelect={() => props.onSelectTask(task.id)}

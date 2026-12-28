@@ -193,6 +193,37 @@ describe("Cross-component & state-ownership regressions", () => {
     await waitFor(() => expect(inlineInput.value).toBe("保留草稿"));
     listView.unmount();
 
+    // QuadrantCard quick-add preserves draft on failed write & blocks double submit
+    let resolveQuadAdd!: (ok: boolean) => void;
+    const onQuickAddToQuadrant = mock(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveQuadAdd = resolve;
+        })
+    );
+    const quadView = render(
+      <QuadrantView
+        tasks={[]}
+        lists={[listA]}
+        selectedTaskId={null}
+        syncStatus={null}
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onMovePriority={async () => true}
+        onQuickAddToQuadrant={onQuickAddToQuadrant}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    const quadInput = quadView.getByLabelText("添加任务到重要且紧急") as HTMLInputElement;
+    fireEvent.change(quadInput, { target: { value: "紧急草稿" } });
+    fireEvent.submit(quadInput.closest("form")!);
+    fireEvent.submit(quadInput.closest("form")!);
+    expect(onQuickAddToQuadrant).toHaveBeenCalledTimes(1);
+    resolveQuadAdd(false);
+    await waitFor(() => expect(quadInput.value).toBe("紧急草稿"));
+    quadView.unmount();
+
     const sidebarView = render(
       <Sidebar
         navMode={{ kind: "tasks", view: "today" }}
@@ -213,10 +244,30 @@ describe("Cross-component & state-ownership regressions", () => {
         onRequestDeleteTag={() => {}}
       />
     );
+    // Sidebar List create & edit failure preserve drafts
+    fireEvent.click(sidebarView.getByRole("button", { name: "新建清单" }));
+    const newListInput = sidebarView.getByLabelText("新清单名称") as HTMLInputElement;
+    fireEvent.change(newListInput, { target: { value: "保留新清单" } });
+    fireEvent.submit(newListInput.closest("form")!);
+    await waitFor(() => expect((sidebarView.getByLabelText("新清单名称") as HTMLInputElement).value).toBe("保留新清单"));
+
+    fireEvent.click(sidebarView.getByRole("button", { name: "编辑清单 工作" }));
+    const editListInput = sidebarView.getByLabelText("编辑清单名称") as HTMLInputElement;
+    fireEvent.change(editListInput, { target: { value: "保留改清单" } });
+    fireEvent.submit(editListInput.closest("form")!);
+    await waitFor(() => expect((sidebarView.getByLabelText("编辑清单名称") as HTMLInputElement).value).toBe("保留改清单"));
+
+    // Sidebar Tag create & edit failure preserve drafts
+    fireEvent.click(sidebarView.getByRole("button", { name: "新建标签" }));
+    const newTagInput = sidebarView.getByLabelText("新标签名称") as HTMLInputElement;
+    fireEvent.change(newTagInput, { target: { value: "保留新标签" } });
+    fireEvent.submit(newTagInput.closest("form")!);
+    await waitFor(() => expect((sidebarView.getByLabelText("新标签名称") as HTMLInputElement).value).toBe("保留新标签"));
+
     fireEvent.click(sidebarView.getByRole("button", { name: "编辑标签 重要" }));
     const editTagInput = sidebarView.getByLabelText("编辑标签名称") as HTMLInputElement;
     fireEvent.change(editTagInput, { target: { value: "重复标签" } });
-    fireEvent.click(sidebarView.getByRole("button", { name: "保存" }));
+    fireEvent.submit(editTagInput.closest("form")!);
     await waitFor(() => {
       expect((sidebarView.getByLabelText("编辑标签名称") as HTMLInputElement).value).toBe("重复标签");
     });
@@ -258,7 +309,7 @@ describe("Cross-component & state-ownership regressions", () => {
       );
     }
 
-    for (const mode of [{ kind: "quadrant" }, { kind: "calendar" }] as NavMode[]) {
+    for (const mode of [{ kind: "quadrant" }, { kind: "calendar" }, { kind: "pomodoro" }] as NavMode[]) {
       const view = render(<Harness initialMode={mode} />);
       const searchInput = view.getByLabelText("搜索任务") as HTMLInputElement;
       fireEvent.change(searchInput, { target: { value: "周报" } });
@@ -266,7 +317,7 @@ describe("Cross-component & state-ownership regressions", () => {
       expect(view.getByTestId("query-out").textContent).toBe("周报");
       view.unmount();
     }
-    expect(onCloseMobile).toHaveBeenCalledTimes(2);
+    expect(onCloseMobile).toHaveBeenCalledTimes(3);
   });
 
   test("useDialogA11y coordinates topmost Escape stack, respects busy lock, and wraps Tab focus inside modal", () => {

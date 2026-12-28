@@ -19,15 +19,17 @@ interface SyncAuthFormProps {
   onLogout?: () => Promise<void>;
 }
 
-const INPUT_CLASS = "tg-input min-h-10 w-full rounded-xl px-3 py-2 text-sm";
+const INPUT_CLASS = "tg-input min-h-10 w-full rounded-xl px-3 py-2 text-sm disabled:opacity-60";
 
 function AuthModeHeader({
   isReauth,
   mode,
+  busy,
   onModeChange,
 }: {
   isReauth: boolean;
   mode: "login" | "register";
+  busy: boolean;
   onModeChange: (m: "login" | "register") => void;
 }) {
   const slider = useSlidingIndicator(isReauth ? null : mode);
@@ -40,18 +42,18 @@ function AuthModeHeader({
     );
   }
   const tabCls = (active: boolean) =>
-    `relative z-10 min-h-9 rounded-lg py-1.5 transition-colors duration-[var(--duration-fast)] ${
+    `relative z-10 min-h-10 rounded-lg py-1.5 transition-colors duration-[var(--duration-fast)] disabled:opacity-50 md:min-h-9 ${
       active
         ? `text-[var(--text-primary)] ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
     }`;
   return (
-    <div ref={slider.containerRef} className="relative grid grid-cols-2 rounded-xl bg-[var(--bg-surface-muted)] p-1 text-xs font-medium">
+    <div ref={slider.containerRef} role="group" aria-label="账号认证方式" className="relative grid grid-cols-2 rounded-xl bg-[var(--bg-surface-muted)] p-1 text-xs font-medium">
       <SlidingPill ready={slider.ready} style={slider.style} className="rounded-lg" />
-      <button type="button" data-segment-key="login" onClick={() => onModeChange("login")} aria-pressed={mode === "login"} className={tabCls(mode === "login")}>
+      <button type="button" disabled={busy} data-segment-key="login" onClick={() => onModeChange("login")} aria-pressed={mode === "login"} className={tabCls(mode === "login")}>
         登录已有账号
       </button>
-      <button type="button" data-segment-key="register" onClick={() => onModeChange("register")} aria-pressed={mode === "register"} className={tabCls(mode === "register")}>
+      <button type="button" disabled={busy} data-segment-key="register" onClick={() => onModeChange("register")} aria-pressed={mode === "register"} className={tabCls(mode === "register")}>
         注册新账号
       </button>
     </div>
@@ -63,10 +65,11 @@ function AuthFields({
   serverUrl,
   email,
   password,
+  busy,
   onServerUrlChange,
   onEmailChange,
   onPasswordChange,
-}: Pick<SyncAuthFormProps, "mode" | "serverUrl" | "email" | "password" | "onServerUrlChange" | "onEmailChange" | "onPasswordChange">) {
+}: Pick<SyncAuthFormProps, "mode" | "serverUrl" | "email" | "password" | "busy" | "onServerUrlChange" | "onEmailChange" | "onPasswordChange">) {
   const urlId = useId();
   const emailId = useId();
   const passwordId = useId();
@@ -76,7 +79,7 @@ function AuthFields({
     <>
       <div className="space-y-1.5">
         <label htmlFor={urlId} className="block text-xs font-medium text-[var(--text-secondary)]">自建后端地址</label>
-        <input id={urlId} name="serverUrl" type="url" autoComplete="url" spellCheck={false} required value={serverUrl} onChange={(e) => onServerUrlChange(e.target.value)} placeholder="https://todo.yourdomain.com" className={`${INPUT_CLASS} font-mono text-[13px]`} />
+        <input id={urlId} name="serverUrl" type="url" autoComplete="url" spellCheck={false} required disabled={busy} value={serverUrl} onChange={(e) => onServerUrlChange(e.target.value)} placeholder="https://todo.yourdomain.com" className={`${INPUT_CLASS} font-mono text-[13px]`} />
         {insecure && (
           <p role="status" aria-live="polite" className="text-xs font-medium text-[var(--status-warning-text)]">
             警告：远端非本机地址使用明文 <span translate="no">HTTP</span>，强烈建议改用 <span translate="no">HTTPS</span>。
@@ -85,11 +88,11 @@ function AuthFields({
       </div>
       <div className="space-y-1.5">
         <label htmlFor={emailId} className="block text-xs font-medium text-[var(--text-secondary)]">邮箱</label>
-        <input id={emailId} name="email" type="email" autoComplete="email" spellCheck={false} required value={email} onChange={(e) => onEmailChange(e.target.value)} placeholder="name@example.com" className={INPUT_CLASS} />
+        <input id={emailId} name="email" type="email" autoComplete="email" spellCheck={false} required disabled={busy} value={email} onChange={(e) => onEmailChange(e.target.value)} placeholder="name@example.com" className={INPUT_CLASS} />
       </div>
       <div className="space-y-1.5">
         <label htmlFor={passwordId} className="block text-xs font-medium text-[var(--text-secondary)]">密码（至少 8 位）</label>
-        <input id={passwordId} name="password" type="password" autoComplete={mode === "register" ? "new-password" : "current-password"} minLength={8} required value={password} onChange={(e) => onPasswordChange(e.target.value)} placeholder="输入账号密码" className={INPUT_CLASS} />
+        <input id={passwordId} name="password" type="password" autoComplete={mode === "register" ? "new-password" : "current-password"} minLength={8} required disabled={busy} value={password} onChange={(e) => onPasswordChange(e.target.value)} placeholder="输入账号密码" className={INPUT_CLASS} />
       </div>
     </>
   );
@@ -106,12 +109,13 @@ export function SyncAuthForm(props: SyncAuthFormProps) {
 
   return (
     <form onSubmit={(e) => void props.onSubmit(e)} className="space-y-3.5">
-      <AuthModeHeader isReauth={props.isReauth} mode={props.mode} onModeChange={props.onModeChange} />
+      <AuthModeHeader isReauth={props.isReauth} mode={props.mode} busy={props.busy} onModeChange={props.onModeChange} />
       <AuthFields
         mode={props.mode}
         serverUrl={props.serverUrl}
         email={props.email}
         password={props.password}
+        busy={props.busy}
         onServerUrlChange={props.onServerUrlChange}
         onEmailChange={props.onEmailChange}
         onPasswordChange={props.onPasswordChange}
