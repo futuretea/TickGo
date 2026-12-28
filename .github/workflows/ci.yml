@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go Test, Vet & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go race tests
+        run: go test -race -count=1 ./...
+
+      - name: Verify Go packages and headless binaries build
+        run: |
+          go build ./...
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o build/tickgo-server ./cmd/server
+          go build -ldflags="-s -w" -o build/tickgo ./cmd/tickgo
+
+  frontend:
+    name: Frontend Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck frontend
+        run: bun run typecheck
+
+      - name: Run frontend unit tests
+        run: bun run test:web
+
+      - name: Build web bundle
+        run: bun run build:web
+
+  guard:
+    name: Architecture & Entropy Gate (tea-guard)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TEA_GUARD_VERSION: "0.12.1"
+      TEA_GUARD_SHA256: "9710b80ad77c35e262cdf56e26cc20f7d760ca0b5a71c345cd0ec35d2897ef43"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore cached tea-guard binary
+        id: cache-tea-guard
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/tea-guard-ci
+          key: tea-guard-v${{ env.TEA_GUARD_VERSION }}-linux-x64-${{ env.TEA_GUARD_SHA256 }}
+
+      - name: Download and verify pinned tea-guard binary
+        if: steps.cache-tea-guard.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/tea-guard.tar.gz"
+          extract="${RUNNER_TEMP}/tea-guard-extract"
+          mkdir -p "${extract}" "${HOME}/.local/share/tea-guard-ci"
+          curl -fsSL --retry 3 \
+            "https://github.com/futuretea/tea-guard/releases/download/v${TEA_GUARD_VERSION}/tea-guard-v${TEA_GUARD_VERSION}-linux-x64-gnu.tar.gz" \
+            -o "${archive}"
+          echo "${TEA_GUARD_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "${archive}" -C "${extract}"
+          bin_path="$(find "${extract}" -type f -name 'tea-guard' | head -n 1)"
+          if [ -z "${bin_path}" ]; then
+            echo "tea-guard binary not found in archive" >&2
+            exit 1
+          fi
+          chmod +x "${bin_path}"
+          cp "${bin_path}" "${HOME}/.local/share/tea-guard-ci/tea-guard"
+
+      - name: Add tea-guard to PATH
+        run: echo "${HOME}/.local/share/tea-guard-ci" >> "${GITHUB_PATH}"
+
+      - name: Run tea-guard check, fixture tests, and report
+        run: |
+          set -euo pipefail
+          tea-guard --version
+          tea-guard check --all --format agent | tee "${RUNNER_TEMP}/tea-guard-check.log"
+          grep -q "errors=0 warnings=0 suppressed=0 unresolved=0" "${RUNNER_TEMP}/tea-guard-check.log"
+          tea-guard test --format agent
+          tea-guard report --format agent | tee "${RUNNER_TEMP}/tea-guard-report.log"
+          grep -q "dir_cycles=0" "${RUNNER_TEMP}/tea-guard-report.log"
+          grep -q "IGNORES total=0" "${RUNNER_TEMP}/tea-guard-report.log"
