@@ -69,7 +69,7 @@ function TagRow({
         type="button"
         onClick={onSelect}
         aria-current={active ? "page" : undefined}
-        className={`relative flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1 text-[13.5px] transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] md:min-h-9 ${
+        className={`relative flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1 text-sm transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] md:min-h-[34px] ${
           active
             ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]"
             : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"
@@ -142,9 +142,9 @@ export function TagSection({ tags, counts, activeTagId, onSelectTag, onCreateTag
 
   return (
     <section aria-label="标签">
-      <div className="mb-1 flex items-center justify-between px-2">
-        <span className="text-[11px] font-semibold tracking-wider text-[var(--text-tertiary)] uppercase">标签</span>
-        <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建标签" aria-expanded={adding} title="新建标签" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-8 md:w-8">
+      <div className="mb-0.5 flex items-center justify-between px-2">
+        <span className="text-[11px] font-semibold text-[var(--text-tertiary)]">标签</span>
+        <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建标签" aria-expanded={adding} title="新建标签" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-7 md:w-7">
           <PlusIcon className={`h-4 w-4 transition-transform duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${adding ? "rotate-45" : ""}`} />
         </button>
       </div>

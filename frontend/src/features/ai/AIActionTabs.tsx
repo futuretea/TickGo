@@ -40,7 +40,7 @@ export function ActionButtons({
       >
         <span>{generating ? "生成中…" : submitLabel}</span>
         {shortcutHint && !generating && (
-          <kbd className="hidden rounded bg-black/20 px-1 py-0.5 font-mono text-[10px] font-medium text-white sm:inline">
+          <kbd className="hidden rounded bg-black/20 px-1 py-0.5 font-mono text-[11px] leading-none font-medium text-white sm:inline">
             {shortcutHint}
           </kbd>
         )}

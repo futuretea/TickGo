@@ -199,6 +199,21 @@
     border-color: var(--accent-focus);
   }
 
+  select.tg-input {
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%23576071' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.25 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.45rem center;
+    background-size: 0.9rem 0.9rem;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    select.tg-input {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%2395a2b5' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.25 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+    }
+  }
+
   .tg-btn-primary {
     background-color: var(--accent);
     color: var(--text-inverse);
@@ -455,6 +470,10 @@
 }
 
 @layer utilities {
+  select.tg-input {
+    padding-inline-end: 1.75rem;
+  }
+
   .safe-top {
     padding-top: env(safe-area-inset-top);
   }

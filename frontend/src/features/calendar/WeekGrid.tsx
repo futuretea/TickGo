@@ -66,9 +66,9 @@ function CompactWeekStrip({
             aria-pressed={selected}
             className={`tg-pressable flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl py-1 ${tone}`}
           >
-            <span className={`text-[10px] ${selected ? "text-white" : "text-[var(--text-tertiary)]"}`}>{WEEKDAY_HEADERS[idx]}</span>
+            <span className={`text-[11px] ${selected ? "text-white" : "text-[var(--text-tertiary)]"}`}>{WEEKDAY_HEADERS[idx]}</span>
             <span className="text-xs font-semibold tabular-nums">{cell.dayNumber}</span>
-            {count > 0 && <span className={`text-[10px] leading-none tabular-nums ${selected ? "text-white" : "text-[var(--accent-text)]"}`}>{count}</span>}
+            {count > 0 && <span className={`text-[11px] leading-none tabular-nums ${selected ? "text-white" : "text-[var(--accent-text)]"}`}>{count}</span>}
           </button>
         );
       })}
@@ -129,13 +129,13 @@ function CompactWeekRow({
       <button type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} className="min-h-10 min-w-0 flex-1 py-1 text-left">
         <div className="flex min-w-0 items-center gap-1.5">
           {m.timeRange && (
-            <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--accent-text)]">
+            <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--accent-text)]">
               {m.timeRange}
             </span>
           )}
           <span className={`min-w-0 truncate text-sm ${titleCls}`}>{task.title}</span>
           {m.wontDo && (
-            <span className="shrink-0 rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+            <span className="shrink-0 rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
               不做了
             </span>
           )}
@@ -250,7 +250,7 @@ export function WeekGrid(props: WeekGridProps) {
         onDropOnTimeSlot={props.onDropOnTimeSlot}
       />
 
-      <div className="flex-1 space-y-3 overflow-y-auto @[720px]:hidden">
+      <div className="flex-1 space-y-3 overflow-y-auto @[640px]:hidden">
         <CompactWeekStrip cells={props.cells} byDate={props.byDate} selectedDateKey={props.selectedDateKey} onSelectDate={props.onSelectDate} />
         <CompactWeekList
           label={props.selectedDateLabel}

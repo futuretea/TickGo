@@ -98,9 +98,9 @@ function AllDayChip(p: {
       />
       <button type="button" onClick={p.onSelect} aria-current={p.selected ? "true" : undefined} className="min-h-7 min-w-0 flex-1 py-0.5 text-left">
         <div className={`text-[11px] leading-snug break-words ${resolveTaskTitleClass(done, wontDo, p.overdue)}`}>{p.task.title}</div>
-        {wontDo && <span className="mt-0.5 inline-block rounded bg-[var(--bg-surface-muted)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">不做了</span>}
+        {wontDo && <span className="mt-0.5 inline-block rounded bg-[var(--bg-surface-muted)] px-1 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">不做了</span>}
         {p.list && (
-          <div className="mt-0.5 flex items-center gap-1 text-[10px] text-[var(--text-tertiary)]">
+          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--text-tertiary)]">
             <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: p.list.color || "#1f5fe0" }} />
             <span className="truncate">{p.list.name}</span>
           </div>
@@ -130,7 +130,7 @@ function AllDayDayCell(p: AllDayCellProps) {
             {p.cell.dayNumber}
           </span>
         </span>
-        {p.totalCount > 0 && <span className="text-[10px] tabular-nums text-[var(--text-tertiary)]">{p.totalCount}</span>}
+        {p.totalCount > 0 && <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">{p.totalCount}</span>}
       </button>
       <div className="max-h-28 space-y-1 overflow-y-auto p-1">
         {p.allDayItems.map((task) => (
@@ -149,8 +149,8 @@ function AllDayDayCell(p: AllDayCellProps) {
 
 function AllDayHeaderRow(p: WeekTimeGridProps & { allDayByDate: Map<string, TaskView[]>; timedCountByDate: Map<string, number> }) {
   return (
-    <div className="grid shrink-0 grid-cols-[52px_repeat(7,minmax(0,1fr))] border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
-      <div className="flex items-end justify-end border-r border-[var(--border-subtle)] px-1.5 pb-2 text-[10px] font-medium text-[var(--text-tertiary)]">
+    <div className="grid shrink-0 grid-cols-[54px_repeat(7,minmax(0,1fr))] border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
+      <div className="flex items-center justify-end border-r border-[var(--border-subtle)] px-1.5 py-2 text-[11px] font-medium text-[var(--text-tertiary)]">
         全天
       </div>
       {p.cells.map((cell, idx) => {
@@ -184,6 +184,50 @@ function computeBlockPositionStyle(block: PositionedTimeBlock) {
   };
 }
 
+function TimeBlockLabel({
+  block,
+  list,
+  titleCls,
+  isSingleLine,
+  isNarrow,
+}: {
+  block: PositionedTimeBlock;
+  list?: List;
+  titleCls: string;
+  isSingleLine: boolean;
+  isNarrow: boolean;
+}) {
+  if (isSingleLine) {
+    return (
+      <div className="flex min-w-0 items-center gap-1">
+        {!isNarrow && (
+          <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-[var(--accent-text)]">
+            {block.shortStartLabel}
+          </span>
+        )}
+        <span className={`min-w-0 truncate text-[11px] ${titleCls}`}>{block.task.title}</span>
+      </div>
+    );
+  }
+  const hideTimeInTightCol = block.colCount >= 3;
+  const timeText = isNarrow ? block.shortStartLabel : block.timeRangeLabel;
+  return (
+    <>
+      {!hideTimeInTightCol && (
+        <div className="truncate font-mono text-[11px] leading-tight font-medium tabular-nums text-[var(--accent-text)]">
+          {timeText}
+        </div>
+      )}
+      <div className={`${hideTimeInTightCol ? "line-clamp-3 break-words" : isNarrow ? "line-clamp-2 break-words" : "truncate"} text-[11px] leading-tight ${titleCls}`}>
+        {block.task.title}
+      </div>
+      {!isNarrow && block.heightPx >= 64 && list && (
+        <div className="mt-0.5 truncate text-[11px] leading-tight text-[var(--text-tertiary)]">{list.name}</div>
+      )}
+    </>
+  );
+}
+
 function TimeBlockCard(p: {
   block: PositionedTimeBlock;
   list?: List;
@@ -201,38 +245,39 @@ function TimeBlockCard(p: {
   const done = task.status === "done" || p.optimisticDone;
   const wontDo = !done && task.status === "wont_do";
   const isSingleLine = p.block.heightPx < 38;
+  const isNarrow = p.block.colCount >= 2;
   const frame = p.selected
     ? "border-[var(--accent-focus)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent-focus)]"
     : "border-[var(--accent-border)]/70 bg-[var(--bg-surface)] hover:border-[var(--accent-border)]";
   const titleCls = resolveTaskTitleClass(done, wontDo, p.overdue);
+  const fullTooltip = `${p.block.timeRangeLabel} ${task.title}${p.list ? ` · ${p.list.name}` : ""}`;
+  const checkBtnCls = isNarrow
+    ? "absolute top-0.5 right-0.5 z-10 flex h-5 w-5 items-center justify-center rounded bg-[var(--bg-surface)]/95 opacity-0 shadow-xs transition-opacity group-hover/block:opacity-100 group-focus-within/block:opacity-100 hover:bg-[var(--bg-hover)] focus-visible:opacity-100 focus-visible:-outline-offset-2"
+    : "flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-[var(--bg-hover)] focus-visible:-outline-offset-2";
+
   return (
     <div
       draggable data-time-block-id={task.id} style={computeBlockPositionStyle(p.block)}
       onDragStart={(e) => { e.dataTransfer.setData("text/plain", task.id); e.dataTransfer.effectAllowed = "move"; p.onDragStart(); }}
       onDragEnd={p.onDragEnd}
-      className={`absolute z-10 flex ${isSingleLine ? "items-center" : "items-start"} gap-0.5 overflow-hidden rounded-lg border px-1 py-0.5 shadow-xs transition-[opacity,border-color,background-color] duration-[var(--duration-fast)] ${p.dragging ? "opacity-40" : ""} ${p.passThroughPointer ? "pointer-events-none" : ""} ${frame}`}
+      className={`group/block absolute z-10 flex ${isSingleLine ? "items-center" : "items-start"} gap-1 overflow-hidden rounded-lg border px-1 py-0.5 shadow-xs transition-[opacity,border-color,background-color] duration-[var(--duration-fast)] ${p.dragging ? "opacity-40" : ""} ${p.passThroughPointer ? "pointer-events-none" : ""} ${frame}`}
     >
       <span aria-hidden="true" className="my-0.5 w-[3px] shrink-0 self-stretch rounded-full" style={{ backgroundColor: p.list?.color || "var(--accent)" }} />
       <TaskCheckButton
-        itemId={task.id} done={done} size="sm"
+        itemId={task.id} done={done} size="xs"
         ariaLabel={done ? `标记「${task.title}」为未完成` : `完成任务「${task.title}」`}
         borderClass={priorityMeta(task.priority).border}
-        buttonClassName="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-[var(--bg-hover)] focus-visible:-outline-offset-2"
+        buttonClassName={checkBtnCls}
         onToggle={p.onToggleComplete}
       />
-      <button type="button" onClick={p.onSelect} aria-current={p.selected ? "true" : undefined} className="min-w-0 flex-1 overflow-hidden text-left leading-tight focus-visible:-outline-offset-2">
-        {isSingleLine ? (
-          <div className="flex min-w-0 items-center gap-1">
-            <span className="shrink-0 font-mono text-[10px] font-medium tabular-nums text-[var(--accent-text)]">{p.block.shortStartLabel}</span>
-            <span className={`min-w-0 truncate text-[11px] ${titleCls}`}>{task.title}</span>
-          </div>
-        ) : (
-          <>
-            <div className="truncate font-mono text-[10px] font-medium tabular-nums text-[var(--accent-text)]">{p.block.timeRangeLabel}</div>
-            <div className={`truncate text-[11px] ${titleCls}`}>{task.title}</div>
-            {p.block.heightPx >= 48 && p.list && <div className="mt-0.5 truncate text-[10px] text-[var(--text-tertiary)]">{p.list.name}</div>}
-          </>
-        )}
+      <button
+        type="button"
+        title={fullTooltip}
+        onClick={p.onSelect}
+        aria-current={p.selected ? "true" : undefined}
+        className="min-w-0 flex-1 overflow-hidden text-left leading-tight focus-visible:-outline-offset-2"
+      >
+        <TimeBlockLabel block={p.block} list={p.list} titleCls={titleCls} isSingleLine={isSingleLine} isNarrow={isNarrow} />
       </button>
     </div>
   );
@@ -268,7 +313,7 @@ function TimelineHourSlot(p: {
         className="h-full w-full text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-focus)]"
       >
         {(p.isOver || p.isSelected) && (
-          <span className="pointer-events-none ml-1 rounded bg-[var(--accent)] px-1 py-0.5 font-mono text-[10px] font-medium text-white">{label}</span>
+          <span className="pointer-events-none ml-1 rounded bg-[var(--accent)] px-1 py-0.5 font-mono text-[11px] font-medium text-white">{label}</span>
         )}
       </button>
     </div>
@@ -348,13 +393,13 @@ export function WeekTimeGrid(props: WeekTimeGridProps) {
   }, [props.draggingId]);
 
   return (
-    <div className="hidden min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] @[720px]:flex">
+    <div className="hidden min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] @[640px]:flex">
       <AllDayHeaderRow {...props} allDayByDate={data.allDayByDate} timedCountByDate={data.timedCountByDate} />
       <div className="flex-1 overflow-y-auto overscroll-contain">
-        <div className="grid grid-cols-[52px_repeat(7,minmax(0,1fr))]">
+        <div className="grid grid-cols-[54px_repeat(7,minmax(0,1fr))]">
           <div className="border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50">
             {data.hours.map((hour) => (
-              <div key={hour} style={{ height: `${HOUR_HEIGHT_PX}px` }} className="flex items-start justify-end border-b border-[var(--border-subtle)]/70 px-1.5 pt-1 font-mono text-[10px] tabular-nums text-[var(--text-tertiary)]">
+              <div key={hour} style={{ height: `${HOUR_HEIGHT_PX}px` }} className="flex items-start justify-end border-b border-[var(--border-subtle)]/70 px-1.5 pt-1 font-mono text-[11px] tabular-nums text-[var(--text-tertiary)]">
                 {formatClockHM(hour, 0)}
               </div>
             ))}

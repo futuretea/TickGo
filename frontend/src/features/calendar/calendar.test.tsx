@@ -459,4 +459,63 @@ describe("CalendarView interactions, rescheduling, quick-add, and fault invarian
     fireEvent.dragEnd(blockEl);
     expect(blockEl.className).not.toContain("pointer-events-none");
   });
+
+  test("overlapping multi-column time blocks switch to compact readable layout without nested buttons", () => {
+    const t0 = new Date(2026, 11, 27, 10, 0, 0, 0).getTime();
+    const t1 = new Date(2026, 11, 27, 10, 15, 0, 0).getTime();
+    const longTask = makeTask({
+      id: "t-ov-1",
+      title: "深度编码评审",
+      listId: workList.id,
+      startAtMs: t0,
+      durationMin: 90,
+      dueAtMs: t0 + 90 * 60_000,
+      dueAllDay: false,
+    });
+    const shortA = makeTask({
+      id: "t-ov-2",
+      title: "15分钟站会",
+      startAtMs: t0,
+      durationMin: 15,
+      dueAtMs: t0 + 15 * 60_000,
+      dueAllDay: false,
+    });
+    const shortB = makeTask({
+      id: "t-ov-3",
+      title: "15分钟快审",
+      startAtMs: t1,
+      durationMin: 15,
+      dueAtMs: t1 + 15 * 60_000,
+      dueAllDay: false,
+    });
+
+    const view = render(
+      <CalendarView
+        tasks={[longTask, shortA, shortB]}
+        lists={[workList]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={async () => true}
+        onQuickAddToDate={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    fireEvent.click(view.getByRole("button", { name: "周" }));
+    // All 3 overlapping cards render readable titles and expose full time+title tooltips.
+    const card1 = view.container.querySelector('[data-time-block-id="t-ov-1"]')!;
+    const card2 = view.container.querySelector('[data-time-block-id="t-ov-2"]')!;
+    const card3 = view.container.querySelector('[data-time-block-id="t-ov-3"]')!;
+    expect(card1.textContent).toContain("深度编码评审");
+    expect(card2.textContent).toContain("15分钟站会");
+    expect(card3.textContent).toContain("15分钟快审");
+    expect(card1.querySelector('button[title*="10:00 – 11:30 深度编码评审"]')).toBeTruthy();
+    expect(view.container.querySelectorAll('[role="button"] button, button button').length).toBe(0);
+  });
 });

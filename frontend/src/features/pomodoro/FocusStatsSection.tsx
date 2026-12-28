@@ -29,7 +29,7 @@ export function FocusStatsSection({ stats, taskTitleMap }: FocusStatsSectionProp
 
       {stats && stats.recentSessions.length > 0 && (
         <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)]">
-          <h2 className="mb-2.5 text-[11px] font-semibold tracking-wider text-[var(--text-tertiary)] uppercase">
+          <h2 className="mb-2.5 text-xs font-semibold text-[var(--text-tertiary)]">
             最近专注记录
           </h2>
           <ul className="divide-y divide-[var(--border-subtle)]">

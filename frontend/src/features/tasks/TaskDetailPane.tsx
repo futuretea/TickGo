@@ -236,7 +236,7 @@ function AutoSizeTitleField({
           e.currentTarget.blur();
         }
       }}
-      className="w-full resize-none overflow-hidden rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-[16px] leading-snug font-semibold tracking-tight text-[var(--text-primary)] break-words placeholder:text-[var(--text-tertiary)] transition-colors hover:border-[var(--border-default)] focus:border-[var(--accent-focus)] focus:bg-[var(--bg-canvas)]"
+      className="w-full resize-none overflow-hidden rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-base leading-snug font-semibold tracking-tight text-[var(--text-primary)] break-words placeholder:text-[var(--text-tertiary)] transition-colors hover:border-[var(--border-default)] focus:border-[var(--accent-focus)] focus:bg-[var(--bg-canvas)]"
     />
   );
 }
@@ -298,7 +298,7 @@ function DetailHeader({
 }) {
   const isTodo = status === "todo";
   return (
-    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5 lg:min-h-[70px]">
       <DetailStatusButton status={status} onToggleComplete={onToggleComplete} onRestoreTodo={onRestoreTodo} />
       <div className="flex items-center gap-1.5">
         {savedNotice && (
@@ -364,7 +364,7 @@ function ListAndPriorityRow({
             const v = e.target.value;
             void onUpdateTask(detail.id, v ? { listId: v } : { clearList: true });
           }}
-          className="tg-input min-h-10 w-full rounded-lg px-2.5 py-1.5 text-xs"
+          className="tg-input min-h-10 w-full rounded-lg px-2.5 py-1.5 text-xs lg:min-h-9"
         >
           <option value="">收集箱</option>
           {lists.map((l) => (
@@ -386,7 +386,7 @@ function ListAndPriorityRow({
                 aria-pressed={active}
                 aria-label={p.label}
                 onClick={() => void onUpdateTask(detail.id, { priority: p.value as Priority })}
-                className={`relative z-10 min-h-10 rounded-md text-xs font-medium transition-colors duration-[var(--duration-fast)] lg:min-h-9 ${
+                className={`relative z-10 min-h-10 rounded-md text-xs font-medium transition-colors duration-[var(--duration-fast)] lg:min-h-8 ${
                   active
                     ? `${p.value === 0 ? "text-[var(--text-primary)]" : p.color} ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -427,12 +427,12 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
         }}
       />
 
-      <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
+      <div className="flex-1 space-y-3.5 overflow-y-auto overscroll-contain p-4 pb-6">
         <AutoSizeTitleField value={draft.title} onChange={draft.setTitle} onBlur={draft.handleTitleBlur} />
 
-        <div className="space-y-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-3">
+        <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-3">
           <ListAndPriorityRow detail={detail} lists={props.lists} onUpdateTask={props.onUpdateTask} />
-          <div className="border-t border-[var(--border-subtle)] pt-3">
+          <div className="border-t border-[var(--border-subtle)] pt-2.5">
             <ScheduleRecurrenceSection detail={detail} onUpdateTask={props.onUpdateTask} />
           </div>
         </div>

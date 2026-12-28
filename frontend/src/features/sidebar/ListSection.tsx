@@ -109,7 +109,7 @@ function ListRow({
         type="button"
         onClick={onSelect}
         aria-current={active ? "page" : undefined}
-        className={`relative flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13.5px] transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] ${
+        className={`relative flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] md:min-h-[34px] md:py-1 ${
           active
             ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]"
             : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"
@@ -181,9 +181,9 @@ export function ListSection({ lists, counts, activeListId, onSelectList, onCreat
 
   return (
     <section aria-label="自定义清单">
-      <div className="mb-1 flex items-center justify-between px-2">
-        <span className="text-[11px] font-semibold tracking-wider text-[var(--text-tertiary)] uppercase">清单</span>
-        <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建清单" aria-expanded={adding} title="新建清单" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-8 md:w-8">
+      <div className="mb-0.5 flex items-center justify-between px-2">
+        <span className="text-[11px] font-semibold text-[var(--text-tertiary)]">清单</span>
+        <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建清单" aria-expanded={adding} title="新建清单" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-7 md:w-7">
           <PlusIcon className={`h-4 w-4 transition-transform duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${adding ? "rotate-45" : ""}`} />
         </button>
       </div>

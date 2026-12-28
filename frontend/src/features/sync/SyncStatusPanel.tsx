@@ -41,7 +41,7 @@ function StatusMetaCard({ status }: { status: SyncStatus }) {
       </div>
       <div className="flex items-center justify-between gap-3 py-2.5">
         <dt className="shrink-0 text-[var(--text-secondary)]">待推送变更</dt>
-        <dd className="shrink-0 font-mono tabular-nums text-[var(--text-primary)]">
+        <dd className="shrink-0 font-medium tabular-nums text-[var(--text-primary)]">
           {status.pendingCount}
         </dd>
       </div>

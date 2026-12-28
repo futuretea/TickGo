@@ -42,7 +42,7 @@ export function ReasoningDisclosure({
       <pre
         ref={preRef}
         onScroll={handleScroll}
-        className="max-h-40 overflow-y-auto px-3 pb-2.5 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-tertiary)]"
+        className="max-h-40 overflow-y-auto px-3 pb-2.5 whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--text-tertiary)]"
       >
         {trimmed}
       </pre>

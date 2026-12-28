@@ -190,17 +190,17 @@ function CalendarHeader({
   onOpenSync: () => void;
 }) {
   return (
-    <header className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:px-6 md:py-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+    <header className="space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 md:space-y-2 md:px-6 md:py-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <button type="button" onClick={onOpenMobileDrawer} aria-label="打开侧边栏" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden">
             <MenuIcon className="h-5 w-5" />
           </button>
-          <h1 className="truncate text-[17px] font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">{heading}</h1>
+          <h1 className="truncate text-[17px] font-semibold tracking-tight tabular-nums text-[var(--text-primary)] text-balance">{heading}</h1>
         </div>
         <MobileSyncButton syncStatus={syncStatus} onClick={onOpenSync} />
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 md:gap-2">
         <CalendarNavControls scale={scale} onPrev={onPrev} onNext={onNext} onGoToday={onGoToday} onScaleChange={onScaleChange} />
         <CalendarFilterControls lists={lists} listFilter={listFilter} includeCompleted={includeCompleted} pendingCount={pendingCount} drawerOpen={drawerOpen} onFilterChange={onFilterChange} onToggleCompleted={onToggleCompleted} onToggleDrawer={onToggleDrawer} />
       </div>
@@ -281,8 +281,8 @@ function SelectedDateQuickAddBar({
     <form onSubmit={handleSubmit} className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 md:px-6">
       <div className="flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 py-1 transition-[border-color,background-color,box-shadow] focus-within:border-[var(--accent-focus)] focus-within:bg-[var(--bg-surface)] focus-within:ring-2 focus-within:ring-[var(--accent-soft-hover)]">
         <PlusIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
-        <span className={`${target.activeSlot ? "inline-flex" : "hidden sm:inline-flex"} shrink-0 items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-text)]`}>
-          <span>{target.targetLabel}</span>
+        <span className="inline-flex max-w-[164px] shrink-0 items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-text)] sm:max-w-none">
+          <span className="truncate">{target.targetLabel}</span>
           {target.activeSlot && (
             <button type="button" onClick={onClearSlot} aria-label="取消选中时段" className="flex min-h-10 min-w-10 items-center justify-center rounded hover:bg-[var(--accent-soft-hover)] sm:min-h-6 sm:min-w-6">
               <CloseIcon className="h-3.5 w-3.5" />
@@ -297,7 +297,7 @@ function SelectedDateQuickAddBar({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={preventIMEFormSubmit}
-          placeholder={`添加到 ${target.targetLabel}（支持 !高 #标签）…`}
+          placeholder="添加任务，支持 !高 #标签…"
           className="min-h-10 min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
         />
         {draft.trim().length > 0 && (

@@ -80,7 +80,7 @@ function QuickAddFooter({ raw, error }: { raw: string; error: string | null }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-tertiary)]">
       <span>
-        支持语法：<span translate="no" className="font-mono text-[11px]">!高 / !中 / !低 · #标签 · 今天 / 明天 / 后天 / 下周</span>
+        支持语法：<span translate="no" className="font-medium text-[var(--text-secondary)]">!高 / !中 / !低 · #标签 · 今天 / 明天 / 后天 / 下周</span>
       </span>
       <span translate="no" className="text-[11px]">Esc 关闭 · Enter 保存</span>
     </div>

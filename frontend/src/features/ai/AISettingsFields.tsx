@@ -3,7 +3,7 @@ import type { ModelInfo, ProviderPreset } from "../../generated/mygo";
 import { checkInsecureRemoteHTTP } from "../../lib/url";
 import { PRESETS, presetById } from "./aiDisplay";
 
-const INPUT_CLS = "tg-input min-h-10 w-full rounded-xl px-3 py-2 text-sm disabled:opacity-60";
+const MONO_INPUT_CLS = "tg-input min-h-10 w-full rounded-xl px-3 py-2 font-mono text-xs disabled:opacity-60";
 
 export function EnableToggleCard({
   enabled,
@@ -113,7 +113,7 @@ export function BaseURLField({
         value={baseUrl}
         onChange={(e) => onChange(e.target.value)}
         placeholder={meta.baseUrl ? `${meta.baseUrl}…` : "https://your-endpoint.example/v1…"}
-        className={`${INPUT_CLS} font-mono text-[13px]`}
+        className={MONO_INPUT_CLS}
       />
       {insecure && (
         <p role="status" aria-live="polite" className="text-xs font-medium text-[var(--status-warning-text)]">
@@ -147,7 +147,7 @@ function DiscoveredModelSelect({
         disabled={disabled}
         value={models.some((m) => m.id === model) ? model : ""}
         onChange={(e) => { if (e.target.value) onChange(e.target.value); }}
-        className={`${INPUT_CLS} font-mono text-[12.5px]`}
+        className={MONO_INPUT_CLS}
       >
         <option value="">选择模型以填入上方输入框…</option>
         {models.map((m) => (
@@ -207,7 +207,7 @@ export function ModelPickerField({
           value={model}
           onChange={(e) => onChange(e.target.value)}
           placeholder={meta.model ? `${meta.model}…` : "点击「拉取模型」或手动输入模型 ID…"}
-          className={`${INPUT_CLS} min-w-0 flex-1 font-mono text-[13px]`}
+          className={`${MONO_INPUT_CLS} min-w-0 flex-1`}
         />
         <button type="button" disabled={!canFetch} onClick={onFetch} className="tg-btn-secondary min-h-10 shrink-0 rounded-xl px-3 text-xs font-medium disabled:opacity-50">
           {fetchingModels ? "拉取中…" : "拉取模型"}
@@ -298,7 +298,7 @@ export function ApiKeyField({
           value={apiKey}
           onChange={(e) => onApiKeyChange(e.target.value)}
           placeholder={hasSavedKey ? "留空则保留当前已存密钥，输入新值可覆盖…" : meta.keyHint}
-          className={`${INPUT_CLS} min-w-0 flex-1 font-mono text-[13px]`}
+          className={`${MONO_INPUT_CLS} min-w-0 flex-1`}
         />
         {hasSavedKey && !confirmingClear && (
           <button type="button" disabled={busy} onClick={onRequestClear} className="tg-btn-secondary min-h-10 shrink-0 rounded-xl px-3 text-xs font-medium disabled:opacity-50">

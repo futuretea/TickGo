@@ -207,7 +207,7 @@ function PomodoroHeader({
   onOpenSync: () => void;
 }) {
   return (
-    <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:px-6 md:py-3.5">
+    <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:min-h-[70px] md:px-6 md:py-3">
       <div className="flex min-w-0 items-center gap-2">
         <button type="button" onClick={onOpenMobileDrawer} aria-label="打开侧边栏" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden">
           <MenuIcon className="h-5 w-5" />
@@ -266,12 +266,14 @@ export function PomodoroView(props: PomodoroViewProps) {
         onOpenSync={props.onOpenSync}
       />
 
-      <div className="flex-1 overflow-y-auto p-4 md:p-8">
-        <div className="mx-auto max-w-xl space-y-5">
-          <div className="flex flex-col items-center rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-card)] md:p-8">
-            <span className="rounded-md bg-[var(--bg-surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)]">
-              {PHASE_LABELS[m.phase]}
-            </span>
+      <div className="flex-1 overflow-y-auto p-4 md:p-6">
+        <div className="mx-auto max-w-xl space-y-4">
+          <div className="flex flex-col items-center rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] md:p-6">
+            {(m.phase !== "focus" || m.state !== "idle") && (
+              <span className="rounded-md bg-[var(--bg-surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)]">
+                {PHASE_LABELS[m.phase]}
+              </span>
+            )}
             {contextPill && (
               <p className="mt-2 max-w-full truncate rounded-lg bg-[var(--accent-soft)] px-3 py-1 text-xs font-medium text-[var(--accent-text)]">
                 {contextPill}

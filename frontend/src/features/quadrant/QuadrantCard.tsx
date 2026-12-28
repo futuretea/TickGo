@@ -59,7 +59,7 @@ function QuadrantTaskMeta({ task, list }: { task: TaskView; list?: List }) {
           <span className="truncate">{list.name}</span>
         </span>
       )}
-      {task.subtaskCount > 0 && <span className="tabular-nums text-[var(--text-secondary)]">{task.subtaskDoneCount}/{task.subtaskCount}</span>}
+      {task.subtaskCount > 0 && <span className="tabular-nums text-[var(--text-secondary)]">{task.subtaskDoneCount}/{task.subtaskCount} 子任务</span>}
     </div>
   );
 }
@@ -117,7 +117,7 @@ function QuadrantTaskRow({
       />
 
       <button type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} className="min-h-10 min-w-0 flex-1 rounded-lg px-1 py-1.5 text-left">
-        <div className={`text-[13.5px] leading-snug break-words ${done ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"}`}>{task.title}</div>
+        <div className={`text-sm leading-snug break-words ${done ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"}`}>{task.title}</div>
         <QuadrantTaskMeta task={task} list={list} />
       </button>
 

@@ -78,7 +78,7 @@ function ModalHeader({ titleId, busy, onClose }: { titleId: string; busy: boolea
           <ArchiveBoxIcon className="h-4.5 w-4.5" />
         </span>
         <div className="min-w-0">
-          <h2 id={titleId} className="truncate text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <h2 id={titleId} className="truncate text-[15px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">
             本地数据备份
           </h2>
           <p className="truncate text-xs text-[var(--text-tertiary)]">

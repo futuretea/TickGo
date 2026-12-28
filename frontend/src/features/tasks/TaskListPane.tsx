@@ -62,8 +62,8 @@ function TaskListHeader({
   onOpenSync: () => void;
 }) {
   return (
-    <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:px-6 md:py-3.5">
-      <div className="mx-auto flex max-w-3xl items-center justify-between gap-2">
+    <header className="flex items-center border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:min-h-[70px] md:px-6 md:py-3">
+      <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <button type="button" onClick={onOpenMobileDrawer} aria-label="打开侧边栏" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden">
             <MenuIcon className="h-5 w-5" />
@@ -252,7 +252,7 @@ function InlineQuickAddBar({
             value={draftTitle}
             onChange={(e) => setDraftTitle(e.target.value)}
             onKeyDown={preventIMEFormSubmit}
-            placeholder={`添加到「${title}」（支持 !高 #标签 明天）…`}
+            placeholder={`添加到「${title}」，支持 !高 #标签 明天`}
             className="min-h-10 min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
           />
           <QuickAddActionChips
@@ -364,7 +364,7 @@ function TaskRow({
       >
         <div className="flex min-w-0 flex-wrap items-baseline gap-1.5">
           <span
-            className={`min-w-0 max-w-full text-[14px] leading-snug break-words transition-colors duration-[var(--duration-fast)] ${
+            className={`min-w-0 max-w-full text-sm leading-snug break-words transition-colors duration-[var(--duration-fast)] ${
               done || wontDo ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"
             }`}
           >
@@ -431,7 +431,7 @@ function EmptyTasksState({
       <CheckCircleIcon className="h-8 w-8 text-[var(--text-tertiary)]/55" />
       <p className="text-sm font-medium text-[var(--text-primary)]">这里还没有任务</p>
       <p className="text-xs text-[var(--text-secondary)]">
-        在上方输入框直接录入（支持 <span translate="no" className="font-mono text-[11px]">!高 #标签 明天</span>）按回车创建
+        在上方输入框直接录入（支持 <span translate="no" className="font-medium text-[var(--text-primary)]">!高 #标签 明天</span>）按回车创建
       </p>
     </div>
   );

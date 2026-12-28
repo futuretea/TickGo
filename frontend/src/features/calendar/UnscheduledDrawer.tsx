@@ -199,10 +199,10 @@ export function UnscheduledDrawer(props: UnscheduledDrawerProps) {
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
         <div className="min-w-0">
           <h2 className="truncate text-xs font-semibold text-[var(--text-primary)]">待排期与已过期</h2>
-          <p className="truncate text-[11px] text-[var(--text-tertiary)]">
-            <span className="hidden md:inline">拖拽到日期格，或点击排入 </span>
+          <p className="mt-0.5 text-[11px] leading-snug text-[var(--text-tertiary)]">
+            <span className="hidden md:inline">拖拽到日期或排入 </span>
             <span className="md:hidden">点击「排入此日」排期至 </span>
-            <span className="font-medium text-[var(--accent-text)]">{props.selectedDateLabel}</span>
+            <span className="whitespace-nowrap font-medium text-[var(--accent-text)]">{props.selectedDateLabel}</span>
           </p>
         </div>
         <button

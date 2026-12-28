@@ -97,7 +97,7 @@ function DayTaskListRow({
             {task.title}
           </span>
           {wontDo && (
-            <span className="shrink-0 rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+            <span className="shrink-0 rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
               不做了
             </span>
           )}
@@ -227,13 +227,13 @@ function DesktopMonthCell(p: DesktopMonthCellProps) {
         const taskId = e.dataTransfer.getData("text/plain");
         if (taskId) p.onDropOnDate(taskId);
       }}
-      className={`flex min-h-[116px] min-w-0 cursor-pointer flex-col border-r border-b border-[var(--border-subtle)] p-1.5 transition-[background-color,box-shadow] duration-[var(--duration-fast)] ${cls.surface}`}
+      className={`flex min-h-[100px] min-w-0 cursor-pointer flex-col border-r border-b border-[var(--border-subtle)] p-1.5 transition-[background-color,box-shadow] duration-[var(--duration-fast)] ${cls.surface}`}
     >
       <div className="mb-1 flex items-center justify-between">
-        <button type="button" onClick={p.onSelectDate} aria-label={`选择 ${p.cell.dateKey}`} aria-pressed={p.selectedDate} className={`tg-pressable flex h-7 min-w-7 items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums ${cls.dayNum}`}>
+        <button type="button" onClick={p.onSelectDate} aria-label={`选择 ${p.cell.dateKey}`} aria-pressed={p.selectedDate} className={`tg-pressable flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums ${cls.dayNum}`}>
           {p.cell.dayNumber}
         </button>
-        {p.items.length > 0 && <span className="text-[10px] tabular-nums text-[var(--text-tertiary)]">{p.items.length}</span>}
+        {p.items.length > 0 && <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">{p.items.length}</span>}
       </div>
 
       <div className="flex flex-1 flex-col gap-1">
@@ -381,7 +381,7 @@ export function MonthGrid(props: MonthGridProps) {
   }, [props.expandedDayOpen, props.selectedDateKey]);
 
   return (
-    <div className={`@container flex-1 overflow-y-auto p-2.5 pb-20 md:p-4 md:pb-6 ${props.isDraggingAny ? "select-none" : ""}`}>
+    <div className={`@container flex-1 overflow-y-auto p-2.5 pb-20 md:p-3.5 md:pb-5 ${props.isDraggingAny ? "select-none" : ""}`}>
       <div className="hidden @[640px]:block">
         <div className="overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]">
           <div className="grid grid-cols-7 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">

@@ -74,7 +74,7 @@ function resolveSyncFooterLabel(syncStatus: SyncStatus | null): string {
 }
 
 function navItemClass(active: boolean): string {
-  return `relative flex min-h-10 w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13.5px] transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] ${
+  return `relative flex min-h-10 w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-sm transition-[background-color,color,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] active:scale-[0.985] md:min-h-[34px] md:py-1 ${
     active
       ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]"
       : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]"
@@ -101,7 +101,7 @@ function SidebarHeader({
 }) {
   const pill = resolveStatusPill(syncStatus);
   return (
-    <div className="flex items-center justify-between px-3.5 pt-3.5 pb-2">
+    <div className="flex items-center justify-between px-3.5 pt-3 pb-1.5">
       <div className="flex min-w-0 items-center gap-2.5">
         <span
           aria-hidden="true"
@@ -111,7 +111,7 @@ function SidebarHeader({
             <path d="M3.5 8.5 6.6 11.5 12.7 4.8" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </span>
-        <span translate="no" className="truncate text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
+        <span translate="no" className="truncate text-sm font-semibold tracking-tight text-[var(--text-primary)]">
           TickGo
         </span>
       </div>
@@ -142,7 +142,7 @@ function SidebarSearchBox({
   onSubmit: (e: FormEvent) => void;
 }) {
   return (
-    <form onSubmit={onSubmit} className="px-3 py-2" role="search">
+    <form onSubmit={onSubmit} className="px-3 py-1.5" role="search">
       <div className="relative flex items-center">
         <SearchIcon className="pointer-events-none absolute left-2.5 h-4 w-4 text-[var(--text-tertiary)]" />
         <input
@@ -153,7 +153,7 @@ function SidebarSearchBox({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder="搜索任务…"
-          className="tg-input min-h-10 w-full rounded-lg py-1.5 pr-10 pl-8 text-[13.5px] md:pr-8"
+          className="tg-input min-h-10 w-full rounded-lg py-1.5 pr-10 pl-8 text-sm md:min-h-9 md:pr-8"
         />
         {value && (
           <button
@@ -215,7 +215,7 @@ function ToolViewsSection({
   const pomodoroActive = activeKind === "pomodoro";
 
   return (
-    <div className="space-y-0.5 border-t border-[var(--border-subtle)] pt-3">
+    <div className="space-y-0.5 border-t border-[var(--border-subtle)] pt-2.5">
       <button type="button" onClick={() => onSelect({ kind: "calendar" })} aria-current={calendarActive ? "page" : undefined} className={navItemClass(calendarActive)}>
         <ActiveNavRail active={calendarActive} />
         <span className="flex items-center gap-2.5">
@@ -306,20 +306,20 @@ function SidebarSyncFooter({
 }) {
   const showPending = Boolean(syncStatus?.loggedIn && syncStatus.pendingCount > 0);
   return (
-    <div className="space-y-1 border-t border-[var(--border-subtle)] p-2.5">
+    <div className="space-y-0.5 border-t border-[var(--border-subtle)] p-2">
       {onOpenAI && (
         <button
           type="button"
           onClick={onOpenAI}
           title="打开 AI 助手 (⌘J / Ctrl+J)"
-          className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-[var(--text-primary)]"
+          className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] md:min-h-9"
         >
           <span className="flex min-w-0 items-center gap-2">
             <SparklesIcon className={`h-4 w-4 shrink-0 ${aiEnabled ? "text-[var(--accent)]" : "text-[var(--text-tertiary)]"}`} />
             <span className="truncate">AI 助手</span>
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
-            <kbd className="hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[10px] font-medium text-[var(--text-secondary)] md:inline">
+            <kbd className="hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[11px] leading-none font-medium text-[var(--text-secondary)] md:inline">
               ⌘J
             </kbd>
             <span
@@ -338,7 +338,7 @@ function SidebarSyncFooter({
         <button
           type="button"
           onClick={onOpenBackup}
-          className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-[var(--text-primary)]"
+          className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] md:min-h-9"
         >
           <span className="flex min-w-0 items-center gap-2">
             <ArchiveBoxIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
@@ -350,7 +350,7 @@ function SidebarSyncFooter({
       <button
         type="button"
         onClick={onClick}
-        className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-[var(--text-primary)]"
+        className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] md:min-h-9"
       >
         <span className="flex min-w-0 items-center gap-2">
           <CloudIcon className={`h-4 w-4 shrink-0 ${syncIconColorClass(syncStatus)} ${syncStatus?.state === "syncing" ? "tg-sync-breathe" : ""}`} />
@@ -385,7 +385,7 @@ export function Sidebar(props: SidebarProps) {
     <aside aria-label="侧边导航栏" className="flex h-full w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] md:w-64">
       <SidebarHeader syncStatus={props.syncStatus} onCloseMobile={props.onCloseMobile} />
       <SidebarSearchBox value={props.searchQuery} onChange={props.onSearchChange} onSubmit={handleSearchSubmit} />
-      <nav aria-label="主导航" className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-2.5 pb-4">
+      <nav aria-label="主导航" className="flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-2.5 pt-1 pb-3">
         <SmartViewsNav navMode={props.navMode} searchQuery={props.searchQuery} counts={props.counts} pomodoro={props.pomodoro} onSelect={selectAndClose} />
         <ListSection
           lists={props.lists}

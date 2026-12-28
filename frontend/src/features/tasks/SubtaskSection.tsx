@@ -86,7 +86,7 @@ function SubtaskProgressHeader({ doneCount, total }: { doneCount: number; total:
   return (
     <div className="flex items-center justify-between gap-3">
       <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-        子任务（<span className="tabular-nums">{doneCount}/{total}</span>）
+        子任务 (<span className="tabular-nums">{doneCount}/{total}</span>)
       </div>
       {total > 0 && (
         <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--bg-surface-muted)]" aria-hidden="true">

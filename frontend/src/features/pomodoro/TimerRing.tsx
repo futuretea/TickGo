@@ -55,7 +55,7 @@ export function TimerRing({ phase, state, remainingSec, progress }: TimerRingPro
   const statusText = resolveStatusText(phase, state);
 
   return (
-    <div className="relative my-6 flex h-56 w-56 items-center justify-center">
+    <div className="relative my-4 flex h-52 w-52 items-center justify-center">
       {isRunning && (
         <span
           aria-hidden="true"

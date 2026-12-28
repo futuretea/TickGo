@@ -122,7 +122,7 @@ function RemindField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
           const ms = new Date(e.target.value).getTime();
           if (!Number.isNaN(ms)) void onUpdateTask(detail.id, { remindAtMs: ms });
         }}
-        className="tg-input min-h-10 w-full rounded-lg px-2.5 py-1.5 text-xs tabular-nums"
+        className="tg-input min-h-10 w-full rounded-lg px-2.5 py-1.5 text-xs tabular-nums lg:min-h-9"
       />
     </div>
   );
@@ -312,7 +312,7 @@ function TimeBlockField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps
 
 export function ScheduleRecurrenceSection({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5">
       <DueDateField detail={detail} onUpdateTask={onUpdateTask} />
       <TimeBlockField detail={detail} onUpdateTask={onUpdateTask} />
       <RemindField detail={detail} onUpdateTask={onUpdateTask} />
