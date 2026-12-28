@@ -1,0 +1,480 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/futuretea/tickgo/internal/client/analytics"
+	"github.com/futuretea/tickgo/internal/client/mcp"
+	"github.com/futuretea/tickgo/internal/client/store"
+	"github.com/futuretea/tickgo/internal/domain"
+)
+
+func dispatchCommand(ctx context.Context, g globalOpts, args []string, env Env) error {
+	switch args[0] {
+	case "context":
+		return cmdContext(ctx, g, args[1:], env)
+	case "tasks":
+		return cmdTasks(ctx, g, args[1:], env)
+	case "add":
+		return cmdAdd(ctx, g, args[1:], env)
+	case "batch":
+		return cmdBatch(ctx, g, args[1:], env)
+	case "review":
+		return cmdReview(ctx, g, args[1:], env)
+	case "mcp":
+		return cmdMCP(ctx, g, args[1:], env)
+	case "doctor":
+		return cmdDoctor(ctx, g, args[1:], env)
+	default:
+		return &cliError{exitCode: exitUsage, code: "unknown_command", message: fmt.Sprintf("unknown command %q", args[0]), hint: "Run `tickgo --help` to list available commands."}
+	}
+}
+
+func cmdContext(ctx context.Context, g globalOpts, args []string, env Env) error {
+	fs := newFlagSet("context")
+	days := fs.Int("days", 7, "upcoming days")
+	listID := fs.String("list", "", "optional list ID")
+	maxBucket := fs.Int("max-per-bucket", 30, "max items per bucket")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := parseFlags(fs, args, map[string]bool{"--days": true, "-days": true, "--list": true, "--max-per-bucket": true}); err != nil {
+		return err
+	}
+	st, _, err := openReadOnlyDB(ctx, g, env)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	wsCtx, err := analytics.BuildWorkspaceContext(ctx, st, analytics.ContextOptions{
+		Timezone:     g.tzFlag,
+		HorizonDays:  *days,
+		ListID:       *listID,
+		MaxPerBucket: *maxBucket,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(env.Stdout, wsCtx)
+	}
+	writeContextText(env.Stdout, wsCtx)
+	return nil
+}
+
+func cmdTasks(ctx context.Context, g globalOpts, args []string, env Env) error {
+	if len(args) == 0 {
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: "tasks requires a subcommand (list or view)", hint: "Run `tickgo tasks list` or `tickgo tasks view <task-id>`."}
+	}
+	switch args[0] {
+	case "list":
+		return cmdTasksList(ctx, g, args[1:], env)
+	case "view":
+		return cmdTasksView(ctx, g, args[1:], env)
+	default:
+		return &cliError{exitCode: exitUsage, code: "unknown_command", message: fmt.Sprintf("unknown tasks subcommand %q", args[0])}
+	}
+}
+
+func cmdTasksList(ctx context.Context, g globalOpts, args []string, env Env) error {
+	fs := newFlagSet("tasks list")
+	viewFlag := fs.String("view", "", "view: today|next7|inbox|all|completed|list|tag (defaults to all when --list/--tag/--query is set, else today)")
+	listID := fs.String("list", "", "list ID")
+	tagID := fs.String("tag", "", "tag ID")
+	query := fs.String("query", "", "search query")
+	includeCompleted := fs.Bool("include-completed", false, "include completed tasks")
+	limit := fs.Int("limit", 50, "max tasks")
+	asJSON := fs.Bool("json", false, "output JSON")
+	fields := fs.String("fields", "", "comma-separated JSON field whitelist")
+	valFlags := map[string]bool{"--view": true, "--list": true, "--tag": true, "--query": true, "--limit": true, "--fields": true}
+	if err := parseFlags(fs, args, valFlags); err != nil {
+		return err
+	}
+	if *fields != "" && !*asJSON {
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: "--fields requires --json"}
+	}
+	view, err := resolveTasksListView(*viewFlag, *listID, *tagID, *query)
+	if err != nil {
+		return err
+	}
+	st, _, err := openReadOnlyDB(ctx, g, env)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	tasks, err := st.QueryTasks(ctx, store.TaskFilter{
+		View:             view,
+		ListID:           *listID,
+		TagID:            *tagID,
+		SearchQuery:      *query,
+		IncludeCompleted: *includeCompleted,
+		Timezone:         g.tzFlag,
+	})
+	if err != nil {
+		return err
+	}
+	if *limit > 0 && len(tasks) > *limit {
+		tasks = tasks[:*limit]
+	}
+	if *asJSON {
+		if *fields != "" {
+			projected, pErr := projectTaskFields(tasks, *fields, g.tzFlag)
+			if pErr != nil {
+				return pErr
+			}
+			return writeJSON(env.Stdout, projected)
+		}
+		return writeJSON(env.Stdout, tasks)
+	}
+	writeTasksText(env.Stdout, tasks, g.tzFlag)
+	return nil
+}
+
+func resolveTasksListView(rawView, listID, tagID, query string) (domain.SmartView, error) {
+	trimmed := strings.TrimSpace(rawView)
+	if trimmed != "" {
+		v := domain.SmartView(trimmed)
+		if !v.Valid() {
+			return "", &cliError{
+				exitCode: exitUsage,
+				code:     "invalid_view",
+				message:  fmt.Sprintf("invalid view %q", trimmed),
+				hint:     "Allowed views: today, next7, inbox, all, completed, list, tag.",
+			}
+		}
+		return v, nil
+	}
+	if strings.TrimSpace(listID) != "" || strings.TrimSpace(tagID) != "" || strings.TrimSpace(query) != "" {
+		return domain.ViewAll, nil
+	}
+	return domain.ViewToday, nil
+}
+
+func cmdTasksView(ctx context.Context, g globalOpts, args []string, env Env) error {
+	fs := newFlagSet("tasks view")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := parseFlags(fs, args, nil); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: "tasks view requires exactly one <task-id>"}
+	}
+	st, _, err := openReadOnlyDB(ctx, g, env)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	detail, err := st.GetTaskDetail(ctx, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(env.Stdout, detail)
+	}
+	writeTaskDetailText(env.Stdout, detail, g.tzFlag)
+	return nil
+}
+
+func cmdAdd(ctx context.Context, g globalOpts, args []string, env Env) error {
+	fs := newFlagSet("add")
+	listID := fs.String("list", "", "optional list ID")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := parseFlags(fs, args, map[string]bool{"--list": true}); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: "add requires <raw-text> or '-' to read from stdin"}
+	}
+	rawText := strings.Join(fs.Args(), " ")
+	if fs.NArg() == 1 && fs.Arg(0) == "-" {
+		data, err := readBoundedReader(env.Stdin, maxBatchInputBytes)
+		if err != nil {
+			return err
+		}
+		rawText = strings.TrimSpace(string(data))
+	}
+	st, _, err := openWritableDB(ctx, g, env)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	var listPtr *string
+	if strings.TrimSpace(*listID) != "" {
+		v := strings.TrimSpace(*listID)
+		listPtr = &v
+	}
+	res, err := st.ApplyActionBatch(ctx, store.ActionBatchInput{
+		Source:   "cli",
+		Summary:  fmt.Sprintf("CLI add: %s", rawText),
+		Timezone: g.tzFlag,
+		Ops:      []store.ActionOp{{Op: store.OpQuickAdd, RawText: rawText, ListID: listPtr}},
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(env.Stdout, res)
+	}
+	_, _ = fmt.Fprintf(env.Stdout, "Created task %s (batch %s): %s\n", res.Effects[0].TargetID, res.BatchID, res.Effects[0].Summary)
+	return nil
+}
+
+func cmdBatch(ctx context.Context, g globalOpts, args []string, env Env) error {
+	if len(args) == 0 {
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: "batch requires a subcommand (preview, apply, history, undo)"}
+	}
+	switch args[0] {
+	case "preview":
+		return cmdBatchRun(ctx, g, args[1:], env, true)
+	case "apply":
+		return cmdBatchRun(ctx, g, args[1:], env, false)
+	case "history":
+		return cmdBatchHistory(ctx, g, args[1:], env)
+	case "undo":
+		return cmdBatchUndo(ctx, g, args[1:], env)
+	default:
+		return &cliError{exitCode: exitUsage, code: "unknown_command", message: fmt.Sprintf("unknown batch subcommand %q", args[0])}
+	}
+}
+
+func cmdBatchRun(ctx context.Context, g globalOpts, args []string, env Env, forceDryRun bool) error {
+	fs := newFlagSet("batch")
+	filePath := fs.String("file", "", "path to batch JSON file")
+	fromStdin := fs.Bool("stdin", false, "read batch JSON from stdin")
+	dryRun := fs.Bool("dry-run", forceDryRun, "preview without writing")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := parseFlags(fs, args, map[string]bool{"--file": true}); err != nil {
+		return err
+	}
+	if (*filePath == "" && !*fromStdin) || (*filePath != "" && *fromStdin) {
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: "specify exactly one of --file <path> or --stdin"}
+	}
+	raw, err := readBatchInput(*filePath, *fromStdin, env.Stdin)
+	if err != nil {
+		return err
+	}
+	var batchIn store.ActionBatchInput
+	if err := json.Unmarshal(raw, &batchIn); err != nil {
+		return &cliError{exitCode: exitUsage, code: "invalid_json", message: fmt.Sprintf("decode batch JSON: %v", err)}
+	}
+	batchIn.Source = "cli"
+	if batchIn.Timezone == "" {
+		batchIn.Timezone = g.tzFlag
+	}
+
+	effectiveDryRun := forceDryRun || *dryRun
+	var st *store.Store
+	if effectiveDryRun {
+		st, _, err = openExistingWritableDB(ctx, g, env)
+	} else {
+		st, _, err = openWritableDB(ctx, g, env)
+	}
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	var res store.BatchResult
+	if effectiveDryRun {
+		res, err = st.PreviewActionBatch(ctx, batchIn)
+	} else {
+		res, err = st.ApplyActionBatch(ctx, batchIn)
+	}
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(env.Stdout, res)
+	}
+	writeBatchResultText(env.Stdout, res)
+	return nil
+}
+
+func cmdBatchHistory(ctx context.Context, g globalOpts, args []string, env Env) error {
+	fs := newFlagSet("batch history")
+	limit := fs.Int("limit", 10, "max batches")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := parseFlags(fs, args, map[string]bool{"--limit": true}); err != nil {
+		return err
+	}
+	st, _, err := openReadOnlyDB(ctx, g, env)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	batches, err := st.ListActionBatches(ctx, *limit)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(env.Stdout, batches)
+	}
+	writeBatchesText(env.Stdout, batches)
+	return nil
+}
+
+func cmdBatchUndo(ctx context.Context, g globalOpts, args []string, env Env) error {
+	fs := newFlagSet("batch undo")
+	force := fs.Bool("force", false, "override post-batch modification conflict checks")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := parseFlags(fs, args, nil); err != nil {
+		return err
+	}
+	if fs.NArg() > 1 {
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: "batch undo accepts at most one [batch-id]"}
+	}
+	batchID := ""
+	if fs.NArg() == 1 {
+		batchID = fs.Arg(0)
+	}
+	st, _, err := openExistingWritableDB(ctx, g, env)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	res, err := st.UndoActionBatch(ctx, batchID, *force)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(env.Stdout, res)
+	}
+	_, _ = fmt.Fprintf(env.Stdout, "Undone batch %s (restored=%d tasks, %d subtasks; deleted=%d tasks, %d subtasks, %d lists)\n",
+		res.BatchID, len(res.RestoredTasks), len(res.RestoredSubtasks), len(res.DeletedTasks), len(res.DeletedSubtasks), len(res.DeletedLists))
+	return nil
+}
+
+func cmdReview(ctx context.Context, g globalOpts, args []string, env Env) error {
+	fs := newFlagSet("review")
+	days := fs.Int("days", 7, "rolling review window in days")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := parseFlags(fs, args, map[string]bool{"--days": true}); err != nil {
+		return err
+	}
+	st, _, err := openReadOnlyDB(ctx, g, env)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	rev, err := analytics.BuildReviewSummary(ctx, st, analytics.ReviewOptions{Timezone: g.tzFlag, Days: *days})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(env.Stdout, rev)
+	}
+	writeReviewText(env.Stdout, rev)
+	return nil
+}
+
+func cmdMCP(ctx context.Context, g globalOpts, args []string, env Env) error {
+	if len(args) > 0 {
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: "mcp accepts global flags before 'mcp', not trailing arguments"}
+	}
+	st, _, err := openWritableDB(ctx, g, env)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return mcp.NewServer(st, cliVersion).Serve(ctx, env.Stdin, env.Stdout, env.Stderr)
+}
+
+func cmdDoctor(ctx context.Context, g globalOpts, args []string, env Env) error {
+	fs := newFlagSet("doctor")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := parseFlags(fs, args, nil); err != nil {
+		return err
+	}
+	res, err := resolveDB(g, env)
+	if err != nil {
+		return err
+	}
+	report := doctorReport{
+		Version:           cliVersion,
+		ResolvedDBPath:    res,
+		SQLiteDriverReady: sqlite.Load() == nil,
+		MCPConfigExample:  buildMCPConfigExample(g),
+	}
+	if loadErr := sqlite.Load(); loadErr != nil {
+		report.SQLiteDriverError = loadErr.Error()
+	}
+	if res.Exists && report.SQLiteDriverReady {
+		populateDoctorDBStats(ctx, res.Path, &report)
+	}
+	if *asJSON {
+		return writeJSON(env.Stdout, report)
+	}
+	writeDoctorText(env.Stdout, report)
+	return nil
+}
+
+func populateDoctorDBStats(ctx context.Context, path string, report *doctorReport) {
+	st, err := store.OpenReadOnly(ctx, path)
+	if err != nil {
+		report.DBOpenError = err.Error()
+		return
+	}
+	defer st.Close()
+	if ver, err := st.SchemaVersion(ctx); err == nil {
+		report.SchemaVersion = ver
+	}
+	if stats, err := st.Stats(ctx); err == nil {
+		report.Stats = &stats
+	}
+}
+
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+func parseFlags(fs *flag.FlagSet, args []string, valueFlags map[string]bool) error {
+	reordered := reorderArgs(args, valueFlags)
+	if err := fs.Parse(reordered); err != nil {
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: err.Error()}
+	}
+	return nil
+}
+
+func readBatchInput(filePath string, fromStdin bool, stdin io.Reader) ([]byte, error) {
+	if fromStdin {
+		return readBoundedReader(stdin, maxBatchInputBytes)
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, &cliError{exitCode: exitNotFound, code: "file_not_found", message: fmt.Sprintf("batch file not found: %s", filePath)}
+		}
+		return nil, err
+	}
+	defer f.Close()
+	return readBoundedReader(f, maxBatchInputBytes)
+}
+
+func readBoundedReader(r io.Reader, maxBytes int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, &cliError{
+			exitCode: exitUsage,
+			code:     "input_too_large",
+			message:  fmt.Sprintf("input exceeds maximum size of %d bytes", maxBytes),
+		}
+	}
+	return data, nil
+}

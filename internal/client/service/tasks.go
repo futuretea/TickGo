@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -200,97 +198,4 @@ func (s *TaskService) DeleteSubtask(ctx context.Context, id string) error {
 // SidebarCounts returns active counts for smart views, lists, and tags.
 func (s *TaskService) SidebarCounts(ctx context.Context, nowMs int64, timezone string) (store.SidebarCounts, error) {
 	return s.store.SidebarCounts(ctx, nowMs, timezone)
-}
-
-// ListService exposes custom list CRUD to the WebView.
-type ListService struct {
-	store    *store.Store
-	onMutate MutationNotifier
-}
-
-// NewListService constructs a ListService backed by the local SQLite store.
-func NewListService(st *store.Store, onMutate MutationNotifier) *ListService {
-	return &ListService{store: st, onMutate: onMutate}
-}
-
-// List returns all active custom lists.
-func (s *ListService) List(ctx context.Context) ([]domain.List, error) {
-	return s.store.ListLists(ctx)
-}
-
-// Create adds a custom list.
-func (s *ListService) Create(ctx context.Context, in store.ListInput) (domain.List, error) {
-	list, err := s.store.CreateList(ctx, in)
-	if err != nil {
-		return domain.List{}, err
-	}
-	emitDataChanged("lists", s.onMutate)
-	return list, nil
-}
-
-// Update modifies a custom list.
-func (s *ListService) Update(ctx context.Context, id string, in store.ListInput) (domain.List, error) {
-	list, err := s.store.UpdateList(ctx, id, in)
-	if err != nil {
-		return domain.List{}, err
-	}
-	emitDataChanged("lists", s.onMutate)
-	return list, nil
-}
-
-// Delete soft-deletes a custom list and returns its tasks to Inbox.
-func (s *ListService) Delete(ctx context.Context, id string) error {
-	if err := s.store.DeleteList(ctx, id); err != nil {
-		return err
-	}
-	emitDataChanged("lists", s.onMutate)
-	return nil
-}
-
-// TagService exposes tag CRUD to the WebView.
-type TagService struct {
-	store    *store.Store
-	onMutate MutationNotifier
-}
-
-// NewTagService constructs a TagService backed by the local SQLite store.
-func NewTagService(st *store.Store, onMutate MutationNotifier) *TagService {
-	return &TagService{store: st, onMutate: onMutate}
-}
-
-// List returns all active tags.
-func (s *TagService) List(ctx context.Context) ([]domain.Tag, error) {
-	return s.store.ListTags(ctx)
-}
-
-// Create adds a tag or returns an existing case-insensitive match.
-func (s *TagService) Create(ctx context.Context, in store.TagInput) (domain.Tag, error) {
-	tag, err := s.store.CreateTag(ctx, in)
-	if err != nil {
-		return domain.Tag{}, err
-	}
-	emitDataChanged("tags", s.onMutate)
-	return tag, nil
-}
-
-// Update renames or recolors a tag.
-func (s *TagService) Update(ctx context.Context, id string, in store.TagInput) (domain.Tag, error) {
-	tag, err := s.store.UpdateTag(ctx, id, in)
-	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-			return domain.Tag{}, errors.New("标签名称已存在")
-		}
-		return domain.Tag{}, err
-	}
-	emitDataChanged("tags", s.onMutate)
-	return tag, nil
-}
-
-// Delete soft-deletes a tag and its task associations.
-func (s *TagService) Delete(ctx context.Context, id string) error {
-	if err := s.store.DeleteTag(ctx, id); err != nil {
-		return err
-	}
-	emitDataChanged("tags", s.onMutate)
-	return nil
 }

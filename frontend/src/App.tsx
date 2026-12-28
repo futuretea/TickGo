@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AIService, PomodoroService, type ConfigView, type List, type Tag } from "./generated/mygo";
+import { useCallback, useEffect, useState } from "react";
+import { PomodoroService, type List, type Tag } from "./generated/mygo";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { PlusIcon } from "./components/Icons";
 import { MobileNav } from "./components/MobileNav";
@@ -14,51 +14,11 @@ import { Sidebar } from "./features/sidebar/Sidebar";
 import { SyncModal } from "./features/sync/SyncModal";
 import { TaskDetailPane } from "./features/tasks/TaskDetailPane";
 import { TaskListPane } from "./features/tasks/TaskListPane";
+import { shouldHandleAIShortcut, useAIConfig } from "./hooks/useAIConfig";
 import { useDialogA11y } from "./hooks/useDialogA11y";
 import { useWorkspace, type WorkspaceState } from "./hooks/useWorkspace";
 import { useWorkspaceMutations } from "./hooks/useWorkspaceMutations";
-import { isIMEComposing } from "./lib/format";
 import type { ConfirmRequest, NavMode } from "./lib/types";
-
-const DEFAULT_AI_CONFIG: ConfigView = {
-  enabled: false,
-  preset: "ollama",
-  baseUrl: "http://127.0.0.1:11434/v1",
-  model: "qwen3:8b",
-  hasApiKey: false,
-};
-
-export function shouldHandleAIShortcut(
-  e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "key" | "isComposing" | "keyCode">,
-  blocked: boolean
-): boolean {
-  if (blocked || isIMEComposing(e)) return false;
-  if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return false;
-  return e.key.toLowerCase() === "j";
-}
-
-const defaultLoadAIConfig = () => AIService.getConfig();
-
-export function useAIConfig(loader: () => Promise<ConfigView> = defaultLoadAIConfig) {
-  const [config, setConfig] = useState<ConfigView>(DEFAULT_AI_CONFIG);
-  const loaderRef = useRef(loader);
-  loaderRef.current = loader;
-  useEffect(() => {
-    let alive = true;
-    void loaderRef
-      .current()
-      .then((cfg) => {
-        if (alive && cfg) setConfig(cfg);
-      })
-      .catch((err) => {
-        console.debug("AI config unavailable, keeping default-off state:", err);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return { config, setConfig };
-}
 
 function useAIModalState(blocked: boolean, onCloseDrawer: () => void) {
   const { config, setConfig } = useAIConfig();

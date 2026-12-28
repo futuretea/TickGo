@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/futuretea/tickgo/internal/client/ai"
 	"github.com/futuretea/tickgo/internal/client/pomodoro"
+	"github.com/futuretea/tickgo/internal/client/secrets"
 	"github.com/futuretea/tickgo/internal/client/store"
 	"github.com/futuretea/tickgo/internal/client/syncer"
 	"github.com/futuretea/tickgo/internal/domain"
@@ -99,9 +100,9 @@ func newServiceHarness(t *testing.T) *serviceHarness {
 
 	shell := &recordingShell{}
 	pomoEng := pomodoro.NewEngine(pomodoro.DefaultConfig(), nil, pomodoro.Callbacks{})
-	secrets := syncer.NewMemorySecrets()
-	syncEng := syncer.New(ctx, clientStore, secrets, syncer.Callbacks{})
-	aiEng := ai.NewEngine(clientStore, secrets, nil)
+	sec := secrets.NewMemorySecrets()
+	syncEng := syncer.New(ctx, clientStore, sec, syncer.Callbacks{})
+	aiEng := ai.NewEngine(clientStore, sec, nil)
 	bundle := NewBundle("0.1.0-test")
 	Attach(bundle, clientStore, shell, pomoEng, syncEng, aiEng)
 
@@ -334,8 +335,8 @@ func TestAIServiceUndoBatchOutcomeConflictAndNoSpuriousSync(t *testing.T) {
 	}
 	defer st.Close()
 
-	secrets := syncer.NewMemorySecrets()
-	aiEng := ai.NewEngine(st, secrets, nil)
+	sec := secrets.NewMemorySecrets()
+	aiEng := ai.NewEngine(st, sec, nil)
 	mutateCalls := 0
 	svc := NewAIService(aiEng, func() { mutateCalls++ })
 

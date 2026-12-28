@@ -34,14 +34,6 @@ const ERROR_PATTERNS: Array<[RegExp, string]> = [
   [/(?:^|[\s:])(?:task|list|tag|subtask|action batch|batch)\b[^\n]*not found|^not found$/i, "目标记录不存在或已被删除"],
 ];
 
-const AI_CONFIG_ERROR_RE =
-  /ai assistant is disabled|keychain|google gemini preset|redirects are blocked|baseUrl|invalid provider preset|model name|model\s+["'`]?[^"'`\n]+["'`]?\s+not found|models endpoint returned http 404|http 40[134]|unauthorized|invalid api key|incorrect api key|authentication|connection refused|no such host|dial tcp/i;
-
-export function isAIConfigError(err: unknown): boolean {
-  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  return AI_CONFIG_ERROR_RE.test(raw);
-}
-
 export function formatUserError(prefix: string, err: unknown): string {
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   const cleaned = raw.trim();

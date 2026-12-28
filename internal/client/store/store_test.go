@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/futuretea/tickgo/internal/domain"
 )
 
 func TestClientStoreMemoryLifecycle(t *testing.T) {
@@ -189,14 +191,15 @@ func TestOpenReadOnlyZeroSideEffectsAndLegacyV2(t *testing.T) {
 	if err != nil || ver != 2 {
 		t.Fatalf("legacy SchemaVersion = (%d, %v), want 2", ver, err)
 	}
-	wsCtx, err := ro.BuildWorkspaceContext(ctx, ContextOptions{Timezone: "UTC"})
+	batches, err := ro.ListActionBatches(ctx, 5)
 	if err != nil {
-		t.Fatalf("BuildWorkspaceContext on legacy v2 ReadOnly DB failed: %v", err)
+		t.Fatalf("ListActionBatches on legacy v2 ReadOnly DB failed: %v", err)
 	}
-	if len(wsCtx.RecentBatches) != 0 {
-		t.Fatalf("expected empty RecentBatches on legacy v2 DB, got %+v", wsCtx.RecentBatches)
+	if len(batches) != 0 {
+		t.Fatalf("expected empty batches on legacy v2 DB, got %+v", batches)
 	}
-	if wsCtx.Unscheduled.Total != 1 {
-		t.Fatalf("expected 1 unscheduled legacy task, got %d", wsCtx.Unscheduled.Total)
+	tasks, err := ro.QueryTasks(ctx, TaskFilter{View: domain.ViewAll, Timezone: "UTC"})
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("expected 1 task on legacy v2 ReadOnly DB, got (%d, %v)", len(tasks), err)
 	}
 }

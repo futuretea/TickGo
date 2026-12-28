@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/futuretea/tickgo/internal/client/secrets"
 	"github.com/futuretea/tickgo/internal/client/store"
 	"github.com/futuretea/tickgo/internal/domain"
 	"github.com/futuretea/tickgo/internal/server/api"
@@ -72,11 +73,11 @@ func TestTwoDeviceOfflineSyncConflictsAndRealtimeWakeup(t *testing.T) {
 		t.Fatalf("storeA.CreateSubtask: %v", err)
 	}
 
-	syncA := New(ctx, storeA, NewMemorySecrets(), Callbacks{})
+	syncA := New(ctx, storeA, secrets.NewMemorySecrets(), Callbacks{})
 	defer syncA.Close()
 
 	appliedOnB := make(chan int, 10)
-	syncB := New(ctx, storeB, NewMemorySecrets(), Callbacks{
+	syncB := New(ctx, storeB, secrets.NewMemorySecrets(), Callbacks{
 		OnDataApplied: func(n int) { appliedOnB <- n },
 	})
 	defer syncB.Close()
@@ -218,11 +219,11 @@ func TestSplitPagePullMinSeqResyncConcurrentRefreshAndTagCollisions(t *testing.T
 	storeC, _ := store.Open(ctx, ":memory:")
 	defer storeC.Close()
 
-	syncA := New(ctx, storeA, NewMemorySecrets(), Callbacks{})
+	syncA := New(ctx, storeA, secrets.NewMemorySecrets(), Callbacks{})
 	defer syncA.Close()
-	syncB := New(ctx, storeB, NewMemorySecrets(), Callbacks{})
+	syncB := New(ctx, storeB, secrets.NewMemorySecrets(), Callbacks{})
 	defer syncB.Close()
-	syncC := New(ctx, storeC, NewMemorySecrets(), Callbacks{})
+	syncC := New(ctx, storeC, secrets.NewMemorySecrets(), Callbacks{})
 	defer syncC.Close()
 
 	if _, err := syncA.Register(ctx, httpSrv.URL, "multi@example.com", "supersecret123"); err != nil {

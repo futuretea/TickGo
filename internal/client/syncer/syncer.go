@@ -44,6 +44,13 @@ type Status struct {
 	InsecureHTTPWarning bool      `json:"insecureHttpWarning"`
 }
 
+// SecretStore abstracts OS credential storage (duck-typed with secrets.KeychainSecrets).
+type SecretStore interface {
+	Get(key string) (string, error)
+	Set(key, value string) error
+	Delete(key string) error
+}
+
 // Callbacks receive notifications when sync status changes or remote updates land locally.
 type Callbacks struct {
 	OnStatusChange func(Status)

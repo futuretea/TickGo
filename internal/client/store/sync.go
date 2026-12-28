@@ -221,3 +221,39 @@ func enqueueFocusSessionsTx(tx *sqlite.Tx) error {
 	}
 	return nil
 }
+
+func enqueueOutboxTx(
+	tx *sqlite.Tx,
+	entityType syncproto.EntityType,
+	entityID string,
+	updatedAtMs int64,
+	updatedByDevice string,
+	deletedAtMs *int64,
+	payload any,
+) error {
+	var payloadJSON any
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("marshal outbox payload: %w", err)
+		}
+		payloadJSON = string(b)
+	}
+	var delArg any
+	if deletedAtMs != nil {
+		delArg = *deletedAtMs
+	}
+	_, err := tx.Execute(
+		`INSERT INTO sync_outbox (
+			entity_type, entity_id, updated_at_ms, updated_by_device,
+			deleted_at_ms, payload_json, created_at_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+			updated_at_ms = excluded.updated_at_ms,
+			updated_by_device = excluded.updated_by_device,
+			deleted_at_ms = excluded.deleted_at_ms,
+			payload_json = excluded.payload_json`,
+		string(entityType), entityID, updatedAtMs, updatedByDevice, delArg, payloadJSON, updatedAtMs,
+	)
+	return err
+}

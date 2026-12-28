@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
 import type { List, Priority, TaskView } from "../../generated/mygo";
 import { PlusIcon } from "../../components/Icons";
-import { formatDueBadge, priorityMeta } from "../../lib/format";
+import { formatDueBadge } from "../../lib/date";
+import { priorityMeta } from "../../lib/taskMeta";
 
 const COMPACT_QUADRANT_OPTIONS: Array<{ value: Priority; label: string }> = [
   { value: 3, label: "I 象限" },

@@ -46,6 +46,98 @@ type SidebarCounts struct {
 	ByTag     map[string]int64 `json:"byTag"`
 }
 
+// FocusSessionRow carries a read-only focus session projection joined with its task title.
+type FocusSessionRow struct {
+	TaskID      *string
+	TaskTitle   string
+	ActualSec   int64
+	StartedAtMs int64
+	Status      domain.FocusStatus
+}
+
+// ListCompletedTasksSince returns non-deleted completed tasks since startMs (capped at 200 rows).
+func (s *Store) ListCompletedTasksSince(ctx context.Context, startMs int64, limit int) ([]domain.Task, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT id, list_id, title, priority, due_at_ms, due_all_day, COALESCE(completed_at_ms, updated_at_ms)
+		FROM tasks
+		WHERE deleted_at_ms IS NULL AND status = 'done' AND COALESCE(completed_at_ms, updated_at_ms) >= ?
+		ORDER BY COALESCE(completed_at_ms, updated_at_ms) DESC, id DESC
+		LIMIT ?
+	`, startMs, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query completed tasks for review: %w", err)
+	}
+	out := make([]domain.Task, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		compMs := asInt64(r[6])
+		out = append(out, domain.Task{
+			ID:            asString(r[0]),
+			ListID:        asStringPtr(r[1]),
+			Title:         asString(r[2]),
+			Status:        domain.StatusDone,
+			Priority:      domain.Priority(asInt64(r[3])),
+			DueAtMs:       asInt64Ptr(r[4]),
+			DueAllDay:     asInt64(r[5]) != 0,
+			CompletedAtMs: &compMs,
+		})
+	}
+	return out, nil
+}
+
+// ListFocusSessionsWithTitleSince returns non-deleted focus sessions with positive duration since startMs.
+func (s *Store) ListFocusSessionsWithTitleSince(ctx context.Context, startMs int64) ([]FocusSessionRow, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT f.task_id, COALESCE(t.title, ''), f.actual_sec, f.started_at_ms, f.status
+		FROM focus_sessions f
+		LEFT JOIN tasks t ON t.id = f.task_id
+		WHERE f.deleted_at_ms IS NULL AND f.started_at_ms >= ? AND f.actual_sec > 0
+		ORDER BY f.started_at_ms DESC
+	`, startMs)
+	if err != nil {
+		return nil, fmt.Errorf("query review focus sessions: %w", err)
+	}
+	out := make([]FocusSessionRow, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, FocusSessionRow{
+			TaskID:      asStringPtr(r[0]),
+			TaskTitle:   asString(r[1]),
+			ActualSec:   asInt64(r[2]),
+			StartedAtMs: asInt64(r[3]),
+			Status:      domain.FocusStatus(asString(r[4])),
+		})
+	}
+	return out, nil
+}
+
+// ListActiveTodoTasks returns non-deleted active todo tasks (excluding done and wont_do).
+func (s *Store) ListActiveTodoTasks(ctx context.Context) ([]domain.Task, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT id, list_id, title, priority, due_at_ms, due_all_day, created_at_ms
+		FROM tasks
+		WHERE deleted_at_ms IS NULL AND status = 'todo'
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query stalled todo tasks: %w", err)
+	}
+	out := make([]domain.Task, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, domain.Task{
+			ID:          asString(r[0]),
+			ListID:      asStringPtr(r[1]),
+			Title:       asString(r[2]),
+			Status:      domain.StatusTodo,
+			Priority:    domain.Priority(asInt64(r[3])),
+			DueAtMs:     asInt64Ptr(r[4]),
+			DueAllDay:   asInt64(r[5]) != 0,
+			CreatedAtMs: asInt64(r[6]),
+		})
+	}
+	return out, nil
+}
+
 // QueryTasks returns hydrated task views matching filter.
 func (s *Store) QueryTasks(ctx context.Context, f TaskFilter) ([]TaskView, error) {
 	nowMs := f.NowMs

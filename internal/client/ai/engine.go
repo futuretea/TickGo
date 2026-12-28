@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/futuretea/tickgo/internal/client/analytics"
 	"github.com/futuretea/tickgo/internal/client/store"
 )
 
@@ -194,7 +195,7 @@ func (e *Engine) ProposeCaptureStream(ctx context.Context, req CaptureRequest, e
 	if err != nil {
 		return AIProposal{}, err
 	}
-	wsCtx, err := e.store.BuildWorkspaceContext(ctx, store.ContextOptions{Timezone: req.Timezone, HorizonDays: 7, MaxPerBucket: 5})
+	wsCtx, err := analytics.BuildWorkspaceContext(ctx, e.store, analytics.ContextOptions{Timezone: req.Timezone, HorizonDays: 7, MaxPerBucket: 5})
 	if err != nil {
 		return AIProposal{}, err
 	}
@@ -220,7 +221,7 @@ func (e *Engine) ProposeScheduleStream(ctx context.Context, req ScheduleRequest,
 	if err != nil {
 		return AIProposal{}, err
 	}
-	wsCtx, err := e.store.BuildWorkspaceContext(ctx, store.ContextOptions{
+	wsCtx, err := analytics.BuildWorkspaceContext(ctx, e.store, analytics.ContextOptions{
 		Timezone:     req.Timezone,
 		HorizonDays:  req.HorizonDays,
 		ListID:       req.ListID,
@@ -259,7 +260,7 @@ func (e *Engine) ProposeBreakdownStream(ctx context.Context, req BreakdownReques
 	if err != nil {
 		return AIProposal{}, err
 	}
-	wsCtx, err := e.store.BuildWorkspaceContext(ctx, store.ContextOptions{Timezone: req.Timezone, HorizonDays: 1, MaxPerBucket: 1})
+	wsCtx, err := analytics.BuildWorkspaceContext(ctx, e.store, analytics.ContextOptions{Timezone: req.Timezone, HorizonDays: 1, MaxPerBucket: 1})
 	if err != nil {
 		return AIProposal{}, err
 	}
@@ -282,7 +283,7 @@ func (e *Engine) GenerateReviewStream(ctx context.Context, req ReviewRequest, em
 	if err != nil {
 		return AIReviewReport{}, err
 	}
-	rev, err := e.store.BuildReviewSummary(ctx, store.ReviewOptions{Timezone: req.Timezone, Days: req.Days})
+	rev, err := analytics.BuildReviewSummary(ctx, e.store, analytics.ReviewOptions{Timezone: req.Timezone, Days: req.Days})
 	if err != nil {
 		return AIReviewReport{}, err
 	}
@@ -433,7 +434,7 @@ func (e *Engine) buildValidatedProposal(
 
 func (e *Engine) decodeReviewReport(
 	ctx context.Context,
-	rev store.ReviewSummary,
+	rev analytics.ReviewSummary,
 	tzName, rawJSON, reasoning string,
 ) (AIReviewReport, error) {
 	var parsed struct {

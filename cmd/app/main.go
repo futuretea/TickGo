@@ -12,6 +12,7 @@ import (
 	"github.com/futuretea/tickgo/internal/client/platform"
 	"github.com/futuretea/tickgo/internal/client/pomodoro"
 	"github.com/futuretea/tickgo/internal/client/reminder"
+	"github.com/futuretea/tickgo/internal/client/secrets"
 	"github.com/futuretea/tickgo/internal/client/service"
 	"github.com/futuretea/tickgo/internal/client/store"
 	"github.com/futuretea/tickgo/internal/client/syncer"
@@ -76,7 +77,7 @@ func startRuntime(services *service.Bundle, dataDirOverride string) *mygo.Window
 	if dataDirOverride != "" {
 		secretPrefix = localStore.DeviceID()
 	}
-	keychainSecrets := syncer.NewKeychainSecrets(secretPrefix)
+	keychainSecrets := secrets.NewKeychainSecrets(secretPrefix)
 	syncEngine := newSyncEngine(appCtx, localStore, keychainSecrets)
 	aiEngine := ai.NewEngine(localStore, keychainSecrets, nil)
 	shell := platform.NewShell()
@@ -119,8 +120,8 @@ func startRuntime(services *service.Bundle, dataDirOverride string) *mygo.Window
 	return mainWin
 }
 
-func newSyncEngine(appCtx context.Context, localStore *store.Store, secrets syncer.SecretStore) *syncer.Engine {
-	return syncer.New(appCtx, localStore, secrets, syncer.Callbacks{
+func newSyncEngine(appCtx context.Context, localStore *store.Store, sec syncer.SecretStore) *syncer.Engine {
+	return syncer.New(appCtx, localStore, sec, syncer.Callbacks{
 		OnStatusChange: func(st syncer.Status) {
 			_ = service.SyncStatusChanged.Broadcast(st)
 		},

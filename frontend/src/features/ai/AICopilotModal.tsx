@@ -7,11 +7,12 @@ import {
   BreakdownTab,
   CaptureTab,
   DisabledOnboarding,
-  ReviewTab,
   ScheduleTab,
 } from "./AIActionTabs";
-import { AIProposalPreview, AIStreamStatusPanel, RecentBatchesStrip } from "./AIProposalPreview";
+import { AIProposalPreview, AIStreamStatusPanel } from "./AIProposalPreview";
 import { AISettingsTab } from "./AISettingsTab";
+import { RecentBatchesStrip } from "./RecentBatchesStrip";
+import { ReviewTab } from "./ReviewTab";
 import { useAICopilotController, type AIClient, type AITab } from "./useAICopilotController";
 
 export type { AIClient, AITab };

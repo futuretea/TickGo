@@ -226,3 +226,58 @@ func persistActionBatchTx(
 	}
 	return batchID, nil
 }
+
+func (s *Store) listRecentBatchesSafe(ctx context.Context, limit int) ([]ActionBatchSummary, error) {
+	exists, err := s.hasTable(ctx, "ai_action_batches")
+	if err != nil || !exists {
+		return []ActionBatchSummary{}, err
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT id, source, summary, op_count, created_at_ms, undone_at_ms
+		FROM ai_action_batches
+		ORDER BY created_at_ms DESC, id DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent action batches: %w", err)
+	}
+	out := make([]ActionBatchSummary, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, ActionBatchSummary{
+			ID:          asString(r[0]),
+			Source:      asString(r[1]),
+			Summary:     asString(r[2]),
+			OpCount:     int(asInt64(r[3])),
+			CreatedAtMs: asInt64(r[4]),
+			UndoneAtMs:  asInt64Ptr(r[5]),
+		})
+	}
+	return out, nil
+}
+
+func (s *Store) hasTable(ctx context.Context, name string) (bool, error) {
+	rows, err := s.db.Query(ctx, `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name)
+	if err != nil {
+		return false, err
+	}
+	return len(rows.Values) > 0, nil
+}
+
+func resolveClock(nowMs int64, tzName string) (int64, string, *time.Location) {
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	loc := domain.ResolveLocation(tzName)
+	resolvedTZ := tzName
+	if strings.TrimSpace(resolvedTZ) == "" {
+		resolvedTZ = loc.String()
+	}
+	return nowMs, resolvedTZ, loc
+}
+
+func clampInt(val, def, minV, maxV int) int {
+	if val <= 0 {
+		return def
+	}
+	return max(minV, min(val, maxV))
+}

@@ -36,6 +36,29 @@ graph:
       to: ["github.com/futuretea/tickgo/internal/server"]
       why: "Client production code must communicate with the sync server only over internal/syncproto."
       hint: "Move shared wire types into internal/syncproto instead of importing internal/server."
+    - name: ai-no-mygo
+      from: ["internal/client/ai/**"]
+      to: ["github.com/egoist/mygo"]
+      why: "Client AI engine must remain decoupled from the mygo GUI/FFI runtime."
+      hint: "Pass a consumer-side SecretStore or StreamSink callback from cmd/app or internal/client/service instead of importing mygo."
+    - name: ai-no-syncer
+      from: ["internal/client/ai/**"]
+      to: ["github.com/futuretea/tickgo/internal/client/syncer"]
+      why: "Client AI engine must stay decoupled from cloud sync engine internals."
+      hint: "Wire shared OS credentials via internal/client/secrets at cmd/app startup and consume narrow SecretStore interfaces."
+    - name: server-no-ai-sdk
+      from: ["cmd/server/**", "internal/server/**"]
+      to: ["charm.land/fantasy"]
+      why: "Self-hosted sync server must stay lightweight without LLM provider SDK dependencies."
+      hint: "Keep all AI provider SDK calls strictly inside internal/client/ai."
+    - name: frontend-no-raw-mygo-runtime
+      from: ["frontend/src/**"]
+      except_from:
+        - "frontend/src/generated/**"
+        - "frontend/src/lib/mygoChannel.ts"
+      to: ["mygo-runtime"]
+      why: "Frontend feature/UI layers must go through generated bindings or lib/mygoChannel.ts instead of importing mygo-runtime directly."
+      hint: "Use frontend/src/generated/mygo.ts or runWithMyGoChannel from frontend/src/lib/mygoChannel.ts."
   layer_stacks:
     - name: frontend-layers
       scope: "frontend/src/**"

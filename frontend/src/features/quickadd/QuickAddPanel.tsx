@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type RefObject } from "rea
 import { TaskService } from "../../generated/mygo";
 import { PlusIcon } from "../../components/Icons";
 import { formatUserError } from "../../lib/errors";
-import { isIMEComposing, localTimezone } from "../../lib/format";
+import { localTimezone } from "../../lib/date";
+import { isIMEComposing } from "../../lib/keyboard";
 import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 
 function useQuickAddPanelWindow(

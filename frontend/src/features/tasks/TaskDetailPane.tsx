@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { List, Priority, Tag, TaskDetail, TaskUpdateInput } from "../../generated/mygo";
 import { CloseIcon, SparklesIcon, TimerIcon, TrashIcon } from "../../components/Icons";
-import { isIMEComposing, PRIORITY_LIST } from "../../lib/format";
+import { isIMEComposing } from "../../lib/keyboard";
+import { PRIORITY_LIST } from "../../lib/taskMeta";
 import { ScheduleRecurrenceSection } from "./ScheduleRecurrenceSection";
 import { SubtaskSection } from "./SubtaskSection";
 import { TagPickerSection } from "./TagPickerSection";

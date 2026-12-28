@@ -3,14 +3,16 @@ import type { TaskDetail, TaskUpdateInput } from "../../generated/mygo";
 import { RepeatIcon } from "../../components/Icons";
 import {
   dateInputToMs,
-  encodeRecurrenceRule,
   endOfDayMs,
-  formatRecurrenceLabel,
   msToDateInput,
   msToDateTimeLocal,
+} from "../../lib/date";
+import {
+  encodeRecurrenceRule,
+  formatRecurrenceLabel,
   parseRecurrenceRule,
   type RecurrenceRuleObj,
-} from "../../lib/format";
+} from "../../lib/recurrence";
 
 interface ScheduleRecurrenceSectionProps {
   detail: TaskDetail;

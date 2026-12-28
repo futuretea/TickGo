@@ -1,5 +1,5 @@
 import type { Status as SyncStatus } from "../../generated/mygo";
-import { formatSyncTimestamp } from "../../lib/format";
+import { formatSyncTimestamp } from "../../lib/date";
 
 interface SyncStatusPanelProps {
   status: SyncStatus;

@@ -1,138 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Channel } from "mygo-runtime";
-import {
-  AIService,
-  type AIProposal,
-  type AIReviewReport,
-  type ActionBatchInput,
-  type ActionBatchSummary,
-  type BatchResult,
-  type BreakdownAdvice,
-  type BreakdownRequest,
-  type CaptureRequest,
-  type ConfigView,
-  type ConnectionTestInput,
-  type ConnectionTestResult,
-  type List,
-  type ListModelsInput,
-  type ModelInfo,
-  type ReviewRequest,
-  type SaveConfigInput,
-  type ScheduleRequest,
-  type StreamEvent,
-  type TaskView,
-  type UndoBatchOutcome,
-  type UndoConflictError,
+import type {
+  AIProposal,
+  AIReviewReport,
+  ActionBatchSummary,
+  ConfigView,
+  ConnectionTestInput,
+  ConnectionTestResult,
+  List,
+  ListModelsInput,
+  ModelInfo,
+  SaveConfigInput,
+  TaskView,
+  UndoConflictError,
 } from "../../generated/mygo";
-import { formatUserError, isAIConfigError } from "../../lib/errors";
-import { localTimezone } from "../../lib/format";
+import { localTimezone } from "../../lib/date";
+import { formatUserError } from "../../lib/errors";
+import {
+  defaultAIClient,
+  EMPTY_STREAM,
+  isAIConfigError,
+  reduceStreamEvent,
+  type AIClient,
+  type AITab,
+  type AppliedFocusReady,
+  type StreamCallback,
+  type StreamProgressState,
+} from "./aiClient";
 
-export type AITab = "capture" | "schedule" | "breakdown" | "review" | "settings";
-
-export interface StreamProgressState {
-  status: string;
-  reasoning: string;
-  toolChars: number;
-}
-
-export interface AppliedFocusReady {
-  taskId: string;
-  taskTitle: string;
-  advice: BreakdownAdvice;
-}
-
-const EMPTY_STREAM: StreamProgressState = {
-  status: "",
-  reasoning: "",
-  toolChars: 0,
-};
-
-const MAX_UI_REASONING_CHARS = 16000;
-
-export type StreamCallback = (ev: StreamEvent) => void;
-
-export interface AIClient {
-  saveConfig: (input: SaveConfigInput) => Promise<ConfigView>;
-  testConnection: (input: ConnectionTestInput, signal?: AbortSignal) => Promise<ConnectionTestResult>;
-  listModels: (input: ListModelsInput, signal?: AbortSignal) => Promise<ModelInfo[]>;
-  proposeCapture: (req: CaptureRequest, signal?: AbortSignal, onEvent?: StreamCallback) => Promise<AIProposal>;
-  proposeSchedule: (req: ScheduleRequest, signal?: AbortSignal, onEvent?: StreamCallback) => Promise<AIProposal>;
-  proposeBreakdown: (req: BreakdownRequest, signal?: AbortSignal, onEvent?: StreamCallback) => Promise<AIProposal>;
-  generateReview: (req: ReviewRequest, signal?: AbortSignal, onEvent?: StreamCallback) => Promise<AIReviewReport>;
-  applyProposal: (plan: ActionBatchInput) => Promise<BatchResult>;
-  undoBatch: (batchId: string, force: boolean) => Promise<UndoBatchOutcome>;
-  listRecentBatches: (limit: number) => Promise<ActionBatchSummary[]>;
-}
-
-async function runWithChannel<Req, Res>(
-  callFn: (req: Req, ch: Channel<StreamEvent>) => Promise<Res>,
-  req: Req,
-  signal?: AbortSignal,
-  onEvent?: StreamCallback
-): Promise<Res> {
-  const ch = new Channel<StreamEvent>((ev) => onEvent?.(ev));
-  const onAbort = () => ch.close();
-  signal?.addEventListener("abort", onAbort, { once: true });
-  try {
-    return await callFn(req, ch);
-  } finally {
-    signal?.removeEventListener("abort", onAbort);
-    ch.close();
-  }
-}
-
-export const defaultAIClient: AIClient = {
-  saveConfig: (input) => AIService.saveConfig(input),
-  testConnection: (input, signal) =>
-    signal ? AIService.testConnection.with({ signal })(input) : AIService.testConnection(input),
-  listModels: (input, signal) =>
-    signal ? AIService.listModels.with({ signal })(input) : AIService.listModels(input),
-  proposeCapture: (req, signal, onEvent) =>
-    runWithChannel(
-      (r, ch) => (signal ? AIService.proposeCapture.with({ signal })(r, ch) : AIService.proposeCapture(r, ch)),
-      req,
-      signal,
-      onEvent
-    ),
-  proposeSchedule: (req, signal, onEvent) =>
-    runWithChannel(
-      (r, ch) => (signal ? AIService.proposeSchedule.with({ signal })(r, ch) : AIService.proposeSchedule(r, ch)),
-      req,
-      signal,
-      onEvent
-    ),
-  proposeBreakdown: (req, signal, onEvent) =>
-    runWithChannel(
-      (r, ch) => (signal ? AIService.proposeBreakdown.with({ signal })(r, ch) : AIService.proposeBreakdown(r, ch)),
-      req,
-      signal,
-      onEvent
-    ),
-  generateReview: (req, signal, onEvent) =>
-    runWithChannel(
-      (r, ch) => (signal ? AIService.generateReview.with({ signal })(r, ch) : AIService.generateReview(r, ch)),
-      req,
-      signal,
-      onEvent
-    ),
-  applyProposal: (plan) => AIService.applyProposal(plan),
-  undoBatch: (batchId, force) => AIService.undoBatch(batchId, force),
-  listRecentBatches: (limit) => AIService.listRecentBatches(limit),
-};
-
-export function reduceStreamEvent(prev: StreamProgressState, ev: StreamEvent): StreamProgressState {
-  if (ev.kind === "status" && ev.delta) {
-    return { ...prev, status: ev.delta };
-  }
-  if (ev.kind === "reasoning" && ev.delta) {
-    const next = prev.reasoning.length < MAX_UI_REASONING_CHARS ? prev.reasoning + ev.delta : prev.reasoning;
-    return { ...prev, status: prev.toolChars > 0 ? prev.status : "正在思考…", reasoning: next };
-  }
-  if (ev.kind === "tool_progress" && typeof ev.chars === "number") {
-    return { ...prev, status: "正在生成结构化计划…", toolChars: ev.chars };
-  }
-  return prev;
-}
+export type { AIClient, AITab, AppliedFocusReady, StreamCallback, StreamProgressState };
+export { defaultAIClient, reduceStreamEvent };
 
 type RunnerKind = "none" | "workflow" | "test" | "models";
 

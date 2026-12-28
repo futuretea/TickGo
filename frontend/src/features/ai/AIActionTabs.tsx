@@ -1,19 +1,13 @@
 import { useId, type FormEvent, type KeyboardEvent, type RefObject } from "react";
-import type { AIProposal, AIReviewReport, List, TaskView } from "../../generated/mygo";
-import { isIMEComposing } from "../../lib/format";
+import type { List, TaskView } from "../../generated/mygo";
+import { isIMEComposing } from "../../lib/keyboard";
 import { summarizeScheduleScope, truncateLabel } from "./aiDisplay";
-import {
-  AIProposalPreview,
-  AppliedFocusReadyCard,
-  ReasoningDisclosure,
-} from "./AIProposalPreview";
-import type { AppliedFocusReady } from "./useAICopilotController";
+import { AppliedFocusReadyCard } from "./AIProposalPreview";
+import type { AppliedFocusReady } from "./aiClient";
 
-export type ActionTabKind = "capture" | "schedule" | "breakdown" | "review";
+export const AI_INPUT_CLS = "tg-input min-h-10 w-full rounded-xl px-3 py-2 text-sm";
 
-const INPUT_CLS = "tg-input min-h-10 w-full rounded-xl px-3 py-2 text-sm";
-
-function ActionButtons({
+export function ActionButtons({
   submitLabel,
   shortcutHint,
   generating,
@@ -142,7 +136,7 @@ export function CaptureTab(props: CaptureTabProps) {
             name="captureListId"
             value={props.listId}
             onChange={(e) => props.onListIdChange(e.target.value)}
-            className={INPUT_CLS}
+            className={AI_INPUT_CLS}
           >
             <option value="">由 AI 自动判断或入收集箱</option>
             {props.lists.map((l) => (
@@ -229,7 +223,7 @@ export function ScheduleTab(props: ScheduleTabProps) {
           <label htmlFor={horizonId} className="block text-xs font-medium text-[var(--text-secondary)]">
             排期视野
           </label>
-          <select id={horizonId} name="scheduleHorizon" value={props.horizonDays} onChange={(e) => props.onHorizonChange(Number(e.target.value))} className={INPUT_CLS}>
+          <select id={horizonId} name="scheduleHorizon" value={props.horizonDays} onChange={(e) => props.onHorizonChange(Number(e.target.value))} className={AI_INPUT_CLS}>
             <option value={3}>未来 3 天</option>
             <option value={7}>未来 7 天</option>
             <option value={14}>未来 14 天</option>
@@ -239,7 +233,7 @@ export function ScheduleTab(props: ScheduleTabProps) {
           <label htmlFor={listSelectId} className="block text-xs font-medium text-[var(--text-secondary)]">
             限定清单（可选）
           </label>
-          <select id={listSelectId} name="scheduleListId" value={props.listId} onChange={(e) => props.onListIdChange(e.target.value)} className={INPUT_CLS}>
+          <select id={listSelectId} name="scheduleListId" value={props.listId} onChange={(e) => props.onListIdChange(e.target.value)} className={AI_INPUT_CLS}>
             <option value="">全部未完成任务</option>
             {props.lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
           </select>
@@ -259,7 +253,7 @@ export function ScheduleTab(props: ScheduleTabProps) {
           onChange={(e) => props.onGoalChange(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && isIMEComposing(e)) e.preventDefault(); }}
           placeholder="例如：优先清理逾期任务，每天不超过 3 项高优工作…"
-          className={INPUT_CLS}
+          className={AI_INPUT_CLS}
         />
       </div>
       <ScheduleScopeFooter summary={summary} generating={props.generating} busy={props.busy} onCancel={props.onCancel} />
@@ -337,7 +331,7 @@ export function BreakdownTab(props: BreakdownTabProps) {
             <label htmlFor={taskSelectId} className="block text-xs font-medium text-[var(--text-secondary)]">
               选择要拆解的任务
             </label>
-            <select ref={props.selectRef} id={taskSelectId} name="breakdownTaskId" value={props.taskId} onChange={(e) => props.onTaskIdChange(e.target.value)} className={INPUT_CLS}>
+            <select ref={props.selectRef} id={taskSelectId} name="breakdownTaskId" value={props.taskId} onChange={(e) => props.onTaskIdChange(e.target.value)} className={AI_INPUT_CLS}>
               <option value="">请选择一个未完成任务</option>
               {choices.map((t) => <option key={t.id} value={t.id}>{truncateLabel(t.title)}</option>)}
             </select>
@@ -355,7 +349,7 @@ export function BreakdownTab(props: BreakdownTabProps) {
               onChange={(e) => props.onExtraContextChange(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && isIMEComposing(e)) e.preventDefault(); }}
               placeholder="例如：拆成可在单次 25 分钟番茄内完成的具体步骤…"
-              className={INPUT_CLS}
+              className={AI_INPUT_CLS}
             />
           </div>
           <ActionButtons submitLabel="生成拆解计划" generating={props.generating} busy={props.busy} disabled={!props.taskId} onCancel={props.onCancel} />
@@ -363,122 +357,6 @@ export function BreakdownTab(props: BreakdownTabProps) {
       )}
       {props.appliedFocusReady && props.onDismissFocusReady && (
         <AppliedFocusReadyCard ready={props.appliedFocusReady} busy={props.busy} onStartFocus={props.onStartFocus} onDismiss={props.onDismissFocusReady} />
-      )}
-    </div>
-  );
-}
-
-function ReviewBulletSection({ title, items }: { title: string; items: string[] }) {
-  if (items.length === 0) return null;
-  return (
-    <div className="space-y-1">
-      <h4 className="text-xs font-semibold text-[var(--text-secondary)]">{title}</h4>
-      <ul className="space-y-1 pl-4 text-xs leading-relaxed text-[var(--text-primary)] list-disc">
-        {items.map((item, idx) => (
-          <li key={`${title}-${idx}`} className="break-words">
-            {item}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-export interface ReviewTabProps {
-  days: number;
-  report: AIReviewReport | null;
-  generating: boolean;
-  busy: boolean;
-  applying: boolean;
-  selectRef?: RefObject<HTMLSelectElement | null>;
-  onDaysChange: (days: number) => void;
-  onGenerate: () => void;
-  onCancel: () => void;
-  onApplySuggested: (proposal: AIProposal) => void;
-  onDiscardSuggested: () => void;
-}
-
-function ReviewReportCard({
-  report,
-  applying,
-  onApplySuggested,
-  onDiscardSuggested,
-}: {
-  report: AIReviewReport;
-  applying: boolean;
-  onApplySuggested: (proposal: AIProposal) => void;
-  onDiscardSuggested: () => void;
-}) {
-  const hasBody =
-    report.highlights.length > 0 || report.procrastinationNotes.length > 0 || report.nextActions.length > 0;
-  return (
-    <div className="space-y-3 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-sm font-semibold text-[var(--text-primary)] break-words">
-          {report.headline || "周期专注复盘"}
-        </h3>
-        <span className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
-          {report.periodStartDate} 至 {report.periodEndDate}
-        </span>
-      </div>
-      {report.reasoning && <ReasoningDisclosure reasoning={report.reasoning} />}
-      {hasBody ? (
-        <>
-          <ReviewBulletSection title="关键进展" items={report.highlights} />
-          <ReviewBulletSection title="拖延与积压观察" items={report.procrastinationNotes} />
-          <ReviewBulletSection title="下一步建议" items={report.nextActions} />
-        </>
-      ) : (
-        <p className="text-xs text-[var(--text-secondary)]">
-          该周期内暂无更多详细复盘要点，完成任务或开启番茄专注后再来查看变化。
-        </p>
-      )}
-      {report.suggestedProposalNote && (
-        <p className="rounded-lg bg-[var(--status-warning-soft)] px-2.5 py-2 text-xs text-[var(--status-warning-text)] break-words">
-          {report.suggestedProposalNote}
-        </p>
-      )}
-      {report.suggestedProposal && (
-        <AIProposalPreview
-          proposal={report.suggestedProposal}
-          applying={applying}
-          onApply={() => onApplySuggested(report.suggestedProposal!)}
-          onDiscard={onDiscardSuggested}
-        />
-      )}
-    </div>
-  );
-}
-
-export function ReviewTab(props: ReviewTabProps) {
-  const daysId = useId();
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!props.busy) props.onGenerate();
-  };
-
-  return (
-    <div className="space-y-3.5">
-      <form onSubmit={handleSubmit} className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-[160px] flex-1 space-y-1">
-          <label htmlFor={daysId} className="block text-xs font-medium text-[var(--text-secondary)]">
-            复盘周期
-          </label>
-          <select ref={props.selectRef} id={daysId} name="reviewDays" value={props.days} onChange={(e) => props.onDaysChange(Number(e.target.value))} className={INPUT_CLS}>
-            <option value={7}>最近 7 天</option>
-            <option value={14}>最近 14 天</option>
-            <option value={30}>最近 30 天</option>
-          </select>
-        </div>
-        <ActionButtons submitLabel="生成复盘报告" generating={props.generating} busy={props.busy} disabled={false} onCancel={props.onCancel} />
-      </form>
-      {props.report && !props.generating && (
-        <ReviewReportCard
-          report={props.report}
-          applying={props.applying || props.busy}
-          onApplySuggested={props.onApplySuggested}
-          onDiscardSuggested={props.onDiscardSuggested}
-        />
       )}
     </div>
   );

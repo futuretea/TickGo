@@ -1,5 +1,5 @@
 import type { Phase, State } from "../../generated/mygo";
-import { formatClock } from "../../lib/format";
+import { formatClock } from "../../lib/date";
 
 interface TimerRingProps {
   phase: Phase;

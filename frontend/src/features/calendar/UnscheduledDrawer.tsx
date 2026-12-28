@@ -1,6 +1,7 @@
 import type { List, TaskView } from "../../generated/mygo";
 import { CloseIcon } from "../../components/Icons";
-import { formatDueBadge, priorityMeta } from "../../lib/format";
+import { formatDueBadge } from "../../lib/date";
+import { priorityMeta } from "../../lib/taskMeta";
 
 interface UnscheduledDrawerProps {
   open: boolean;

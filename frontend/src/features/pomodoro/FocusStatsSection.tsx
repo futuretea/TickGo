@@ -1,5 +1,5 @@
 import type { FocusStats, TaskView } from "../../generated/mygo";
-import { formatFocusMinutes } from "../../lib/format";
+import { formatFocusMinutes } from "../../lib/date";
 
 interface FocusStatsSectionProps {
   stats: FocusStats | null;

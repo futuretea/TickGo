@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/futuretea/tickgo/internal/client/analytics"
 	"github.com/futuretea/tickgo/internal/client/store"
 )
 
@@ -26,7 +27,7 @@ func escapePromptData(s string) string {
 	return promptTagEscaper.Replace(s)
 }
 
-func buildCapturePrompts(wsCtx store.WorkspaceContext, rawText string, defaultListID *string) (string, string) {
+func buildCapturePrompts(wsCtx analytics.WorkspaceContext, rawText string, defaultListID *string) (string, string) {
 	sys := sharedOpsRules + `
 Use submit_task_proposal with schema:
 {"assistantMessage":"brief explanation","summary":"short batch title","ops":[...]}`
@@ -41,7 +42,7 @@ Use submit_task_proposal with schema:
 	return sys, user
 }
 
-func buildSchedulePrompts(wsCtx store.WorkspaceContext, goal string) (string, string) {
+func buildSchedulePrompts(wsCtx analytics.WorkspaceContext, goal string) (string, string) {
 	sys := sharedOpsRules + `
 Focus on balancing overdue, today, and unscheduled tasks across upcoming days without overloading any single day. Prefer update_task on existing taskIds.
 Use submit_task_proposal with schema:
@@ -65,7 +66,7 @@ Use submit_breakdown_proposal with schema:
 	return sys, user
 }
 
-func buildReviewPrompts(rev store.ReviewSummary) (string, string) {
+func buildReviewPrompts(rev analytics.ReviewSummary) (string, string) {
 	sys := sharedOpsRules + `
 Analyze completed tasks, Pomodoro focus stats, and stalled todo signals. Optionally include safe follow-up ops in suggestedOps (or empty array if none needed).
 Use submit_review_report with schema:

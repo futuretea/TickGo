@@ -47,13 +47,3 @@ type AuthResponse struct {
 	ExpiresAtMs  int64    `json:"expiresAtMs"`
 	User         UserInfo `json:"user"`
 }
-
-// ValidEntityType reports whether t is a supported syncable entity type.
-func ValidEntityType(t EntityType) bool {
-	switch t {
-	case EntityList, EntityTask, EntitySubtask, EntityTag, EntityTaskTag, EntityFocusSession:
-		return true
-	default:
-		return false
-	}
-}

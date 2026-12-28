@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import type { List, TaskView } from "../../generated/mygo";
 import { CloseIcon } from "../../components/Icons";
-import { WEEKDAY_HEADERS, type CalendarCell } from "../../lib/calendar";
-import { priorityMeta } from "../../lib/format";
+import { WEEKDAY_HEADERS, type CalendarCell } from "./calendarModel";
+import { priorityMeta } from "../../lib/taskMeta";
 
 interface MonthGridProps {
   cells: CalendarCell[];

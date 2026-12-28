@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { isIMEComposing } from "../lib/format";
+import { isIMEComposing } from "../lib/keyboard";
 
 interface DialogEntry {
   token: symbol;

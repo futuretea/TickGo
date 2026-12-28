@@ -17,6 +17,7 @@ import type {
   UndoBatchOutcome,
 } from "../../generated/mygo";
 import { AICopilotModal, type AIClient, type AICopilotModalProps } from "./AICopilotModal";
+import { isAIConfigError } from "./aiClient";
 import { formatUndoConflictItem } from "./aiDisplay";
 
 const sampleList: List = {
@@ -888,5 +889,13 @@ describe("AICopilotModal invariants", () => {
       expect(got.reason).toBe(tc.wantReason);
       expect(got.rawId).toBe(tc.item.entityId);
     }
+  });
+
+  test("isAIConfigError identifies AI configuration/model 404 errors without misclassifying domain record misses", () => {
+    expect(isAIConfigError(new Error(`model "qwen3:8b" not found`))).toBe(true);
+    expect(isAIConfigError(new Error("models endpoint returned HTTP 404: 404 page not found"))).toBe(true);
+    expect(isAIConfigError(new Error("task not found"))).toBe(false);
+    expect(isAIConfigError(new Error('op[0] (update_task): task "0195" not found'))).toBe(false);
+    expect(isAIConfigError(new Error("action batch not found"))).toBe(false);
   });
 });

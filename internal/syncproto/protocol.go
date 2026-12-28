@@ -14,6 +14,16 @@ const (
 	EntityFocusSession EntityType = "focus_session"
 )
 
+// ValidEntityType reports whether t is a supported syncable entity type.
+func ValidEntityType(t EntityType) bool {
+	switch t {
+	case EntityList, EntityTask, EntitySubtask, EntityTag, EntityTaskTag, EntityFocusSession:
+		return true
+	default:
+		return false
+	}
+}
+
 // HealthResponse is returned by GET /healthz.
 type HealthResponse struct {
 	Status  string `json:"status"`

@@ -10,7 +10,7 @@ import {
   type TaskUpdateInput,
 } from "../generated/mygo";
 import { formatUserError } from "../lib/errors";
-import { endOfDayMs, formatDueBadge, localTimezone } from "../lib/format";
+import { endOfDayMs, formatDueBadge, localTimezone } from "../lib/date";
 import type { ConfirmRequest, QuickAddContextDefaults } from "../lib/types";
 import type { WorkspaceState } from "./useWorkspace";
 

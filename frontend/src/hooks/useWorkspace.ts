@@ -19,7 +19,7 @@ import {
   type TaskView,
 } from "../generated/mygo";
 import { formatUserError } from "../lib/errors";
-import { localTimezone } from "../lib/format";
+import { localTimezone } from "../lib/date";
 import type { NavMode } from "../lib/types";
 
 export interface WorkspaceState {

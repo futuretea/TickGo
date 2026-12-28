@@ -2,7 +2,9 @@ import { useEffect, useState, type FormEvent } from "react";
 import type { List, Priority, Status as SyncStatus, Tag, TaskView } from "../../generated/mygo";
 import { CheckCircleIcon, CloseIcon, MenuIcon, PlusIcon, RepeatIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
-import { endOfDayMs, formatDueBadge, formatRecurrenceLabel, priorityMeta } from "../../lib/format";
+import { endOfDayMs, formatDueBadge } from "../../lib/date";
+import { formatRecurrenceLabel } from "../../lib/recurrence";
+import { priorityMeta } from "../../lib/taskMeta";
 import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 import type { QuickAddContextDefaults } from "../../lib/types";
 

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { List, Status as SyncStatus, TaskUpdateInput, TaskView } from "../../generated/mygo";
 import { ChevronLeftIcon, ChevronRightIcon, MenuIcon, PlusIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
+import { dateInputToMs, msToDateInput } from "../../lib/date";
+import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 import {
   bucketTasksByDate,
   buildMonthCells,
@@ -14,9 +16,7 @@ import {
   shiftDateKey,
   shiftMonthAnchor,
   toDateKey,
-} from "../../lib/calendar";
-import { dateInputToMs, msToDateInput } from "../../lib/format";
-import { parseQuickAddPreview } from "../../lib/quickaddPreview";
+} from "./calendarModel";
 import { MonthGrid } from "./MonthGrid";
 import { UnscheduledDrawer } from "./UnscheduledDrawer";
 import { WeekGrid } from "./WeekGrid";

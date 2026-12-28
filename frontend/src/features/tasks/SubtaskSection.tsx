@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type { Subtask } from "../../generated/mygo";
 import { CloseIcon, PencilIcon } from "../../components/Icons";
-import { isIMEComposing } from "../../lib/format";
+import { isIMEComposing } from "../../lib/keyboard";
 
 interface SubtaskSectionProps {
   taskId: string;

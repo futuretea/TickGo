@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/futuretea/tickgo/internal/client/analytics"
 	"github.com/futuretea/tickgo/internal/client/store"
 	"github.com/futuretea/tickgo/internal/domain"
 )
@@ -71,11 +72,11 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args json.RawMes
 }
 
 func (s *Server) toolWorkspaceContext(ctx context.Context, args json.RawMessage) (any, error) {
-	var in store.ContextOptions
+	var in analytics.ContextOptions
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
 	}
-	return s.store.BuildWorkspaceContext(ctx, in)
+	return analytics.BuildWorkspaceContext(ctx, s.store, in)
 }
 
 func (s *Server) toolSearchTasks(ctx context.Context, args json.RawMessage) (any, error) {
@@ -143,11 +144,11 @@ func (s *Server) toolGetTask(ctx context.Context, args json.RawMessage) (any, er
 }
 
 func (s *Server) toolReviewSummary(ctx context.Context, args json.RawMessage) (any, error) {
-	var in store.ReviewOptions
+	var in analytics.ReviewOptions
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
 	}
-	return s.store.BuildReviewSummary(ctx, in)
+	return analytics.BuildReviewSummary(ctx, s.store, in)
 }
 
 func (s *Server) toolQuickAdd(ctx context.Context, args json.RawMessage) (any, error) {

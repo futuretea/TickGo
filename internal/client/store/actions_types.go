@@ -114,6 +114,16 @@ type BatchResult struct {
 	Effects []ActionEffect `json:"effects"`
 }
 
+// ActionBatchSummary describes a recorded local AI/CLI batch in history/context views.
+type ActionBatchSummary struct {
+	ID          string `json:"id"`
+	Source      string `json:"source"`
+	Summary     string `json:"summary"`
+	OpCount     int    `json:"opCount"`
+	CreatedAtMs int64  `json:"createdAtMs"`
+	UndoneAtMs  *int64 `json:"undoneAtMs,omitempty"`
+}
+
 // UndoConflictItem identifies a single entity modified after a batch was applied.
 type UndoConflictItem struct {
 	EntityType string `json:"entityType"`

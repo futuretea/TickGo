@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type { List, SidebarCounts } from "../../generated/mygo";
 import { PencilIcon, PlusIcon, TrashIcon } from "../../components/Icons";
-import { LIST_COLORS } from "../../lib/format";
+import { LIST_COLORS } from "../../lib/taskMeta";
 
 interface ListSectionProps {
   lists: List[];

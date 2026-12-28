@@ -1,5 +1,5 @@
 import { useId, type FormEvent } from "react";
-import { checkInsecureRemoteHTTP } from "../../lib/format";
+import { checkInsecureRemoteHTTP } from "../../lib/url";
 
 interface SyncAuthFormProps {
   mode: "login" | "register";

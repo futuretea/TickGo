@@ -1,0 +1,115 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/futuretea/tickgo/internal/domain"
+)
+
+// QuickAddInput carries raw quick-add text, deterministic clock/timezone context,
+// and optional active-view defaults applied when not overridden by inline tokens.
+type QuickAddInput struct {
+	RawText          string
+	NowMs            int64
+	Timezone         string
+	DefaultListID    *string
+	DefaultPriority  domain.Priority
+	DefaultDueAtMs   *int64
+	DefaultDueAllDay bool
+	DefaultTagIDs    []string
+}
+
+// QuickAddTask parses inline quick-add syntax, merges active-view defaults when not overridden
+// by inline tokens, auto-creates referenced tags, and saves the task atomically.
+func (s *Store) QuickAddTask(ctx context.Context, in QuickAddInput) (domain.Task, error) {
+	var created domain.Task
+	err := s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		task, _, err := quickAddTaskTx(tx, s, in)
+		if err != nil {
+			return err
+		}
+		created = task
+		return nil
+	})
+	if err != nil {
+		return domain.Task{}, err
+	}
+	return created, nil
+}
+
+func quickAddTaskTx(tx *sqlite.Tx, s *Store, in QuickAddInput) (domain.Task, []string, error) {
+	nowMs := in.NowMs
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	parsed := domain.ParseQuickAdd(in.RawText, nowMs, in.Timezone)
+	title, err := domain.ValidateTaskTitle(parsed.Title)
+	if err != nil {
+		return domain.Task{}, nil, err
+	}
+	tagIDs, err := resolveQuickAddTagIDsTx(tx, s, in.DefaultTagIDs, parsed.TagNames)
+	if err != nil {
+		return domain.Task{}, nil, err
+	}
+
+	priority := parsed.Priority
+	if priority == domain.PriorityNone && in.DefaultPriority != domain.PriorityNone {
+		priority = in.DefaultPriority
+	}
+	dueAtMs, dueAllDay := parsed.DueAtMs, parsed.DueAllDay
+	if dueAtMs == nil && in.DefaultDueAtMs != nil {
+		dueAtMs, dueAllDay = in.DefaultDueAtMs, in.DefaultDueAllDay
+	}
+
+	now := s.nextTimestampMs()
+	task := domain.Task{
+		ID:          domain.NewIDAt(time.UnixMilli(now)),
+		ListID:      normalizeOptionalStringPtr(in.DefaultListID),
+		Title:       title,
+		Status:      domain.StatusTodo,
+		Priority:    priority,
+		DueAtMs:     dueAtMs,
+		DueAllDay:   dueAllDay,
+		DueTZ:       in.Timezone,
+		SortOrder:   now,
+		CreatedAtMs: now,
+		SyncEnvelope: domain.SyncEnvelope{
+			UpdatedAtMs:     now,
+			UpdatedByDevice: s.deviceID,
+		},
+	}
+	if err := insertTaskTx(tx, task); err != nil {
+		return domain.Task{}, nil, fmt.Errorf("create task: %w", err)
+	}
+	if len(tagIDs) > 0 {
+		if err := setTaskTagsTx(tx, s, task.ID, tagIDs); err != nil {
+			return domain.Task{}, nil, fmt.Errorf("create task tags: %w", err)
+		}
+	}
+	return task, tagIDs, nil
+}
+
+func resolveQuickAddTagIDsTx(tx *sqlite.Tx, s *Store, defaultTagIDs, inlineTagNames []string) ([]string, error) {
+	tagIDs := make([]string, 0, len(defaultTagIDs)+len(inlineTagNames))
+	seen := make(map[string]bool, len(defaultTagIDs)+len(inlineTagNames))
+	for _, id := range defaultTagIDs {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			tagIDs = append(tagIDs, id)
+		}
+	}
+	for _, name := range inlineTagNames {
+		tag, err := createTagTx(tx, s, TagInput{Name: name})
+		if err != nil {
+			return nil, err
+		}
+		if !seen[tag.ID] {
+			seen[tag.ID] = true
+			tagIDs = append(tagIDs, tag.ID)
+		}
+	}
+	return tagIDs, nil
+}

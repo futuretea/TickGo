@@ -13,7 +13,7 @@ import {
   SunIcon,
   TimerIcon,
 } from "../../components/Icons";
-import { syncIconColorClass } from "../../components/MobileSyncButton";
+import { syncIconColorClass } from "../../lib/syncDisplay";
 import type { NavMode } from "../../lib/types";
 import { ListSection } from "./ListSection";
 import { TagSection } from "./TagSection";

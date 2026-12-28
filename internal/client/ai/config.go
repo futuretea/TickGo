@@ -37,7 +37,7 @@ func (p ProviderPreset) Valid() bool {
 	}
 }
 
-// SecretStore abstracts OS credential storage (duck-typed with syncer.KeychainSecrets).
+// SecretStore abstracts OS credential storage (duck-typed with secrets.KeychainSecrets).
 type SecretStore interface {
 	Get(key string) (string, error)
 	Set(key, value string) error

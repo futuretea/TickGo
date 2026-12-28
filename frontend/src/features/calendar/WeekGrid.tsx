@@ -1,6 +1,6 @@
 import type { List, TaskView } from "../../generated/mygo";
-import { WEEKDAY_HEADERS, type CalendarCell } from "../../lib/calendar";
-import { priorityMeta } from "../../lib/format";
+import { WEEKDAY_HEADERS, type CalendarCell } from "./calendarModel";
+import { priorityMeta } from "../../lib/taskMeta";
 
 interface WeekGridProps {
   cells: CalendarCell[];
