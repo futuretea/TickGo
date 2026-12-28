@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Channel } from "mygo-runtime";
 import {
   AIService,
   type AIProposal,
@@ -11,9 +12,12 @@ import {
   type ConfigView,
   type ConnectionTestInput,
   type ConnectionTestResult,
+  type ListModelsInput,
+  type ModelInfo,
   type ReviewRequest,
   type SaveConfigInput,
   type ScheduleRequest,
+  type StreamEvent,
   type UndoBatchOutcome,
   type UndoConflictError,
 } from "../../generated/mygo";
@@ -22,61 +26,160 @@ import { localTimezone } from "../../lib/format";
 
 export type AITab = "capture" | "schedule" | "breakdown" | "review" | "settings";
 
+export interface StreamProgressState {
+  status: string;
+  reasoning: string;
+  toolChars: number;
+  textPreview: string;
+}
+
+const EMPTY_STREAM: StreamProgressState = {
+  status: "",
+  reasoning: "",
+  toolChars: 0,
+  textPreview: "",
+};
+
+const MAX_UI_REASONING_CHARS = 16000;
+
+export type StreamCallback = (ev: StreamEvent) => void;
+
 export interface AIClient {
   saveConfig: (input: SaveConfigInput) => Promise<ConfigView>;
   testConnection: (input: ConnectionTestInput, signal?: AbortSignal) => Promise<ConnectionTestResult>;
-  proposeCapture: (req: CaptureRequest, signal?: AbortSignal) => Promise<AIProposal>;
-  proposeSchedule: (req: ScheduleRequest, signal?: AbortSignal) => Promise<AIProposal>;
-  proposeBreakdown: (req: BreakdownRequest, signal?: AbortSignal) => Promise<AIProposal>;
-  generateReview: (req: ReviewRequest, signal?: AbortSignal) => Promise<AIReviewReport>;
+  listModels: (input: ListModelsInput, signal?: AbortSignal) => Promise<ModelInfo[]>;
+  proposeCapture: (req: CaptureRequest, signal?: AbortSignal, onEvent?: StreamCallback) => Promise<AIProposal>;
+  proposeSchedule: (req: ScheduleRequest, signal?: AbortSignal, onEvent?: StreamCallback) => Promise<AIProposal>;
+  proposeBreakdown: (req: BreakdownRequest, signal?: AbortSignal, onEvent?: StreamCallback) => Promise<AIProposal>;
+  generateReview: (req: ReviewRequest, signal?: AbortSignal, onEvent?: StreamCallback) => Promise<AIReviewReport>;
   applyProposal: (plan: ActionBatchInput) => Promise<BatchResult>;
   undoBatch: (batchId: string, force: boolean) => Promise<UndoBatchOutcome>;
   listRecentBatches: (limit: number) => Promise<ActionBatchSummary[]>;
+}
+
+async function runWithChannel<Req, Res>(
+  callFn: (req: Req, ch: Channel<StreamEvent>) => Promise<Res>,
+  req: Req,
+  signal?: AbortSignal,
+  onEvent?: StreamCallback
+): Promise<Res> {
+  const ch = new Channel<StreamEvent>((ev) => onEvent?.(ev));
+  const onAbort = () => ch.close();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await callFn(req, ch);
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    ch.close();
+  }
 }
 
 export const defaultAIClient: AIClient = {
   saveConfig: (input) => AIService.saveConfig(input),
   testConnection: (input, signal) =>
     signal ? AIService.testConnection.with({ signal })(input) : AIService.testConnection(input),
-  proposeCapture: (req, signal) =>
-    signal ? AIService.proposeCapture.with({ signal })(req) : AIService.proposeCapture(req),
-  proposeSchedule: (req, signal) =>
-    signal ? AIService.proposeSchedule.with({ signal })(req) : AIService.proposeSchedule(req),
-  proposeBreakdown: (req, signal) =>
-    signal ? AIService.proposeBreakdown.with({ signal })(req) : AIService.proposeBreakdown(req),
-  generateReview: (req, signal) =>
-    signal ? AIService.generateReview.with({ signal })(req) : AIService.generateReview(req),
+  listModels: (input, signal) =>
+    signal ? AIService.listModels.with({ signal })(input) : AIService.listModels(input),
+  proposeCapture: (req, signal, onEvent) =>
+    runWithChannel(
+      (r, ch) => (signal ? AIService.proposeCapture.with({ signal })(r, ch) : AIService.proposeCapture(r, ch)),
+      req,
+      signal,
+      onEvent
+    ),
+  proposeSchedule: (req, signal, onEvent) =>
+    runWithChannel(
+      (r, ch) => (signal ? AIService.proposeSchedule.with({ signal })(r, ch) : AIService.proposeSchedule(r, ch)),
+      req,
+      signal,
+      onEvent
+    ),
+  proposeBreakdown: (req, signal, onEvent) =>
+    runWithChannel(
+      (r, ch) => (signal ? AIService.proposeBreakdown.with({ signal })(r, ch) : AIService.proposeBreakdown(r, ch)),
+      req,
+      signal,
+      onEvent
+    ),
+  generateReview: (req, signal, onEvent) =>
+    runWithChannel(
+      (r, ch) => (signal ? AIService.generateReview.with({ signal })(r, ch) : AIService.generateReview(r, ch)),
+      req,
+      signal,
+      onEvent
+    ),
   applyProposal: (plan) => AIService.applyProposal(plan),
   undoBatch: (batchId, force) => AIService.undoBatch(batchId, force),
   listRecentBatches: (limit) => AIService.listRecentBatches(limit),
 };
 
+function reduceStreamEvent(prev: StreamProgressState, ev: StreamEvent): StreamProgressState {
+  if (ev.kind === "status" && ev.delta) {
+    return { ...prev, status: ev.delta };
+  }
+  if (ev.kind === "reasoning" && ev.delta) {
+    const next = prev.reasoning.length < MAX_UI_REASONING_CHARS ? prev.reasoning + ev.delta : prev.reasoning;
+    return { ...prev, status: prev.status || "正在思考…", reasoning: next };
+  }
+  if (ev.kind === "tool_progress" && typeof ev.chars === "number") {
+    return { ...prev, status: "正在生成结构化计划…", toolChars: ev.chars };
+  }
+  if (ev.kind === "text" && ev.delta) {
+    const next = prev.textPreview.length < 4000 ? prev.textPreview + ev.delta : prev.textPreview;
+    return { ...prev, textPreview: next };
+  }
+  return prev;
+}
+
+type RunnerKind = "none" | "workflow" | "test" | "models";
+
 function useCancellableRunner(
   setErr: (msg: string | null) => void,
   setNotice: (msg: string | null) => void
 ) {
-  const [generating, setGenerating] = useState(false);
+  const [activeKind, setActiveKind] = useState<RunnerKind>("none");
+  const [stream, setStream] = useState<StreamProgressState>(EMPTY_STREAM);
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef(0);
+
+  useEffect(
+    () => () => {
+      reqIdRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    },
+    []
+  );
 
   const abort = useCallback(() => {
     reqIdRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
-    setGenerating(false);
+    setActiveKind("none");
+    setStream(EMPTY_STREAM);
   }, []);
 
   const run = useCallback(
-    async <T,>(label: string, fn: (signal: AbortSignal) => Promise<T>, onSuccess: (res: T) => void) => {
+    async <T,>(
+      kind: Exclude<RunnerKind, "none">,
+      label: string,
+      fn: (signal: AbortSignal, onEvent: StreamCallback) => Promise<T>,
+      onSuccess: (res: T) => void
+    ) => {
       abort();
       const controller = new AbortController();
       abortRef.current = controller;
       const reqId = reqIdRef.current;
-      setGenerating(true);
+      setActiveKind(kind);
+      setStream(kind === "workflow" ? { ...EMPTY_STREAM, status: "正在请求模型…" } : EMPTY_STREAM);
       setErr(null);
       setNotice(null);
+      const onEvent: StreamCallback = (ev) => {
+        if (reqId !== reqIdRef.current || controller.signal.aborted) return;
+        setStream((prev) => reduceStreamEvent(prev, ev));
+      };
       try {
-        const res = await fn(controller.signal);
+        const res = await fn(controller.signal, onEvent);
         if (reqId !== reqIdRef.current || controller.signal.aborted) return;
         onSuccess(res);
       } catch (e) {
@@ -85,7 +188,8 @@ function useCancellableRunner(
       } finally {
         if (reqId === reqIdRef.current) {
           abortRef.current = null;
-          setGenerating(false);
+          setActiveKind("none");
+          setStream(EMPTY_STREAM);
         }
       }
     },
@@ -94,10 +198,19 @@ function useCancellableRunner(
 
   const cancel = useCallback(() => {
     abort();
-    setNotice("已取消本次生成，输入草稿已保留。");
+    setNotice("已取消本次请求，输入草稿已保留。");
   }, [abort, setNotice]);
 
-  return { generating, abort, run, cancel };
+  return {
+    generating: activeKind !== "none",
+    streaming: activeKind === "workflow",
+    testing: activeKind === "test",
+    fetchingModels: activeKind === "models",
+    stream,
+    abort,
+    run,
+    cancel,
+  };
 }
 
 function useAIDrafts(initialBreakdownId: string) {
@@ -241,18 +354,21 @@ function createGenerators(
   return {
     generateCapture: () =>
       void runner.run(
+        "workflow",
         "生成混沌捕获计划失败",
-        (sig) =>
+        (sig, onEv) =>
           client.proposeCapture(
             { rawText: drafts.captureText, timezone: tz, listId: drafts.captureListId || undefined },
-            sig
+            sig,
+            onEv
           ),
         setProposal
       ),
     generateSchedule: () =>
       void runner.run(
+        "workflow",
         "生成排期建议失败",
-        (sig) =>
+        (sig, onEv) =>
           client.proposeSchedule(
             {
               horizonDays: drafts.scheduleHorizon,
@@ -260,33 +376,44 @@ function createGenerators(
               listId: drafts.scheduleListId || undefined,
               goal: drafts.scheduleGoal.trim() || undefined,
             },
-            sig
+            sig,
+            onEv
           ),
         setProposal
       ),
     generateBreakdown: () =>
       void runner.run(
+        "workflow",
         "生成拆解计划失败",
-        (sig) =>
+        (sig, onEv) =>
           client.proposeBreakdown(
             {
               taskId: drafts.breakdownTaskId,
               timezone: tz,
               extraContext: drafts.breakdownContext.trim() || undefined,
             },
-            sig
+            sig,
+            onEv
           ),
         setProposal
       ),
     generateReview: () =>
       void runner.run(
+        "workflow",
         "生成复盘报告失败",
-        (sig) => client.generateReview({ days: drafts.reviewDays, timezone: tz }, sig),
+        (sig, onEv) => client.generateReview({ days: drafts.reviewDays, timezone: tz }, sig, onEv),
         setReviewReport
       ),
     testConnection: async (input: ConnectionTestInput) => {
       let result: ConnectionTestResult | null = null;
-      await runner.run("测试连接失败", (sig) => client.testConnection(input, sig), (res) => {
+      await runner.run("test", "测试连接失败", (sig) => client.testConnection(input, sig), (res) => {
+        result = res;
+      });
+      return result;
+    },
+    listModels: async (input: ListModelsInput) => {
+      let result: ModelInfo[] | null = null;
+      await runner.run("models", "拉取模型列表失败", (sig) => client.listModels(input, sig), (res) => {
         result = res;
       });
       return result;

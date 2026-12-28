@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 
+	"github.com/egoist/mygo"
 	"github.com/futuretea/tickgo/internal/client/ai"
 	"github.com/futuretea/tickgo/internal/client/store"
 )
 
-// AIService exposes local-first BYOK/Ollama AI configuration, proposals, confirmed writes, and batch undo to the WebView.
+// AIService exposes local-first multi-provider AI configuration, dynamic model discovery,
+// streaming structured proposals, confirmed writes, and batch undo to the WebView.
 type AIService struct {
 	engine   *ai.Engine
 	onMutate MutationNotifier
@@ -16,6 +18,15 @@ type AIService struct {
 // NewAIService constructs an AIService wrapping an AI engine and mutation notifier.
 func NewAIService(eng *ai.Engine, onMutate MutationNotifier) *AIService {
 	return &AIService{engine: eng, onMutate: onMutate}
+}
+
+func makeStreamSink(ch *mygo.Channel[ai.StreamEvent]) ai.StreamSink {
+	if ch == nil {
+		return nil
+	}
+	return func(ev ai.StreamEvent) {
+		_ = ch.Send(ev)
+	}
 }
 
 // GetConfig returns the non-secret AI configuration view without exposing any API key.
@@ -34,24 +45,29 @@ func (s *AIService) TestConnection(ctx context.Context, in ai.ConnectionTestInpu
 	return s.engine.TestConnection(ctx, in)
 }
 
-// ProposeCapture generates a PreviewActionBatch-validated capture proposal without writing to SQLite.
-func (s *AIService) ProposeCapture(ctx context.Context, req ai.CaptureRequest) (ai.AIProposal, error) {
-	return s.engine.ProposeCapture(ctx, req)
+// ListModels fetches live available models from the selected provider endpoint without cross-origin key leakage.
+func (s *AIService) ListModels(ctx context.Context, in ai.ListModelsInput) ([]ai.ModelInfo, error) {
+	return s.engine.ListModels(ctx, in)
 }
 
-// ProposeSchedule generates a PreviewActionBatch-validated schedule proposal without writing to SQLite.
-func (s *AIService) ProposeSchedule(ctx context.Context, req ai.ScheduleRequest) (ai.AIProposal, error) {
-	return s.engine.ProposeSchedule(ctx, req)
+// ProposeCapture streams reasoning/progress events and returns a PreviewActionBatch-validated capture proposal.
+func (s *AIService) ProposeCapture(ctx context.Context, req ai.CaptureRequest, stream *mygo.Channel[ai.StreamEvent]) (ai.AIProposal, error) {
+	return s.engine.ProposeCaptureStream(ctx, req, makeStreamSink(stream))
 }
 
-// ProposeBreakdown generates a PreviewActionBatch-validated subtask breakdown with Pomodoro guidance.
-func (s *AIService) ProposeBreakdown(ctx context.Context, req ai.BreakdownRequest) (ai.AIProposal, error) {
-	return s.engine.ProposeBreakdown(ctx, req)
+// ProposeSchedule streams reasoning/progress events and returns a validated schedule proposal.
+func (s *AIService) ProposeSchedule(ctx context.Context, req ai.ScheduleRequest, stream *mygo.Channel[ai.StreamEvent]) (ai.AIProposal, error) {
+	return s.engine.ProposeScheduleStream(ctx, req, makeStreamSink(stream))
 }
 
-// GenerateReview creates a rolling completion/focus/procrastination review report with optional action proposal.
-func (s *AIService) GenerateReview(ctx context.Context, req ai.ReviewRequest) (ai.AIReviewReport, error) {
-	return s.engine.GenerateReview(ctx, req)
+// ProposeBreakdown streams reasoning/progress events and returns a subtask breakdown with Pomodoro guidance.
+func (s *AIService) ProposeBreakdown(ctx context.Context, req ai.BreakdownRequest, stream *mygo.Channel[ai.StreamEvent]) (ai.AIProposal, error) {
+	return s.engine.ProposeBreakdownStream(ctx, req, makeStreamSink(stream))
+}
+
+// GenerateReview streams reasoning/progress events and returns a rolling review report with optional proposal.
+func (s *AIService) GenerateReview(ctx context.Context, req ai.ReviewRequest, stream *mygo.Channel[ai.StreamEvent]) (ai.AIReviewReport, error) {
+	return s.engine.GenerateReviewStream(ctx, req, makeStreamSink(stream))
 }
 
 // ApplyProposal atomically commits a user-confirmed proposal and triggers workspace refresh + sync.

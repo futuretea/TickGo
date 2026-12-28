@@ -18,16 +18,19 @@ const (
 type ProviderPreset string
 
 const (
-	PresetOllama   ProviderPreset = "ollama"
-	PresetOpenAI   ProviderPreset = "openai"
-	PresetDeepSeek ProviderPreset = "deepseek"
-	PresetCustom   ProviderPreset = "custom"
+	PresetOllama     ProviderPreset = "ollama"
+	PresetDeepSeek   ProviderPreset = "deepseek"
+	PresetOpenAI     ProviderPreset = "openai"
+	PresetAnthropic  ProviderPreset = "anthropic"
+	PresetGoogle     ProviderPreset = "google"
+	PresetOpenRouter ProviderPreset = "openrouter"
+	PresetCustom     ProviderPreset = "custom"
 )
 
 // Valid reports whether p is a supported provider preset.
 func (p ProviderPreset) Valid() bool {
 	switch p {
-	case PresetOllama, PresetOpenAI, PresetDeepSeek, PresetCustom:
+	case PresetOllama, PresetDeepSeek, PresetOpenAI, PresetAnthropic, PresetGoogle, PresetOpenRouter, PresetCustom:
 		return true
 	default:
 		return false
@@ -77,6 +80,30 @@ type ConnectionTestResult struct {
 	Message   string `json:"message"`
 }
 
+// ListModelsInput queries available models from a saved or draft endpoint without leaking keys across origins.
+type ListModelsInput struct {
+	Preset  ProviderPreset `json:"preset"`
+	BaseURL string         `json:"baseUrl"`
+	APIKey  string         `json:"apiKey,omitempty"`
+}
+
+// ModelInfo describes a single dynamically discovered model from a provider's models endpoint.
+type ModelInfo struct {
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
+	OwnedBy string `json:"ownedBy,omitempty"`
+}
+
+// StreamEvent carries incremental streaming progress, reasoning deltas, or preview text to the frontend.
+type StreamEvent struct {
+	Kind  string `json:"kind"`
+	Delta string `json:"delta,omitempty"`
+	Chars int    `json:"chars,omitempty"`
+}
+
+// StreamSink receives incremental streaming events during AI proposal or review generation.
+type StreamSink func(StreamEvent)
+
 type storedConfig struct {
 	Enabled    bool                      `json:"enabled"`
 	Preset     ProviderPreset            `json:"preset"`
@@ -90,7 +117,7 @@ func defaultStoredConfig() storedConfig {
 		Enabled:    false,
 		Preset:     PresetOllama,
 		BaseURL:    "http://127.0.0.1:11434/v1",
-		Model:      "qwen2.5:7b",
+		Model:      "qwen3:8b",
 		KeyOrigins: map[ProviderPreset]string{},
 	}
 }

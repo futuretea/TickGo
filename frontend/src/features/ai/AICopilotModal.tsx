@@ -9,7 +9,7 @@ import {
   ReviewTab,
   ScheduleTab,
 } from "./AIActionTabs";
-import { AIProposalPreview, RecentBatchesStrip } from "./AIProposalPreview";
+import { AIProposalPreview, AIStreamStatusPanel, RecentBatchesStrip } from "./AIProposalPreview";
 import { AISettingsTab } from "./AISettingsTab";
 import { useAICopilotController, type AIClient, type AITab } from "./useAICopilotController";
 
@@ -223,9 +223,11 @@ function ActivePanel({
       <AISettingsTab
         config={props.config}
         busy={ctrl.busy}
-        testing={ctrl.runner.generating}
+        testing={ctrl.runner.testing}
+        fetchingModels={ctrl.runner.fetchingModels}
         onSave={ctrl.mutations.saveConfig}
         onTest={ctrl.testConnection}
+        onListModels={ctrl.listModels}
         onCancelTest={ctrl.runner.cancel}
       />
     );
@@ -283,7 +285,11 @@ export function AICopilotModal(props: AICopilotModalProps) {
         <ModalStatusBanners err={ctrl.err} notice={ctrl.notice} />
         <ActivePanel props={props} ctrl={ctrl} />
 
-        {showTopProposal && ctrl.proposal && (
+        {ctrl.runner.streaming && ctrl.tab !== "settings" && (
+          <AIStreamStatusPanel stream={ctrl.runner.stream} />
+        )}
+
+        {showTopProposal && ctrl.proposal && !ctrl.runner.generating && (
           <div className="mt-4">
             <AIProposalPreview
               proposal={ctrl.proposal}

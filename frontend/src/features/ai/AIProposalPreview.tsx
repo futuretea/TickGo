@@ -7,6 +7,46 @@ import type {
 } from "../../generated/mygo";
 import { TimerIcon } from "../../components/Icons";
 import { formatSyncTimestamp } from "../../lib/format";
+import type { StreamProgressState } from "./useAICopilotController";
+
+export function ReasoningDisclosure({ reasoning, defaultOpen = false }: { reasoning?: string; defaultOpen?: boolean }) {
+  const trimmed = reasoning?.trim() ?? "";
+  if (!trimmed) return null;
+  return (
+    <details
+      open={defaultOpen}
+      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs"
+    >
+      <summary className="cursor-pointer font-medium text-[var(--text-secondary)] select-none tabular-nums">
+        思考过程（{trimmed.length} 字）
+      </summary>
+      <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-tertiary)]">
+        {trimmed}
+      </pre>
+    </details>
+  );
+}
+
+export function AIStreamStatusPanel({ stream }: { stream: StreamProgressState }) {
+  const statusText =
+    stream.toolChars > 0
+      ? `${stream.status || "正在生成结构化计划…"}（已接收 ${stream.toolChars} 字符）`
+      : stream.status || "正在请求模型…";
+  return (
+    <section
+      aria-label="流式生成进度"
+      role="status"
+      aria-live="polite"
+      className="mt-4 space-y-2.5 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 p-3.5"
+    >
+      <div className="flex items-center gap-2 text-xs font-medium text-[var(--accent-text)] tabular-nums">
+        <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)] motion-safe:animate-pulse" />
+        <span>{statusText}</span>
+      </div>
+      <ReasoningDisclosure reasoning={stream.reasoning} defaultOpen={true} />
+    </section>
+  );
+}
 
 export interface AIProposalPreviewProps {
   proposal: AIProposal;
@@ -123,6 +163,8 @@ export function AIProposalPreview({
           共 {proposal.items.length} 项变更（尚未写入）
         </span>
       </div>
+
+      {proposal.reasoning && <ReasoningDisclosure reasoning={proposal.reasoning} />}
 
       {proposal.breakdownAdvice && (
         <BreakdownAdviceCard

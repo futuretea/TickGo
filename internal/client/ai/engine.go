@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"charm.land/fantasy"
 	"github.com/futuretea/tickgo/internal/client/store"
 )
 
@@ -76,6 +77,7 @@ type AIProposal struct {
 	Kind             string                 `json:"kind"`
 	AssistantMessage string                 `json:"assistantMessage"`
 	Summary          string                 `json:"summary"`
+	Reasoning        string                 `json:"reasoning,omitempty"`
 	Items            []ProposalItemView     `json:"items"`
 	Plan             store.ActionBatchInput `json:"plan"`
 	Preview          store.BatchResult      `json:"preview"`
@@ -87,6 +89,7 @@ type AIReviewReport struct {
 	PeriodStartDate       string      `json:"periodStartDate"`
 	PeriodEndDate         string      `json:"periodEndDate"`
 	Headline              string      `json:"headline"`
+	Reasoning             string      `json:"reasoning,omitempty"`
 	Highlights            []string    `json:"highlights"`
 	ProcrastinationNotes  []string    `json:"procrastinationNotes"`
 	NextActions           []string    `json:"nextActions"`
@@ -101,7 +104,7 @@ type UndoBatchOutcome struct {
 	Conflict *store.UndoConflictError `json:"conflict,omitempty"`
 }
 
-// Engine coordinates AI configuration, OpenAI-compatible HTTP calls, and Slice 1 Store primitives.
+// Engine coordinates AI configuration, charm.land/fantasy provider calls, and Slice 1 Store primitives.
 type Engine struct {
 	store      *store.Store
 	secrets    SecretStore
@@ -117,7 +120,7 @@ func NewEngine(st *store.Store, secrets SecretStore, httpClient *http.Client) *E
 	return &Engine{store: st, secrets: secrets, httpClient: httpClient}
 }
 
-// TestConnection validates endpoint settings and runs a minimal completion ping without leaking keys across origins.
+// TestConnection validates endpoint settings via the selected provider's native SDK without leaking keys across origins.
 func (e *Engine) TestConnection(ctx context.Context, in ConnectionTestInput) (ConnectionTestResult, error) {
 	if !in.Preset.Valid() {
 		return ConnectionTestResult{}, fmt.Errorf("%w: invalid provider preset %q", ErrInvalidAIInput, in.Preset)
@@ -126,8 +129,8 @@ func (e *Engine) TestConnection(ctx context.Context, in ConnectionTestInput) (Co
 	if err != nil {
 		return ConnectionTestResult{}, err
 	}
-	model := strings.TrimSpace(in.Model)
-	if model == "" {
+	modelID := strings.TrimSpace(in.Model)
+	if modelID == "" {
 		return ConnectionTestResult{}, fmt.Errorf("%w: model name cannot be empty", ErrInvalidAIInput)
 	}
 
@@ -144,14 +147,30 @@ func (e *Engine) TestConnection(ctx context.Context, in ConnectionTestInput) (Co
 
 	testCtx, cancel := context.WithTimeout(ctx, connectionTestTimeout)
 	defer cancel()
-	start := time.Now()
-	_, err = e.callChatCompletions(testCtx, normURL, model, apiKey, "Reply ONLY with {\"ok\":true}.", "ping")
+	httpClient := newPinnedHTTPClient(e.httpClient, in.Preset, origin, apiKey, MaxResponseBytes, connectionTestTimeout)
+	model, err := buildLanguageModel(testCtx, in.Preset, normURL, modelID, apiKey, httpClient)
 	if err != nil {
-		return ConnectionTestResult{}, err
+		if errors.Is(err, ErrInvalidAIInput) {
+			return ConnectionTestResult{}, err
+		}
+		return ConnectionTestResult{}, fmt.Errorf("initialize provider: %s", sanitizeErrorMessage(err, apiKey))
+	}
+
+	start := time.Now()
+	maxTok := int64(16)
+	_, err = model.Generate(testCtx, fantasy.Call{
+		Prompt: fantasy.Prompt{
+			fantasy.NewSystemMessage("Reply with ok."),
+			fantasy.NewUserMessage("ping"),
+		},
+		MaxOutputTokens: &maxTok,
+	})
+	if err != nil {
+		return ConnectionTestResult{}, fmt.Errorf("AI connection test failed: %s", sanitizeErrorMessage(err, apiKey))
 	}
 	return ConnectionTestResult{
 		OK:        true,
-		Model:     model,
+		Model:     modelID,
 		LatencyMs: time.Since(start).Milliseconds(),
 		Message:   "连接成功",
 	}, nil
@@ -159,6 +178,11 @@ func (e *Engine) TestConnection(ctx context.Context, in ConnectionTestInput) (Co
 
 // ProposeCapture converts messy text into a PreviewActionBatch-validated proposal without mutating SQLite.
 func (e *Engine) ProposeCapture(ctx context.Context, req CaptureRequest) (AIProposal, error) {
+	return e.ProposeCaptureStream(ctx, req, nil)
+}
+
+// ProposeCaptureStream streams progress/reasoning events while producing a PreviewActionBatch-validated capture proposal.
+func (e *Engine) ProposeCaptureStream(ctx context.Context, req CaptureRequest, emit StreamSink) (AIProposal, error) {
 	rawText := strings.TrimSpace(req.RawText)
 	if rawText == "" {
 		return AIProposal{}, fmt.Errorf("%w: rawText cannot be empty", ErrInvalidAIInput)
@@ -166,7 +190,7 @@ func (e *Engine) ProposeCapture(ctx context.Context, req CaptureRequest) (AIProp
 	if len(rawText) > maxCaptureInputBytes {
 		return AIProposal{}, fmt.Errorf("%w: rawText exceeds %d bytes", ErrInvalidAIInput, maxCaptureInputBytes)
 	}
-	normURL, model, apiKey, err := e.requireEnabledEndpoint(ctx)
+	ep, err := e.requireEnabledEndpoint(ctx)
 	if err != nil {
 		return AIProposal{}, err
 	}
@@ -175,19 +199,24 @@ func (e *Engine) ProposeCapture(ctx context.Context, req CaptureRequest) (AIProp
 		return AIProposal{}, err
 	}
 	sys, user := buildCapturePrompts(wsCtx, rawText, req.ListID)
-	rawReply, err := e.callChatCompletions(ctx, normURL, model, apiKey, sys, user)
+	payload, reasoning, err := e.streamStructuredCall(ctx, ep.preset, ep.normURL, ep.origin, ep.model, ep.apiKey, sys, user, proposalFunctionTool(), emit)
 	if err != nil {
 		return AIProposal{}, err
 	}
-	return e.decodeAndPreviewProposal(ctx, "capture", req.Timezone, rawReply)
+	return e.decodeAndPreviewProposal(ctx, "capture", req.Timezone, payload, reasoning, false)
 }
 
 // ProposeSchedule generates a balanced schedule proposal across overdue, today, and unscheduled tasks.
 func (e *Engine) ProposeSchedule(ctx context.Context, req ScheduleRequest) (AIProposal, error) {
+	return e.ProposeScheduleStream(ctx, req, nil)
+}
+
+// ProposeScheduleStream streams progress/reasoning events while producing a validated schedule proposal.
+func (e *Engine) ProposeScheduleStream(ctx context.Context, req ScheduleRequest, emit StreamSink) (AIProposal, error) {
 	if len(req.Goal) > maxExtraInputBytes {
 		return AIProposal{}, fmt.Errorf("%w: goal exceeds %d bytes", ErrInvalidAIInput, maxExtraInputBytes)
 	}
-	normURL, model, apiKey, err := e.requireEnabledEndpoint(ctx)
+	ep, err := e.requireEnabledEndpoint(ctx)
 	if err != nil {
 		return AIProposal{}, err
 	}
@@ -201,15 +230,20 @@ func (e *Engine) ProposeSchedule(ctx context.Context, req ScheduleRequest) (AIPr
 		return AIProposal{}, err
 	}
 	sys, user := buildSchedulePrompts(wsCtx, req.Goal)
-	rawReply, err := e.callChatCompletions(ctx, normURL, model, apiKey, sys, user)
+	payload, reasoning, err := e.streamStructuredCall(ctx, ep.preset, ep.normURL, ep.origin, ep.model, ep.apiKey, sys, user, proposalFunctionTool(), emit)
 	if err != nil {
 		return AIProposal{}, err
 	}
-	return e.decodeAndPreviewProposal(ctx, "schedule", req.Timezone, rawReply)
+	return e.decodeAndPreviewProposal(ctx, "schedule", req.Timezone, payload, reasoning, false)
 }
 
 // ProposeBreakdown breaks an existing task into actionable subtasks with bounded Pomodoro advice.
 func (e *Engine) ProposeBreakdown(ctx context.Context, req BreakdownRequest) (AIProposal, error) {
+	return e.ProposeBreakdownStream(ctx, req, nil)
+}
+
+// ProposeBreakdownStream streams progress/reasoning events while producing a task breakdown proposal.
+func (e *Engine) ProposeBreakdownStream(ctx context.Context, req BreakdownRequest, emit StreamSink) (AIProposal, error) {
 	taskID := strings.TrimSpace(req.TaskID)
 	if taskID == "" {
 		return AIProposal{}, fmt.Errorf("%w: taskId is required", ErrInvalidAIInput)
@@ -217,7 +251,7 @@ func (e *Engine) ProposeBreakdown(ctx context.Context, req BreakdownRequest) (AI
 	if len(req.ExtraContext) > maxExtraInputBytes {
 		return AIProposal{}, fmt.Errorf("%w: extraContext exceeds %d bytes", ErrInvalidAIInput, maxExtraInputBytes)
 	}
-	normURL, model, apiKey, err := e.requireEnabledEndpoint(ctx)
+	ep, err := e.requireEnabledEndpoint(ctx)
 	if err != nil {
 		return AIProposal{}, err
 	}
@@ -230,16 +264,21 @@ func (e *Engine) ProposeBreakdown(ctx context.Context, req BreakdownRequest) (AI
 		return AIProposal{}, err
 	}
 	sys, user := buildBreakdownPrompts(detail, wsCtx.TodayDate, wsCtx.Timezone, req.ExtraContext)
-	rawReply, err := e.callChatCompletions(ctx, normURL, model, apiKey, sys, user)
+	payload, reasoning, err := e.streamStructuredCall(ctx, ep.preset, ep.normURL, ep.origin, ep.model, ep.apiKey, sys, user, breakdownFunctionTool(), emit)
 	if err != nil {
 		return AIProposal{}, err
 	}
-	return e.decodeAndPreviewBreakdown(ctx, req.Timezone, rawReply)
+	return e.decodeAndPreviewProposal(ctx, "breakdown", req.Timezone, payload, reasoning, true)
 }
 
 // GenerateReview synthesizes a narrative review report plus an optional PreviewActionBatch-validated follow-up proposal.
 func (e *Engine) GenerateReview(ctx context.Context, req ReviewRequest) (AIReviewReport, error) {
-	normURL, model, apiKey, err := e.requireEnabledEndpoint(ctx)
+	return e.GenerateReviewStream(ctx, req, nil)
+}
+
+// GenerateReviewStream streams progress/reasoning events while generating a rolling review report.
+func (e *Engine) GenerateReviewStream(ctx context.Context, req ReviewRequest, emit StreamSink) (AIReviewReport, error) {
+	ep, err := e.requireEnabledEndpoint(ctx)
 	if err != nil {
 		return AIReviewReport{}, err
 	}
@@ -248,11 +287,11 @@ func (e *Engine) GenerateReview(ctx context.Context, req ReviewRequest) (AIRevie
 		return AIReviewReport{}, err
 	}
 	sys, user := buildReviewPrompts(rev)
-	rawReply, err := e.callChatCompletions(ctx, normURL, model, apiKey, sys, user)
+	payload, reasoning, err := e.streamStructuredCall(ctx, ep.preset, ep.normURL, ep.origin, ep.model, ep.apiKey, sys, user, reviewFunctionTool(), emit)
 	if err != nil {
 		return AIReviewReport{}, err
 	}
-	return e.decodeReviewReport(ctx, rev, req.Timezone, rawReply)
+	return e.decodeReviewReport(ctx, rev, req.Timezone, payload, reasoning)
 }
 
 // ApplyProposal commits a previously confirmed plan atomically under source="ai".
@@ -279,28 +318,43 @@ func (e *Engine) ListRecentBatches(ctx context.Context, limit int) ([]store.Acti
 	return e.store.ListActionBatches(ctx, limit)
 }
 
-func (e *Engine) requireEnabledEndpoint(ctx context.Context) (*url.URL, string, string, error) {
+type resolvedEndpoint struct {
+	preset  ProviderPreset
+	normURL *url.URL
+	origin  string
+	model   string
+	apiKey  string
+}
+
+func (e *Engine) requireEnabledEndpoint(ctx context.Context) (resolvedEndpoint, error) {
 	e.cfgMu.Lock()
 	cfg, err := e.loadStoredConfig(ctx)
 	e.cfgMu.Unlock()
 	if err != nil {
-		return nil, "", "", err
+		return resolvedEndpoint{}, err
 	}
 	if !cfg.Enabled {
-		return nil, "", "", ErrAIDisabled
+		return resolvedEndpoint{}, ErrAIDisabled
 	}
 	normURL, origin, err := ValidateBaseURL(cfg.BaseURL)
 	if err != nil {
-		return nil, "", "", err
+		return resolvedEndpoint{}, err
 	}
-	if strings.TrimSpace(cfg.Model) == "" {
-		return nil, "", "", fmt.Errorf("%w: model name is not configured", ErrInvalidAIInput)
+	model := strings.TrimSpace(cfg.Model)
+	if model == "" {
+		return resolvedEndpoint{}, fmt.Errorf("%w: model name is not configured", ErrInvalidAIInput)
 	}
 	apiKey, err := e.resolveAPIKeyForOrigin(cfg, cfg.Preset, origin, "")
 	if err != nil {
-		return nil, "", "", err
+		return resolvedEndpoint{}, err
 	}
-	return normURL, strings.TrimSpace(cfg.Model), apiKey, nil
+	return resolvedEndpoint{
+		preset:  cfg.Preset,
+		normURL: normURL,
+		origin:  origin,
+		model:   model,
+		apiKey:  apiKey,
+	}, nil
 }
 
 type llmProposalJSON struct {
@@ -312,28 +366,21 @@ type llmProposalJSON struct {
 	FocusTip                string           `json:"focusTip"`
 }
 
-func (e *Engine) decodeAndPreviewProposal(ctx context.Context, kind, tzName, rawReply string) (AIProposal, error) {
-	obj, err := extractJSONObject(rawReply)
-	if err != nil {
-		return AIProposal{}, err
-	}
+func (e *Engine) decodeAndPreviewProposal(
+	ctx context.Context,
+	kind, tzName, rawJSON, reasoning string,
+	withBreakdownAdvice bool,
+) (AIProposal, error) {
 	var parsed llmProposalJSON
-	if err := json.Unmarshal([]byte(obj), &parsed); err != nil {
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
 		return AIProposal{}, fmt.Errorf("parse AI proposal JSON: %w", err)
 	}
-	return e.buildValidatedProposal(ctx, kind, tzName, parsed, false)
-}
-
-func (e *Engine) decodeAndPreviewBreakdown(ctx context.Context, tzName, rawReply string) (AIProposal, error) {
-	obj, err := extractJSONObject(rawReply)
+	prop, err := e.buildValidatedProposal(ctx, kind, tzName, parsed, withBreakdownAdvice)
 	if err != nil {
 		return AIProposal{}, err
 	}
-	var parsed llmProposalJSON
-	if err := json.Unmarshal([]byte(obj), &parsed); err != nil {
-		return AIProposal{}, fmt.Errorf("parse AI breakdown JSON: %w", err)
-	}
-	return e.buildValidatedProposal(ctx, "breakdown", tzName, parsed, true)
+	prop.Reasoning = reasoning
+	return prop, nil
 }
 
 func (e *Engine) buildValidatedProposal(
@@ -384,11 +431,11 @@ func (e *Engine) buildValidatedProposal(
 	return prop, nil
 }
 
-func (e *Engine) decodeReviewReport(ctx context.Context, rev store.ReviewSummary, tzName, rawReply string) (AIReviewReport, error) {
-	obj, err := extractJSONObject(rawReply)
-	if err != nil {
-		return AIReviewReport{}, err
-	}
+func (e *Engine) decodeReviewReport(
+	ctx context.Context,
+	rev store.ReviewSummary,
+	tzName, rawJSON, reasoning string,
+) (AIReviewReport, error) {
 	var parsed struct {
 		Headline             string           `json:"headline"`
 		Highlights           []string         `json:"highlights"`
@@ -397,13 +444,14 @@ func (e *Engine) decodeReviewReport(ctx context.Context, rev store.ReviewSummary
 		SuggestedSummary     string           `json:"suggestedSummary"`
 		SuggestedOps         []store.ActionOp `json:"suggestedOps"`
 	}
-	if err := json.Unmarshal([]byte(obj), &parsed); err != nil {
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
 		return AIReviewReport{}, fmt.Errorf("parse AI review JSON: %w", err)
 	}
 	report := AIReviewReport{
 		PeriodStartDate:      rev.PeriodStartDate,
 		PeriodEndDate:        rev.PeriodEndDate,
 		Headline:             strings.TrimSpace(parsed.Headline),
+		Reasoning:            reasoning,
 		Highlights:           nonNilStrings(parsed.Highlights),
 		ProcrastinationNotes: nonNilStrings(parsed.ProcrastinationNotes),
 		NextActions:          nonNilStrings(parsed.NextActions),

@@ -1,6 +1,6 @@
 import { useId } from "react";
 import type { AIProposal, AIReviewReport, List, TaskView } from "../../generated/mygo";
-import { AIProposalPreview } from "./AIProposalPreview";
+import { AIProposalPreview, ReasoningDisclosure } from "./AIProposalPreview";
 
 export type ActionTabKind = "capture" | "schedule" | "breakdown" | "review";
 
@@ -333,6 +333,7 @@ export function ReviewTab(props: ReviewTabProps) {
               {props.report.periodStartDate} 至 {props.report.periodEndDate}
             </span>
           </div>
+          {props.report.reasoning && <ReasoningDisclosure reasoning={props.report.reasoning} />}
           <ReviewBulletSection title="关键进展" items={props.report.highlights} />
           <ReviewBulletSection title="拖延与积压观察" items={props.report.procrastinationNotes} />
           <ReviewBulletSection title="下一步建议" items={props.report.nextActions} />

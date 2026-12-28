@@ -78,10 +78,29 @@ func mockOpenAIServer(t *testing.T, handler func(w http.ResponseWriter, r *http.
 func writeChatJSON(w http.ResponseWriter, content string) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"choices": []map[string]any{
-			{"message": map[string]any{"role": "assistant", "content": content}},
-		},
+		"id":      "chatcmpl-test",
+		"object":  "chat.completion",
+		"choices": []map[string]any{{"index": 0, "message": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"}},
 	})
+}
+
+func writeChatSSE(w http.ResponseWriter, content string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	chunk, _ := json.Marshal(map[string]any{
+		"id":     "chatcmpl-sse",
+		"object": "chat.completion.chunk",
+		"choices": []map[string]any{{
+			"index": 0,
+			"delta": map[string]any{"role": "assistant", "content": content},
+		}},
+	})
+	doneChunk, _ := json.Marshal(map[string]any{
+		"id":      "chatcmpl-sse",
+		"object":  "chat.completion.chunk",
+		"choices": []map[string]any{{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}},
+	})
+	_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", chunk, doneChunk)
 }
 
 func TestAIConfigIsolationWriteOrderAndRedaction(t *testing.T) {
@@ -313,7 +332,7 @@ func TestAIEnginePreviewIsolationFieldDiffAndDeleteBlock(t *testing.T) {
 
 	var nextReply atomic.Value
 	srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
-		writeChatJSON(w, nextReply.Load().(string))
+		writeChatSSE(w, nextReply.Load().(string))
 	})
 	eng := NewEngine(st, sec, nil)
 	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
@@ -470,7 +489,7 @@ func TestDiffViewCoversAllMutableActionOpFields(t *testing.T) {
 	}`, existing.ID, urgentTag.ID, urgentTag.ID, workList.ID)
 
 	srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
-		writeChatJSON(w, reply)
+		writeChatSSE(w, reply)
 	})
 	eng := NewEngine(st, sec, nil)
 	if _, err := eng.SaveConfig(ctx, SaveConfigInput{

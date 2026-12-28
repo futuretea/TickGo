@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import type {
   AIProposal,
   ActionBatchSummary,
@@ -7,6 +7,7 @@ import type {
   CaptureRequest,
   ConfigView,
   List,
+  StreamEvent,
   TaskView,
   UndoBatchOutcome,
 } from "../../generated/mygo";
@@ -143,10 +144,14 @@ function createMockClient(overrides: Partial<AIClient> = {}): AIClient {
     })),
     testConnection: mock(async () => ({
       ok: true,
-      model: "qwen2.5:7b",
+      model: "qwen3:8b",
       latencyMs: 42,
       message: "ok",
     })),
+    listModels: mock(async () => [
+      { id: "deepseek-flash", ownedBy: "deepseek" },
+      { id: "deepseek-v4-pro", ownedBy: "deepseek" },
+    ]),
     proposeCapture: mock(async () => sampleCaptureProposal),
     proposeSchedule: mock(async () => sampleCaptureProposal),
     proposeBreakdown: mock(async () => sampleBreakdownProposal),
@@ -437,5 +442,93 @@ describe("AICopilotModal invariants", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test("supports modern provider presets, dynamic /models discovery picker, and live streaming reasoning disclosure", async () => {
+    let finishStream!: (proposal: AIProposal) => void;
+    let streamCb: ((ev: StreamEvent) => void) | undefined;
+
+    const client = createMockClient({
+      proposeCapture: mock(
+        (_req: CaptureRequest, _signal?: AbortSignal, onEvent?: (ev: StreamEvent) => void) => {
+          streamCb = onEvent;
+          return new Promise<AIProposal>((resolve) => {
+            finishStream = resolve;
+          });
+        }
+      ),
+    });
+
+    const { view } = renderModal({ client, initialTab: "settings" });
+
+    // 1) Modern provider presets (DeepSeek, Anthropic, Google Gemini, OpenRouter) + dynamic /models discovery
+    expect(view.getByRole("button", { name: "Anthropic" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Google Gemini" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "OpenRouter" })).toBeTruthy();
+
+    fireEvent.click(view.getByRole("button", { name: "DeepSeek" }));
+    const urlInput = view.getByLabelText("接口 Base URL") as HTMLInputElement;
+    const modelInput = view.getByLabelText("模型名称") as HTMLInputElement;
+    expect(urlInput.value).toBe("https://api.deepseek.com");
+    expect(modelInput.value).toBe("deepseek-flash");
+
+    fireEvent.click(view.getByRole("button", { name: "拉取模型" }));
+    await waitFor(() => {
+      expect(client.listModels).toHaveBeenCalledTimes(1);
+      expect(view.getByLabelText("选择已拉取模型")).toBeTruthy();
+    });
+    fireEvent.change(view.getByLabelText("选择已拉取模型"), { target: { value: "deepseek-v4-pro" } });
+    expect(modelInput.value).toBe("deepseek-v4-pro");
+
+    // 2) Live streaming reasoning & tool progress during capture, plus collapsible reasoning after completion
+    fireEvent.click(view.getByRole("tab", { name: "混沌捕获" }));
+    fireEvent.change(view.getByLabelText("混沌捕获输入"), { target: { value: "整理本周发布计划" } });
+    fireEvent.click(view.getByRole("button", { name: "生成变更计划" }));
+
+    await waitFor(() => expect(streamCb).toBeDefined());
+    await act(async () => {
+      streamCb?.({ kind: "reasoning", delta: "正在拆解任务优先级和截止日期…" });
+      streamCb?.({ kind: "tool_progress", chars: 256 });
+    });
+    await waitFor(() => {
+      expect(view.getByText(/正在拆解任务优先级和截止日期/)).toBeTruthy();
+      expect(view.getByText(/256 字符/)).toBeTruthy();
+    });
+
+    await act(async () => {
+      finishStream({ ...sampleCaptureProposal, reasoning: "完整推理摘要：按重要紧急排序。" });
+    });
+    await waitFor(() => {
+      expect(view.getByText("提交发版检查清单")).toBeTruthy();
+      expect(view.getByText(/完整推理摘要：按重要紧急排序/)).toBeTruthy();
+    });
+  });
+
+  test("shows empty-models feedback and clears saved-key indicator when editing Base URL origin", async () => {
+    const client = createMockClient({
+      listModels: mock(async () => []),
+    });
+    const { view } = renderModal({
+      client,
+      initialTab: "settings",
+      config: {
+        enabled: true,
+        preset: "deepseek",
+        baseUrl: "https://api.deepseek.com",
+        model: "deepseek-flash",
+        hasApiKey: true,
+      },
+    });
+
+    expect(view.getByText("已保存在系统钥匙串")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "拉取模型" }));
+    await waitFor(() => expect(view.getByText(/未发现可用模型/)).toBeTruthy());
+
+    // Changing Base URL to a different origin hides saved-key indicator and clears stale empty-models notice
+    fireEvent.change(view.getByLabelText("接口 Base URL"), {
+      target: { value: "https://proxy.example.com/v1" },
+    });
+    expect(view.queryByText("已保存在系统钥匙串")).toBeNull();
+    expect(view.queryByText(/未发现可用模型/)).toBeNull();
   });
 });
