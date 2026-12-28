@@ -16,15 +16,15 @@ permissions:
 
 jobs:
   go:
-    name: Go Test, Vet & Build
+    name: Go Test, Vet, Bindings & Build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -35,11 +35,22 @@ jobs:
       - name: Run Go race tests
         run: go test -race -count=1 ./...
 
+      - name: Verify generated TypeScript bindings have zero drift
+        run: |
+          go build -o "${RUNNER_TEMP}/tickgo-gen" ./cmd/app
+          MYGO_GENERATE="${RUNNER_TEMP}/mygo.ts" "${RUNNER_TEMP}/tickgo-gen"
+          diff -u frontend/src/generated/mygo.ts "${RUNNER_TEMP}/mygo.ts"
+
       - name: Verify Go packages and headless binaries build
         run: |
+          set -euo pipefail
           go build ./...
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o build/tickgo-server ./cmd/server
+          file build/tickgo-server | grep -qi "statically linked"
           go build -ldflags="-s -w" -o build/tickgo ./cmd/tickgo
+          ./build/tickgo --help >/dev/null
+          ./build/tickgo --db "${RUNNER_TEMP}/ci-smoke.db" doctor --json | grep -q '"sqliteDriverReady": true'
+          test ! -e "${RUNNER_TEMP}/ci-smoke.db"
 
   frontend:
     name: Frontend Typecheck, Tests & Build
@@ -47,7 +58,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -75,11 +86,11 @@ jobs:
       TEA_GUARD_SHA256: "9710b80ad77c35e262cdf56e26cc20f7d760ca0b5a71c345cd0ec35d2897ef43"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Restore cached tea-guard binary
         id: cache-tea-guard
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/share/tea-guard-ci
           key: tea-guard-v${{ env.TEA_GUARD_VERSION }}-linux-x64-${{ env.TEA_GUARD_SHA256 }}
@@ -117,3 +128,4 @@ jobs:
           tea-guard report --format agent | tee "${RUNNER_TEMP}/tea-guard-report.log"
           grep -q "dir_cycles=0" "${RUNNER_TEMP}/tea-guard-report.log"
           grep -q "IGNORES total=0" "${RUNNER_TEMP}/tea-guard-report.log"
+          ! grep -q "^ZOMBIE " "${RUNNER_TEMP}/tea-guard-report.log"
