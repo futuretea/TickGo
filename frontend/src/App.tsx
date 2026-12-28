@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
-import { PomodoroService, type List, type Tag } from "./generated/mygo";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AIService, PomodoroService, type ConfigView, type List, type Tag } from "./generated/mygo";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { PlusIcon } from "./components/Icons";
 import { MobileNav } from "./components/MobileNav";
 import { ToastBanner } from "./components/ToastBanner";
+import { AICopilotModal, type AITab } from "./features/ai/AICopilotModal";
 import { CalendarView } from "./features/calendar/CalendarView";
 import { PomodoroView } from "./features/pomodoro/PomodoroView";
 import { QuadrantView } from "./features/quadrant/QuadrantView";
@@ -16,7 +17,97 @@ import { TaskListPane } from "./features/tasks/TaskListPane";
 import { useDialogA11y } from "./hooks/useDialogA11y";
 import { useWorkspace, type WorkspaceState } from "./hooks/useWorkspace";
 import { useWorkspaceMutations } from "./hooks/useWorkspaceMutations";
+import { isIMEComposing } from "./lib/format";
 import type { ConfirmRequest, NavMode } from "./lib/types";
+
+const DEFAULT_AI_CONFIG: ConfigView = {
+  enabled: false,
+  preset: "ollama",
+  baseUrl: "http://127.0.0.1:11434/v1",
+  model: "qwen2.5:7b",
+  hasApiKey: false,
+};
+
+export function shouldHandleAIShortcut(
+  e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "key" | "isComposing" | "keyCode">,
+  blocked: boolean
+): boolean {
+  if (blocked || isIMEComposing(e)) return false;
+  if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return false;
+  return e.key.toLowerCase() === "j";
+}
+
+const defaultLoadAIConfig = () => AIService.getConfig();
+
+export function useAIConfig(loader: () => Promise<ConfigView> = defaultLoadAIConfig) {
+  const [config, setConfig] = useState<ConfigView>(DEFAULT_AI_CONFIG);
+  const loaderRef = useRef(loader);
+  loaderRef.current = loader;
+  useEffect(() => {
+    let alive = true;
+    void loaderRef
+      .current()
+      .then((cfg) => {
+        if (alive && cfg) setConfig(cfg);
+      })
+      .catch((err) => {
+        console.debug("AI config unavailable, keeping default-off state:", err);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return { config, setConfig };
+}
+
+function useAIModalState(blocked: boolean, onCloseDrawer: () => void) {
+  const { config, setConfig } = useAIConfig();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [initialTab, setInitialTab] = useState<AITab | undefined>(undefined);
+  const [breakdownTask, setBreakdownTask] = useState<{ id: string; title: string } | null>(null);
+
+  const openDefault = useCallback(() => {
+    setBreakdownTask(null);
+    setInitialTab(undefined);
+    setOpen(true);
+  }, []);
+
+  const openBreakdown = useCallback((id: string, title: string) => {
+    setBreakdownTask({ id, title });
+    setInitialTab("breakdown");
+    setOpen(true);
+  }, []);
+
+  const close = useCallback(() => setOpen(false), []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!shouldHandleAIShortcut(e, blocked || busy)) return;
+      e.preventDefault();
+      if (open) {
+        setOpen(false);
+      } else {
+        onCloseDrawer();
+        openDefault();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [blocked, busy, open, onCloseDrawer, openDefault]);
+
+  return {
+    config,
+    setConfig,
+    open,
+    initialTab,
+    breakdownTask,
+    setBusy,
+    openDefault,
+    openBreakdown,
+    close,
+  };
+}
 
 const VIEW_HEADERS: Record<string, { title: string; subtitle: string }> = {
   today: { title: "今天", subtitle: "今日到期与已过期任务" },
@@ -257,6 +348,7 @@ function DetailPaneHost({
 interface WorkspaceOverlaysProps {
   ws: WorkspaceState;
   mut: ReturnType<typeof useWorkspaceMutations>;
+  ai: ReturnType<typeof useAIModalState>;
   viewTitle: string;
   showFab: boolean;
   drawerOpen: boolean;
@@ -274,10 +366,20 @@ interface WorkspaceOverlaysProps {
 }
 
 function WorkspaceOverlays(props: WorkspaceOverlaysProps) {
-  const { ws, mut } = props;
+  const { ws, mut, ai } = props;
   const goNav = (mode: NavMode) => {
     props.onCloseDrawer();
     ws.setNavMode(mode);
+  };
+  const handleAIApplied = (message: string) => {
+    ws.showToast(message);
+    ws.scheduleRefresh();
+    if (ws.selectedTaskIdRef.current) void ws.refreshDetailIfSelected(ws.selectedTaskIdRef.current);
+  };
+  const handleAIStartFocus = async (taskId: string, minutes: number) => {
+    await mut.runPomodoroAction("启动番茄专注失败", () => PomodoroService.startFocus(taskId, minutes));
+    ai.close();
+    ws.setNavMode({ kind: "pomodoro" });
   };
   return (
     <>
@@ -289,6 +391,7 @@ function WorkspaceOverlays(props: WorkspaceOverlaysProps) {
       <MobileNav navMode={ws.navMode} mobileDrawerOpen={props.drawerOpen} pomodoro={ws.pomodoro} onSelectToday={() => goNav({ kind: "tasks", view: "today" })} onSelectCalendar={() => goNav({ kind: "calendar" })} onOpenDrawer={props.onOpenDrawer} onSelectQuadrant={() => goNav({ kind: "quadrant" })} onSelectPomodoro={() => goNav({ kind: "pomodoro" })} />
       <MobileQuickAddSheet open={props.quickAddOpen} contextLabel={props.viewTitle || "收集箱"} onClose={props.onCloseQuickAdd} onQuickAdd={(raw) => mut.quickAddTask(raw)} />
       <SyncModal open={props.syncOpen} status={ws.syncStatus} onClose={props.onCloseSync} onLogin={mut.syncLogin} onRegister={mut.syncRegister} onSyncNow={mut.syncNow} onLogout={mut.syncLogout} />
+      <AICopilotModal open={ai.open} config={ai.config} lists={ws.lists} tasks={ws.allActiveTasks} initialTab={ai.initialTab} initialBreakdownTask={ai.breakdownTask} onClose={ai.close} onConfigChange={ai.setConfig} onApplied={handleAIApplied} onStartFocus={handleAIStartFocus} onBusyChange={ai.setBusy} />
       <ConfirmDialog request={props.confirmReq} busy={props.confirmBusy} onCancel={props.onCancelConfirm} onConfirm={props.onConfirmAction} />
       <ToastBanner error={ws.error} toast={ws.toast} onDismissError={() => ws.setError(null)} onRetry={ws.errorRetryable ? () => void ws.refreshNow() : undefined} onDismissToast={ws.dismissToast} />
     </>
@@ -298,11 +401,15 @@ function WorkspaceOverlays(props: WorkspaceOverlaysProps) {
 function WorkspaceSidebar({
   ws,
   mut,
+  aiEnabled,
+  onOpenAI,
   onOpenSync,
   onCloseMobile,
 }: {
   ws: WorkspaceState;
   mut: ReturnType<typeof useWorkspaceMutations>;
+  aiEnabled: boolean;
+  onOpenAI: () => void;
   onOpenSync: () => void;
   onCloseMobile?: () => void;
 }) {
@@ -318,6 +425,8 @@ function WorkspaceSidebar({
       pomodoro={ws.pomodoro}
       syncStatus={ws.syncStatus}
       onOpenSync={onOpenSync}
+      aiEnabled={aiEnabled}
+      onOpenAI={onOpenAI}
       onCreateList={mut.createList}
       onUpdateList={mut.updateList}
       onRequestDeleteList={mut.deleteListConfirmed}
@@ -338,6 +447,9 @@ function MainWorkspace() {
   const [syncOpen, setSyncOpen] = useState(false);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  const ai = useAIModalState(syncOpen || quickAddOpen || confirmReq !== null, closeDrawer);
 
   const mut = useWorkspaceMutations(ws, setConfirmReq);
   const viewHeader = computeViewHeader(ws.navMode, ws.searchQuery, ws.lists, ws.tags);
@@ -375,22 +487,22 @@ function MainWorkspace() {
       </a>
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="hidden h-full md:flex">
-          <WorkspaceSidebar ws={ws} mut={mut} onOpenSync={() => setSyncOpen(true)} />
+          <WorkspaceSidebar ws={ws} mut={mut} aiEnabled={ai.config.enabled} onOpenAI={ai.openDefault} onOpenSync={() => setSyncOpen(true)} />
         </div>
-        <MobileDrawerDialog open={drawerOpen} onClose={() => setDrawerOpen(false)}>
-          <WorkspaceSidebar ws={ws} mut={mut} onOpenSync={() => setSyncOpen(true)} onCloseMobile={() => setDrawerOpen(false)} />
+        <MobileDrawerDialog open={drawerOpen} onClose={closeDrawer}>
+          <WorkspaceSidebar ws={ws} mut={mut} aiEnabled={ai.config.enabled} onOpenAI={ai.openDefault} onOpenSync={() => setSyncOpen(true)} onCloseMobile={closeDrawer} />
         </MobileDrawerDialog>
         <main id="main-content" className="flex min-w-0 flex-1 overflow-hidden">
           <WorkspaceMainContent ws={ws} mut={mut} viewHeader={viewHeader} onOpenDrawer={() => setDrawerOpen(true)} onOpenSync={() => setSyncOpen(true)} />
         </main>
         <DetailPaneHost showDetailPane={showDetailPane} isCompact={isCompact} hasDetail={hasDetail} onClose={() => ws.selectTask(null)}>
-          <TaskDetailPane detail={ws.detail} lists={ws.lists} tags={ws.tags} onClose={() => ws.selectTask(null)} onUpdateTask={mut.updateTask} onToggleComplete={mut.toggleComplete} onRequestDeleteTask={mut.deleteTaskConfirmed} onSetTags={mut.setTaskTags} onCreateTag={mut.createTag} onCreateSubtask={mut.createSubtask} onToggleSubtask={mut.toggleSubtask} onUpdateSubtaskTitle={mut.updateSubtaskTitle} onRequestDeleteSubtask={mut.deleteSubtaskConfirmed} onStartFocus={(id) => mut.startFocusForTask(id)} />
+          <TaskDetailPane detail={ws.detail} lists={ws.lists} tags={ws.tags} aiEnabled={ai.config.enabled} onBreakdownTask={ai.openBreakdown} onClose={() => ws.selectTask(null)} onUpdateTask={mut.updateTask} onToggleComplete={mut.toggleComplete} onRequestDeleteTask={mut.deleteTaskConfirmed} onSetTags={mut.setTaskTags} onCreateTag={mut.createTag} onCreateSubtask={mut.createSubtask} onToggleSubtask={mut.toggleSubtask} onUpdateSubtaskTitle={mut.updateSubtaskTitle} onRequestDeleteSubtask={mut.deleteSubtaskConfirmed} onStartFocus={(id) => mut.startFocusForTask(id)} />
         </DetailPaneHost>
       </div>
       <WorkspaceOverlays
-        ws={ws} mut={mut} viewTitle={viewHeader.title} showFab={canQuickAddInView && !(isCompact && hasDetail)}
+        ws={ws} mut={mut} ai={ai} viewTitle={viewHeader.title} showFab={canQuickAddInView && !(isCompact && hasDetail)}
         drawerOpen={drawerOpen} quickAddOpen={quickAddOpen} syncOpen={syncOpen} confirmReq={confirmReq} confirmBusy={confirmBusy}
-        onOpenDrawer={() => setDrawerOpen(true)} onCloseDrawer={() => setDrawerOpen(false)}
+        onOpenDrawer={() => setDrawerOpen(true)} onCloseDrawer={closeDrawer}
         onOpenQuickAdd={() => setQuickAddOpen(true)} onCloseQuickAdd={() => setQuickAddOpen(false)}
         onCloseSync={() => setSyncOpen(false)} onCancelConfirm={() => { if (!confirmBusy) setConfirmReq(null); }}
         onConfirmAction={() => void runConfirm()}

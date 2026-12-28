@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { useState } from "react";
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import type { List, Tag, TaskDetail, TaskUpdateInput, TaskView } from "../generated/mygo";
+import { shouldHandleAIShortcut, useAIConfig } from "../App";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ToastBanner } from "../components/ToastBanner";
 import { useDialogA11y } from "../hooks/useDialogA11y";
@@ -523,5 +524,107 @@ describe("Cross-component & state-ownership regressions", () => {
     expect(syncPanel.container.textContent).not.toContain("SQLite");
     expect(syncPanel.getByText("https://sync.example.com")).toBeTruthy();
     syncPanel.unmount();
+  });
+
+  test("AI shell wiring: shortcut conflict guards, resilient useAIConfig fallback, Sidebar AI entry, and conditional DetailHeader breakdown button", async () => {
+    // 1) ⌘J / Ctrl+J shortcut guards against shift/alt/IME/blocked modal states
+    expect(
+      shouldHandleAIShortcut({ metaKey: true, ctrlKey: false, shiftKey: false, altKey: false, key: "j", isComposing: false, keyCode: 74 }, false)
+    ).toBe(true);
+    expect(
+      shouldHandleAIShortcut({ metaKey: false, ctrlKey: true, shiftKey: false, altKey: false, key: "J", isComposing: false, keyCode: 74 }, false)
+    ).toBe(true);
+    expect(
+      shouldHandleAIShortcut({ metaKey: true, ctrlKey: false, shiftKey: true, altKey: false, key: "j", isComposing: false, keyCode: 74 }, false)
+    ).toBe(false);
+    expect(
+      shouldHandleAIShortcut({ metaKey: true, ctrlKey: false, shiftKey: false, altKey: true, key: "j", isComposing: false, keyCode: 74 }, false)
+    ).toBe(false);
+    expect(
+      shouldHandleAIShortcut({ metaKey: true, ctrlKey: false, shiftKey: false, altKey: false, key: "j", isComposing: true, keyCode: 229 }, false)
+    ).toBe(false);
+    expect(
+      shouldHandleAIShortcut({ metaKey: true, ctrlKey: false, shiftKey: false, altKey: false, key: "j", isComposing: false, keyCode: 74 }, true)
+    ).toBe(false);
+
+    // 2) Failed GetConfig falls back cleanly; successful GetConfig runs exactly once even with inline loader
+    function ConfigProbe() {
+      const { config } = useAIConfig(async () => {
+        throw new Error("keychain locked");
+      });
+      return <output data-testid="ai-state">{config.enabled ? "on" : "off"}</output>;
+    }
+    const cfgView = render(<ConfigProbe />);
+    await waitFor(() => expect(cfgView.getByTestId("ai-state").textContent).toBe("off"));
+    cfgView.unmount();
+
+    const loadOnce = mock(async () => ({
+      enabled: true,
+      preset: "ollama" as const,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      hasApiKey: false,
+    }));
+    function SingleLoadProbe() {
+      const { config } = useAIConfig(() => loadOnce());
+      return <output data-testid="ai-loaded">{config.enabled ? "on" : "off"}</output>;
+    }
+    const singleView = render(<SingleLoadProbe />);
+    await waitFor(() => expect(singleView.getByTestId("ai-loaded").textContent).toBe("on"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(loadOnce).toHaveBeenCalledTimes(1);
+    singleView.unmount();
+
+    // 3) Sidebar optional AI entry invokes callback and closes mobile drawer
+    const onOpenAI = mock(() => {});
+    const onCloseMobile = mock(() => {});
+    const sb = render(
+      <Sidebar
+        navMode={{ kind: "tasks", view: "today" }}
+        onSelectNav={() => {}}
+        searchQuery=""
+        onSearchChange={() => {}}
+        counts={null}
+        lists={[listA]}
+        tags={[tagA]}
+        pomodoro={null}
+        syncStatus={null}
+        onOpenSync={() => {}}
+        aiEnabled={false}
+        onOpenAI={onOpenAI}
+        onCreateList={async () => true}
+        onUpdateList={async () => true}
+        onRequestDeleteList={() => {}}
+        onCreateTag={async () => tagA}
+        onUpdateTag={async () => true}
+        onRequestDeleteTag={() => {}}
+        onCloseMobile={onCloseMobile}
+      />
+    );
+    fireEvent.click(sb.getByRole("button", { name: /AI 助手/ }));
+    expect(onOpenAI).toHaveBeenCalledTimes(1);
+    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+    sb.unmount();
+
+    // 4) TaskDetailPane renders "AI 拆解" ONLY when aiEnabled && task not done
+    const onBreakdownTask = mock(() => {});
+    const disabledPane = render(
+      <TaskDetailPane {...makeDetailProps(baseDetail, async () => true)} aiEnabled={false} onBreakdownTask={onBreakdownTask} />
+    );
+    expect(disabledPane.queryByRole("button", { name: "AI 拆解" })).toBeNull();
+    disabledPane.unmount();
+
+    const donePane = render(
+      <TaskDetailPane {...makeDetailProps({ ...baseDetail, status: "done" }, async () => true)} aiEnabled={true} onBreakdownTask={onBreakdownTask} />
+    );
+    expect(donePane.queryByRole("button", { name: "AI 拆解" })).toBeNull();
+    donePane.unmount();
+
+    const activePane = render(
+      <TaskDetailPane {...makeDetailProps(baseDetail, async () => true)} aiEnabled={true} onBreakdownTask={onBreakdownTask} />
+    );
+    fireEvent.click(activePane.getByRole("button", { name: "AI 拆解" }));
+    expect(onBreakdownTask).toHaveBeenCalledWith("task-1", "初始任务");
+    activePane.unmount();
   });
 });

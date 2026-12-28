@@ -86,7 +86,7 @@ capture "desktop-pomodoro.png"
 DESKTOP_POMO="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ view: "desktop-pomodoro", overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth })')"
 echo "DESKTOP_POMO=$DESKTOP_POMO"
 
-echo "=== 2. DESKTOP SYNC MODAL DIALOG + ESCAPE ==="
+echo "=== 2. DESKTOP SYNC & AI MODAL DIALOG + ESCAPE ==="
 agent-browser --session "$SESSION" find text "登录云同步" click
 agent-browser --session "$SESSION" wait 250
 capture "desktop-sync-modal.png"
@@ -96,6 +96,16 @@ agent-browser --session "$SESSION" press Escape
 agent-browser --session "$SESSION" wait 200
 SYNC_AFTER_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
 echo "SYNC_AFTER_ESC=$SYNC_AFTER_ESC"
+
+agent-browser --session "$SESSION" find role button click --name "AI 助手"
+agent-browser --session "$SESSION" wait 250
+capture "desktop-ai-modal.png"
+AI_DESKTOP="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ hasDialog: !!document.querySelector("[role=dialog]"), ariaModal: document.querySelector("[role=dialog]")?.getAttribute("aria-modal"), overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, nestedInteractive: document.querySelectorAll("[role=\"button\"] button, button button").length })')"
+echo "AI_DESKTOP=$AI_DESKTOP"
+agent-browser --session "$SESSION" press Escape
+agent-browser --session "$SESSION" wait 200
+AI_DESKTOP_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
+echo "AI_DESKTOP_ESC=$AI_DESKTOP_ESC"
 
 echo "=== 3. DESKTOP #quickadd SAME-DOC HASH + FRESH LOAD ==="
 agent-browser --session "$SESSION" set viewport 560 160
@@ -156,6 +166,35 @@ agent-browser --session "$SESSION" find role button click --name "今天" --exac
 agent-browser --session "$SESSION" wait 200
 agent-browser --session "$SESSION" find role button click --name "打开侧边栏"
 agent-browser --session "$SESSION" wait 200
+agent-browser --session "$SESSION" find role button click --name "AI 助手"
+agent-browser --session "$SESSION" wait 250
+capture "mobile-ai-modal.png"
+AI_MOBILE="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const dlg = document.querySelector('[role="dialog"]');
+  const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  const visibleButtons = Array.from((dlg || document).querySelectorAll('button')).filter(b => {
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  });
+  const smallTargets = visibleButtons
+    .map(b => {
+      const r = b.getBoundingClientRect();
+      return { label: (b.getAttribute('aria-label') || b.innerText || '').trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) };
+    })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({ hasDialog: !!dlg, ariaModal: dlg?.getAttribute('aria-modal'), overflowX, smallTargetsUnder40px: smallTargets });
+})()
+EOF
+)"
+echo "AI_MOBILE=$AI_MOBILE"
+agent-browser --session "$SESSION" press Escape
+agent-browser --session "$SESSION" wait 200
+AI_MOBILE_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
+echo "AI_MOBILE_ESC=$AI_MOBILE_ESC"
+
+agent-browser --session "$SESSION" find role button click --name "打开侧边栏"
+agent-browser --session "$SESSION" wait 200
 agent-browser --session "$SESSION" press Escape
 agent-browser --session "$SESSION" wait 200
 DRAWER_AFTER_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
@@ -200,7 +239,7 @@ echo "=== 8. CONSOLE ERRORS ==="
 ERRORS="$(agent-browser --session "$SESSION" errors 2>&1 || true)"
 echo "PAGE_ERRORS=$ERRORS"
 
-python3 - "$DESKTOP_AUDIT" "$DESKTOP_CAL" "$DESKTOP_CAL_WEEK" "$DESKTOP_QUAD" "$DESKTOP_POMO" "$SYNC_OPEN" "$SYNC_AFTER_ESC" "$QUICKADD_AUDIT" "$MOBILE_AUDIT" "$SHEET_OPEN" "$SHEET_AFTER_ESC" "$DRAWER_OPEN" "$MOBILE_COMPLETED" "$DRAWER_AFTER_ESC" "$MOBILE_CAL" "$MOBILE_QUAD" "$MOBILE_POMO" "$ERRORS" <<'PY'
+python3 - "$DESKTOP_AUDIT" "$DESKTOP_CAL" "$DESKTOP_CAL_WEEK" "$DESKTOP_QUAD" "$DESKTOP_POMO" "$SYNC_OPEN" "$SYNC_AFTER_ESC" "$AI_DESKTOP" "$AI_DESKTOP_ESC" "$QUICKADD_AUDIT" "$MOBILE_AUDIT" "$SHEET_OPEN" "$SHEET_AFTER_ESC" "$DRAWER_OPEN" "$MOBILE_COMPLETED" "$AI_MOBILE" "$AI_MOBILE_ESC" "$DRAWER_AFTER_ESC" "$MOBILE_CAL" "$MOBILE_QUAD" "$MOBILE_POMO" "$ERRORS" <<'PY'
 import json, sys
 
 def parse(raw):
@@ -211,11 +250,12 @@ def parse(raw):
     return v
 
 (
-    desktop, desktop_cal, desktop_cal_week, desktop_quad, desktop_pomo, sync_open, sync_esc, quickadd,
-    mobile, sheet_open, sheet_esc, drawer_open, mobile_completed, drawer_esc,
+    desktop, desktop_cal, desktop_cal_week, desktop_quad, desktop_pomo, sync_open, sync_esc,
+    ai_desktop, ai_desktop_esc, quickadd,
+    mobile, sheet_open, sheet_esc, drawer_open, mobile_completed, ai_mobile, ai_mobile_esc, drawer_esc,
     mobile_cal, mobile_quad, mobile_pomo,
-) = [parse(a) for a in sys.argv[1:18]]
-errors = sys.argv[18].strip()
+) = [parse(a) for a in sys.argv[1:22]]
+errors = sys.argv[22].strip()
 
 assert desktop["overflowX"] == 0, f"Desktop overflowX={desktop['overflowX']}"
 assert desktop["unnamedButtons"] == [], f"Unnamed buttons: {desktop['unnamedButtons']}"
@@ -231,6 +271,9 @@ assert desktop_pomo["overflowX"] == 0, f"Desktop pomodoro overflow: {desktop_pom
 
 assert sync_open["hasDialog"] and sync_open["ariaModal"] == "true", f"SyncModal ARIA failed: {sync_open}"
 assert not sync_esc["dialogStillOpen"], f"SyncModal did not close on Escape: {sync_esc}"
+assert ai_desktop["hasDialog"] and ai_desktop["ariaModal"] == "true", f"AI modal ARIA failed: {ai_desktop}"
+assert ai_desktop["overflowX"] == 0 and ai_desktop["nestedInteractive"] == 0, f"AI modal desktop layout failed: {ai_desktop}"
+assert not ai_desktop_esc["dialogStillOpen"], f"AI modal did not close on Escape: {ai_desktop_esc}"
 
 assert quickadd["hasQuickAddInput"], f"#quickadd hash routing failed: {quickadd}"
 assert quickadd["overflowX"] == 0 and quickadd["overflowY"] == 0, f"#quickadd overflow: {quickadd}"
@@ -245,6 +288,9 @@ assert not sheet_esc["dialogStillOpen"], f"Sheet did not close on Escape: {sheet
 assert drawer_open["hasDialog"] and drawer_open["ariaModal"] == "true", f"Drawer ARIA failed: {drawer_open}"
 assert drawer_open["bg"] not in ("", "rgba(0, 0, 0, 0)", "transparent"), f"Drawer bg not opaque: {drawer_open}"
 assert not mobile_completed["fabPresent"], f"FAB should be hidden in Completed view: {mobile_completed}"
+assert ai_mobile["hasDialog"] and ai_mobile["ariaModal"] == "true", f"AI modal mobile ARIA failed: {ai_mobile}"
+assert ai_mobile["overflowX"] == 0 and ai_mobile["smallTargetsUnder40px"] == [], f"AI modal mobile layout failed: {ai_mobile}"
+assert not ai_mobile_esc["dialogStillOpen"], f"AI modal mobile did not close on Escape: {ai_mobile_esc}"
 assert not drawer_esc["dialogStillOpen"], f"Drawer did not close on Escape: {drawer_esc}"
 
 assert mobile_cal["overflowX"] == 0 and mobile_cal["smallTargetsUnder40px"] == [], f"Mobile calendar failed: {mobile_cal}"

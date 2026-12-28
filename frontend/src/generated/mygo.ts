@@ -4,6 +4,103 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+/** AIProposal is a stateless, PreviewActionBatch-validated change proposal awaiting user confirmation. */
+export interface AIProposal {
+  kind: string;
+  assistantMessage: string;
+  summary: string;
+  items: ProposalItemView[];
+  plan: ActionBatchInput;
+  preview: BatchResult;
+  breakdownAdvice?: BreakdownAdvice;
+}
+
+/** AIReviewReport summarizes recent completions, Pomodoro focus, procrastination signals, and optional actions. */
+export interface AIReviewReport {
+  periodStartDate: string;
+  periodEndDate: string;
+  headline: string;
+  highlights: string[];
+  procrastinationNotes: string[];
+  nextActions: string[];
+  suggestedProposal?: AIProposal;
+  suggestedProposalNote?: string;
+}
+
+/** ActionBatchInput defines a multi-step atomic mutation batch for preview or apply. */
+export interface ActionBatchInput {
+  source?: string;
+  summary: string;
+  timezone?: string;
+  nowMs?: number;
+  ops: ActionOp[];
+}
+
+/** ActionBatchSummary describes a recorded local AI/CLI batch in history/context views. */
+export interface ActionBatchSummary {
+  id: string;
+  source: string;
+  summary: string;
+  opCount: number;
+  createdAtMs: number;
+  undoneAtMs?: number;
+}
+
+/** ActionEffect describes the observable outcome of one operation in preview or apply output. */
+export interface ActionEffect {
+  index: number;
+  op: ActionOpKind;
+  targetType: string;
+  targetId: string;
+  ref?: string;
+  summary: string;
+  noop?: boolean;
+  spawnedId?: string;
+  createdIds?: string[];
+}
+
+/** ActionOp is a single validated non-destructive operation inside an ActionBatchInput. */
+export interface ActionOp {
+  op: ActionOpKind;
+  ref?: string;
+  /** create_list fields */
+  name?: string;
+  color?: string;
+  icon?: string;
+  /** quick_add fields */
+  rawText?: string;
+  /** create_task / update_task / complete_task / add_subtasks fields */
+  taskId?: string;
+  listId?: string;
+  clearList?: boolean;
+  title?: string;
+  notes?: string;
+  status?: TaskStatus;
+  priority?: Priority;
+  dueDate?: string;
+  dueAtMs?: number;
+  dueAllDay?: boolean;
+  clearDue?: boolean;
+  recurrenceRule?: string;
+  /** tag assignment fields: create_task uses TagIDs/TagNames; update_task uses SetTagIDs/SetTagNames/ClearTags */
+  tagIds?: string[];
+  tagNames?: string[];
+  setTagIds?: string[];
+  setTagNames?: string[];
+  clearTags?: boolean;
+  /** subtask & completion fields */
+  subtasks?: string[];
+  titles?: string[];
+  subtaskId?: string;
+  done?: boolean;
+}
+
+/**
+ * ActionOpKind enumerates the closed allowlist of non-destructive batch operations.
+ * Permanent deletion operations are intentionally unrepresentable.
+ */
+export type ActionOpKind = "create_list" | "create_task" | "quick_add" | "update_task" | "complete_task" | "add_subtasks" | "set_subtask_done";
+
 /** AppInfo exposes runtime and local database diagnostics to the frontend. */
 export interface AppInfo {
   name: string;
@@ -15,6 +112,62 @@ export interface AppInfo {
   dbPath: string;
   schemaVersion: number;
   stats: Stats;
+}
+
+/** BatchResult reports the outcome of PreviewActionBatch or ApplyActionBatch. */
+export interface BatchResult {
+  batchId?: string;
+  dryRun: boolean;
+  summary: string;
+  opCount: number;
+  effects: ActionEffect[];
+}
+
+/** BreakdownAdvice provides bounded Pomodoro duration guidance for ProposeBreakdown. */
+export interface BreakdownAdvice {
+  recommendedFocusMinutes: number;
+  estimatedPomodoros: number;
+  focusTip?: string;
+}
+
+/** BreakdownRequest asks AI to break a task into actionable subtasks with Pomodoro guidance. */
+export interface BreakdownRequest {
+  taskId: string;
+  timezone?: string;
+  extraContext?: string;
+}
+
+/** CaptureRequest asks AI to convert raw messy notes into structured TickGo tasks. */
+export interface CaptureRequest {
+  rawText: string;
+  timezone?: string;
+  listId?: string;
+}
+
+/** ConfigView is the non-secret AI configuration safe to return to the frontend WebView. */
+export interface ConfigView {
+  enabled: boolean;
+  preset: ProviderPreset;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  keychainWarning?: string;
+}
+
+/** ConnectionTestInput tests either saved settings or an unsaved draft without leaking keys across origins. */
+export interface ConnectionTestInput {
+  preset: ProviderPreset;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+}
+
+/** ConnectionTestResult summarizes an endpoint health/completion check. */
+export interface ConnectionTestResult {
+  ok: boolean;
+  model: string;
+  latencyMs: number;
+  message: string;
 }
 
 /** DataChangedEvent identifies which domain slice changed. */
@@ -94,6 +247,19 @@ export type Phase = "focus" | "short_break" | "long_break";
 /** Priority represents the four task priority levels, mapped directly to Eisenhower quadrants. */
 export type Priority = 0 | 1 | 2 | 3;
 
+/** ProposalItemView presents field-level diff details and high-impact warnings for one planned op. */
+export interface ProposalItemView {
+  index: number;
+  op: ActionOpKind;
+  badge: string;
+  targetTitle: string;
+  details: string[];
+  highImpactWarnings?: string[];
+}
+
+/** ProviderPreset identifies a built-in OpenAI-compatible provider preset. */
+export type ProviderPreset = "ollama" | "openai" | "deepseek" | "custom";
+
 /**
  * QuickAddContextInput carries raw quick-add text plus optional active-view defaults
  * applied whenever the user did not specify an overriding inline token.
@@ -106,6 +272,30 @@ export interface QuickAddContextInput {
   defaultDueAtMs?: number;
   defaultDueAllDay: boolean;
   defaultTagIds?: string[];
+}
+
+/** ReviewRequest asks AI to generate a narrative review and optional follow-up action proposal. */
+export interface ReviewRequest {
+  days?: number;
+  timezone?: string;
+}
+
+/** SaveConfigInput carries user-edited AI settings; APIKey is stored only in SecretStore. */
+export interface SaveConfigInput {
+  enabled: boolean;
+  preset: ProviderPreset;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+/** ScheduleRequest asks AI to plan overdue/unscheduled tasks against upcoming calendar load. */
+export interface ScheduleRequest {
+  horizonDays?: number;
+  timezone?: string;
+  listId?: string;
+  goal?: string;
 }
 
 /** SidebarCounts provides live badge counts for smart views, custom lists, and tags. */
@@ -314,6 +504,38 @@ export interface ToggleCompleteResult {
   spawnedTask?: Task;
 }
 
+/** UndoBatchOutcome carries either a successful undo result or a structured post-batch conflict across MyGo IPC. */
+export interface UndoBatchOutcome {
+  undone: boolean;
+  result?: UndoResult;
+  conflict?: UndoConflictError;
+}
+
+/** UndoConflictError reports post-batch modifications that block a non-forced undo. */
+export interface UndoConflictError {
+  batchId: string;
+  conflicts: UndoConflictItem[];
+}
+
+/** UndoConflictItem identifies a single entity modified after a batch was applied. */
+export interface UndoConflictItem {
+  entityType: string;
+  entityId: string;
+  reason: string;
+}
+
+/** UndoResult summarizes entities restored or soft-deleted by UndoActionBatch. */
+export interface UndoResult {
+  batchId: string;
+  summary: string;
+  forced: boolean;
+  restoredTasks: string[];
+  restoredSubtasks: string[];
+  deletedTasks: string[];
+  deletedSubtasks: string[];
+  deletedLists: string[];
+}
+
 // ---- Services ----
 
 /** AppService is bound to the MyGo WebView for runtime diagnostics and server connectivity checks. */
@@ -418,6 +640,33 @@ export const SyncService = {
   status: bind<[], Status>("SyncService.Status", () => []),
   /** SyncNow triggers an immediate push/pull sync cycle. */
   syncNow: bind<[], Status>("SyncService.SyncNow", () => []),
+} as const;
+
+/** AIService exposes local-first BYOK/Ollama AI configuration, proposals, confirmed writes, and batch undo to the WebView. */
+export const AIService = {
+  /** ApplyProposal atomically commits a user-confirmed proposal and triggers workspace refresh + sync. */
+  applyProposal: bind<[ActionBatchInput], BatchResult>("AIService.ApplyProposal", (plan: ActionBatchInput) => [plan]),
+  /** GenerateReview creates a rolling completion/focus/procrastination review report with optional action proposal. */
+  generateReview: bind<[ReviewRequest], AIReviewReport>("AIService.GenerateReview", (req: ReviewRequest) => [req]),
+  /** GetConfig returns the non-secret AI configuration view without exposing any API key. */
+  getConfig: bind<[], ConfigView>("AIService.GetConfig", () => []),
+  /** ListRecentBatches returns recent local AI/CLI batches for one-click undo in the AI panel. */
+  listRecentBatches: bind<[number], ActionBatchSummary[]>("AIService.ListRecentBatches", (limit: number) => [limit]),
+  /** ProposeBreakdown generates a PreviewActionBatch-validated subtask breakdown with Pomodoro guidance. */
+  proposeBreakdown: bind<[BreakdownRequest], AIProposal>("AIService.ProposeBreakdown", (req: BreakdownRequest) => [req]),
+  /** ProposeCapture generates a PreviewActionBatch-validated capture proposal without writing to SQLite. */
+  proposeCapture: bind<[CaptureRequest], AIProposal>("AIService.ProposeCapture", (req: CaptureRequest) => [req]),
+  /** ProposeSchedule generates a PreviewActionBatch-validated schedule proposal without writing to SQLite. */
+  proposeSchedule: bind<[ScheduleRequest], AIProposal>("AIService.ProposeSchedule", (req: ScheduleRequest) => [req]),
+  /**
+   * SaveConfig persists non-secret settings to sync_meta and API keys strictly to OS Keychain.
+   * Local AI config is never synced, so this intentionally does not invoke onMutate.
+   */
+  saveConfig: bind<[SaveConfigInput], ConfigView>("AIService.SaveConfig", (in_: SaveConfigInput) => [in_]),
+  /** TestConnection validates endpoint reachability without leaking saved keys across origins. */
+  testConnection: bind<[ConnectionTestInput], ConnectionTestResult>("AIService.TestConnection", (in_: ConnectionTestInput) => [in_]),
+  /** UndoBatch reverses a recorded batch and broadcasts refresh only when undone=true. */
+  undoBatch: bind<[string, boolean], UndoBatchOutcome>("AIService.UndoBatch", (batchID: string, force: boolean) => [batchID, force]),
 } as const;
 
 // ---- Events ----

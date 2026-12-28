@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/futuretea/tickgo/internal/client/ai"
 	"github.com/futuretea/tickgo/internal/client/platform"
 	"github.com/futuretea/tickgo/internal/client/pomodoro"
 	"github.com/futuretea/tickgo/internal/client/reminder"
@@ -55,6 +56,7 @@ func bindServices(services *service.Bundle) {
 	mygo.Bind(services.Tags)
 	mygo.Bind(services.Pomodoro)
 	mygo.Bind(services.Sync)
+	mygo.Bind(services.AI)
 }
 
 func startRuntime(services *service.Bundle, dataDirOverride string) *mygo.Window {
@@ -74,7 +76,9 @@ func startRuntime(services *service.Bundle, dataDirOverride string) *mygo.Window
 	if dataDirOverride != "" {
 		secretPrefix = localStore.DeviceID()
 	}
-	syncEngine := newSyncEngine(appCtx, localStore, secretPrefix)
+	keychainSecrets := syncer.NewKeychainSecrets(secretPrefix)
+	syncEngine := newSyncEngine(appCtx, localStore, keychainSecrets)
+	aiEngine := ai.NewEngine(localStore, keychainSecrets, nil)
 	shell := platform.NewShell()
 	pomoEngine := pomodoro.NewEngine(
 		pomodoro.DefaultConfig(),
@@ -94,7 +98,7 @@ func startRuntime(services *service.Bundle, dataDirOverride string) *mygo.Window
 		1500*time.Millisecond,
 	)
 
-	service.Attach(services, localStore, shell, pomoEngine, syncEngine)
+	service.Attach(services, localStore, shell, pomoEngine, syncEngine, aiEngine)
 	registerLifecycleHooks(appCtx, cancelApp, localStore, syncEngine, remSched, pomoEngine, shell, extWatcher)
 
 	mainWin := mygo.NewWindow(mygo.WindowOptions{
@@ -115,8 +119,8 @@ func startRuntime(services *service.Bundle, dataDirOverride string) *mygo.Window
 	return mainWin
 }
 
-func newSyncEngine(appCtx context.Context, localStore *store.Store, secretPrefix string) *syncer.Engine {
-	return syncer.New(appCtx, localStore, syncer.NewKeychainSecrets(secretPrefix), syncer.Callbacks{
+func newSyncEngine(appCtx context.Context, localStore *store.Store, secrets syncer.SecretStore) *syncer.Engine {
+	return syncer.New(appCtx, localStore, secrets, syncer.Callbacks{
 		OnStatusChange: func(st syncer.Status) {
 			_ = service.SyncStatusChanged.Broadcast(st)
 		},

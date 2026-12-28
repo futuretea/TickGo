@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/futuretea/tickgo/internal/client/ai"
 	"github.com/futuretea/tickgo/internal/client/platform"
 	"github.com/futuretea/tickgo/internal/client/pomodoro"
 	"github.com/futuretea/tickgo/internal/client/store"
@@ -16,6 +17,7 @@ type Bundle struct {
 	Tags     *TagService
 	Pomodoro *PomodoroService
 	Sync     *SyncService
+	AI       *AIService
 }
 
 // NewBundle creates unbound service shells safe to pass to mygo.Bind before App.Run().
@@ -27,11 +29,12 @@ func NewBundle(version string) *Bundle {
 		Tags:     NewTagService(nil, nil),
 		Pomodoro: NewPomodoroService(nil, nil),
 		Sync:     NewSyncService(nil),
+		AI:       NewAIService(nil, nil),
 	}
 }
 
 // Attach wires live runtime dependencies into a Bundle inside mygo.App.WhenReady before opening windows.
-func Attach(b *Bundle, st *store.Store, sh platform.Shell, pomo *pomodoro.Engine, syncEng *syncer.Engine) {
+func Attach(b *Bundle, st *store.Store, sh platform.Shell, pomo *pomodoro.Engine, syncEng *syncer.Engine, aiEng *ai.Engine) {
 	if sh == nil {
 		sh = platform.NoopShell{}
 	}
@@ -50,4 +53,6 @@ func Attach(b *Bundle, st *store.Store, sh platform.Shell, pomo *pomodoro.Engine
 	b.Pomodoro.store = st
 	b.Pomodoro.engine = pomo
 	b.Sync.engine = syncEng
+	b.AI.engine = aiEng
+	b.AI.onMutate = onMutate
 }

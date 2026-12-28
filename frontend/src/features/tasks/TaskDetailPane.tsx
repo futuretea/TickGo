@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { List, Priority, Tag, TaskDetail, TaskUpdateInput } from "../../generated/mygo";
-import { CloseIcon, TimerIcon, TrashIcon } from "../../components/Icons";
+import { CloseIcon, SparklesIcon, TimerIcon, TrashIcon } from "../../components/Icons";
 import { isIMEComposing, PRIORITY_LIST } from "../../lib/format";
 import { ScheduleRecurrenceSection } from "./ScheduleRecurrenceSection";
 import { SubtaskSection } from "./SubtaskSection";
@@ -21,6 +21,8 @@ interface TaskDetailPaneProps {
   onUpdateSubtaskTitle: (taskId: string, subtaskId: string, title: string) => Promise<boolean>;
   onRequestDeleteSubtask: (taskId: string, subtaskId: string, title: string) => void;
   onStartFocus: (taskId: string, taskTitle: string) => void;
+  aiEnabled?: boolean;
+  onBreakdownTask?: (taskId: string, taskTitle: string) => void;
 }
 
 interface DraftSnapshot {
@@ -239,14 +241,18 @@ function AutoSizeTitleField({
 function DetailHeader({
   done,
   savedNotice,
+  showAIBreakdown,
   onToggleComplete,
   onStartFocus,
+  onBreakdown,
   onClose,
 }: {
   done: boolean;
   savedNotice: boolean;
+  showAIBreakdown?: boolean;
   onToggleComplete: () => void;
   onStartFocus: () => void;
+  onBreakdown?: () => void;
   onClose: () => void;
 }) {
   return (
@@ -268,6 +274,16 @@ function DetailHeader({
           <span role="status" aria-live="polite" className="text-xs font-medium text-[var(--status-success-text)]">
             已保存
           </span>
+        )}
+        {!done && showAIBreakdown && onBreakdown && (
+          <button
+            type="button"
+            onClick={onBreakdown}
+            className="tg-btn-secondary inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+          >
+            <SparklesIcon className="h-4 w-4 text-[var(--accent)]" />
+            <span>AI 拆解</span>
+          </button>
         )}
         {!done && (
           <button
@@ -363,8 +379,12 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
       <DetailHeader
         done={detail.status === "done"}
         savedNotice={draft.savedNotice}
+        showAIBreakdown={Boolean(props.aiEnabled && props.onBreakdownTask)}
         onToggleComplete={() => void props.onToggleComplete(detail.id)}
         onStartFocus={() => props.onStartFocus(detail.id, detail.title)}
+        onBreakdown={
+          props.onBreakdownTask ? () => props.onBreakdownTask?.(detail.id, detail.title) : undefined
+        }
         onClose={() => {
           draft.flushDirty();
           props.onClose();

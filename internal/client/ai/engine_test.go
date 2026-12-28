@@ -1,0 +1,608 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/futuretea/tickgo/internal/client/store"
+)
+
+type memSecrets struct {
+	mu     sync.Mutex
+	vals   map[string]string
+	getErr error
+	setErr error
+	onSet  func()
+}
+
+func newMemSecrets() *memSecrets {
+	return &memSecrets{vals: map[string]string{}}
+}
+
+func (m *memSecrets) Get(key string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.getErr != nil {
+		return "", m.getErr
+	}
+	return m.vals[key], nil
+}
+
+func (m *memSecrets) Set(key, value string) error {
+	m.mu.Lock()
+	if m.setErr != nil {
+		m.mu.Unlock()
+		return m.setErr
+	}
+	m.vals[key] = value
+	cb := m.onSet
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	return nil
+}
+
+func (m *memSecrets) Delete(key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.vals, key)
+	return nil
+}
+
+func openTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatalf("store.Open failed: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func mockOpenAIServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request)) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(handler))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func writeChatJSON(w http.ResponseWriter, content string) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"choices": []map[string]any{
+			{"message": map[string]any{"role": "assistant", "content": content}},
+		},
+	})
+}
+
+func TestAIConfigIsolationWriteOrderAndRedaction(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+
+	var openaiHits atomic.Int32
+	var lastAuth atomic.Value
+	openaiSrv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		openaiHits.Add(1)
+		lastAuth.Store(r.Header.Get("Authorization"))
+		writeChatJSON(w, `{"ok":true}`)
+	})
+
+	var otherHostAuth atomic.Value
+	otherSrv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		otherHostAuth.Store(r.Header.Get("Authorization"))
+		writeChatJSON(w, `{"ok":true}`)
+	})
+
+	eng := NewEngine(st, sec, nil)
+
+	// 1. Default disabled: zero outbound calls.
+	cfg, err := eng.GetConfig(ctx)
+	if err != nil || cfg.Enabled || cfg.HasApiKey {
+		t.Fatalf("unexpected default config: (%+v, %v)", cfg, err)
+	}
+	if _, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "Buy milk"}); !errors.Is(err, ErrAIDisabled) {
+		t.Fatalf("expected ErrAIDisabled when disabled, got %v", err)
+	}
+	if openaiHits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP hits while disabled")
+	}
+
+	// 2. Save OpenAI preset with secret key -> zero key in sync_meta, zero key in ConfigView JSON.
+	secretKey := "sk-prod-super-secret-123456"
+	saved, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOpenAI,
+		BaseURL: openaiSrv.URL + "/v1",
+		Model:   "gpt-4o-mini",
+		APIKey:  secretKey,
+	})
+	if err != nil || !saved.Enabled || !saved.HasApiKey {
+		t.Fatalf("SaveConfig openai failed: (%+v, %v)", saved, err)
+	}
+	metaRaw, err := st.GetMeta(ctx, "ai_config_json")
+	if err != nil || strings.Contains(metaRaw, secretKey) {
+		t.Fatalf("API key leaked into sync_meta: %q (err=%v)", metaRaw, err)
+	}
+	viewJSON, _ := json.Marshal(saved)
+	if strings.Contains(string(viewJSON), secretKey) {
+		t.Fatalf("API key leaked into ConfigView JSON: %s", string(viewJSON))
+	}
+
+	// 3. TestConnection to a DIFFERENT origin without supplying a new key MUST NOT leak saved OpenAI key!
+	if _, err := eng.TestConnection(ctx, ConnectionTestInput{
+		Preset:  PresetOpenAI,
+		BaseURL: otherSrv.URL + "/v1",
+		Model:   "gpt-4o-mini",
+	}); err != nil {
+		t.Fatalf("TestConnection otherSrv failed: %v", err)
+	}
+	if got, _ := otherHostAuth.Load().(string); got != "" {
+		t.Fatalf("cross-origin TestConnection leaked Authorization header %q", got)
+	}
+
+	// 3b. Changing origin on the SAME openai preset without supplying a new key MUST detach & clear stale key.
+	rebound, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOpenAI,
+		BaseURL: otherSrv.URL + "/v1",
+		Model:   "gpt-4o-mini",
+	})
+	if err != nil || rebound.HasApiKey {
+		t.Fatalf("expected HasApiKey=false after changing origin without new key, got (%+v, %v)", rebound, err)
+	}
+	otherHostAuth.Store("")
+	if _, err := eng.TestConnection(ctx, ConnectionTestInput{
+		Preset:  PresetOpenAI,
+		BaseURL: otherSrv.URL + "/v1",
+		Model:   "gpt-4o-mini",
+	}); err != nil {
+		t.Fatalf("TestConnection after origin change failed: %v", err)
+	}
+	if got, _ := otherHostAuth.Load().(string); got != "" {
+		t.Fatalf("origin-changed openai preset leaked stale Authorization header %q", got)
+	}
+
+	// 4. Switch to Ollama preset without key -> MUST NOT inherit OpenAI key!
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOllama,
+		BaseURL: otherSrv.URL + "/v1",
+		Model:   "qwen2.5:7b",
+	}); err != nil {
+		t.Fatalf("SaveConfig ollama failed: %v", err)
+	}
+	otherHostAuth.Store("")
+	if _, err := eng.TestConnection(ctx, ConnectionTestInput{
+		Preset:  PresetOllama,
+		BaseURL: otherSrv.URL + "/v1",
+		Model:   "qwen2.5:7b",
+	}); err != nil {
+		t.Fatalf("TestConnection ollama failed: %v", err)
+	}
+	if got, _ := otherHostAuth.Load().(string); got != "" {
+		t.Fatalf("ollama preset leaked cloud Authorization header %q", got)
+	}
+
+	// 5. Keychain Set failure MUST NOT mutate sync_meta.
+	beforeMeta, _ := st.GetMeta(ctx, "ai_config_json")
+	sec.setErr = errors.New("keychain locked")
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetDeepSeek,
+		BaseURL: otherSrv.URL + "/v1",
+		Model:   "deepseek-chat",
+		APIKey:  "sk-fail-write",
+	}); err == nil {
+		t.Fatal("expected SaveConfig error when Keychain Set fails")
+	}
+	sec.setErr = nil
+	afterMeta, _ := st.GetMeta(ctx, "ai_config_json")
+	if afterMeta != beforeMeta {
+		t.Fatalf("sync_meta mutated despite Keychain Set failure: %s != %s", afterMeta, beforeMeta)
+	}
+
+	// 6. Keychain Get ErrUnsupported MUST gracefully degrade GetConfig instead of crashing workspace.
+	sec.getErr = errors.ErrUnsupported
+	degraded, err := eng.GetConfig(ctx)
+	if err != nil || degraded.HasApiKey || degraded.KeychainWarning == "" {
+		t.Fatalf("expected graceful degradation on ErrUnsupported, got (%+v, %v)", degraded, err)
+	}
+	sec.getErr = nil
+
+	// 7. Upstream 401 echoing API key back in body MUST be redacted in returned error.
+	echoSrv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprintf(w, `{"error":"invalid api key %s"}`, secretKey)
+	})
+	_, err = eng.TestConnection(ctx, ConnectionTestInput{
+		Preset:  PresetOpenAI,
+		BaseURL: echoSrv.URL + "/v1",
+		Model:   "gpt-4o-mini",
+		APIKey:  secretKey,
+	})
+	if err == nil {
+		t.Fatal("expected 401 error from echoSrv")
+	}
+	if strings.Contains(err.Error(), secretKey) || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("expected echoed API key redacted in error, got %q", err.Error())
+	}
+}
+
+func TestAIClientRejectsRedirectsBadURLsAndOversizedBodies(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+
+	// Invalid URLs: scheme, embedded credentials, query, fragment.
+	for _, bad := range []string{
+		"",
+		"file:///etc/passwd",
+		"ftp://example.com/v1",
+		"https://user:pass@api.openai.com/v1",
+		"https://api.openai.com/v1?api_key=leak",
+		"https://api.openai.com/v1#frag",
+		"https:///missing-host",
+	} {
+		if _, _, err := ValidateBaseURL(bad); err == nil {
+			t.Errorf("ValidateBaseURL(%q) succeeded, want error", bad)
+		}
+	}
+
+	// Redirect probe MUST receive 0 hits (never follow redirect carrying Authorization).
+	var probeHits atomic.Int32
+	probeSrv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		probeHits.Add(1)
+		writeChatJSON(w, `{"ok":true}`)
+	})
+	redirSrv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, probeSrv.URL+"/v1/chat/completions", http.StatusFound)
+	})
+
+	eng := NewEngine(st, sec, nil)
+	if _, err := eng.TestConnection(ctx, ConnectionTestInput{
+		Preset:  PresetOpenAI,
+		BaseURL: redirSrv.URL + "/v1",
+		Model:   "gpt-4o-mini",
+		APIKey:  "sk-never-redirect",
+	}); err == nil {
+		t.Fatal("expected redirect rejection error")
+	}
+	if probeHits.Load() != 0 {
+		t.Fatalf("redirect target received %d hits, want 0", probeHits.Load())
+	}
+
+	// Oversized (>2 MiB) response body must fail cleanly.
+	hugeSrv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + strings.Repeat("a", MaxResponseBytes+1024) + `"}}]}`))
+	})
+	if _, err := eng.TestConnection(ctx, ConnectionTestInput{
+		Preset:  PresetOllama,
+		BaseURL: hugeSrv.URL + "/v1",
+		Model:   "qwen2.5:7b",
+	}); err == nil {
+		t.Fatal("expected oversized response error")
+	}
+
+	// Balanced-brace extraction strips <think>{bad}</think> and markdown fences.
+	extracted, err := extractJSONObject("<think>consider {broken: json} first</think>\n```json\n{\"summary\":\"ok\",\"ops\":[]}\n```\nTrailing note.")
+	if err != nil || extracted != `{"summary":"ok","ops":[]}` {
+		t.Fatalf("extractJSONObject failed: (%q, %v)", extracted, err)
+	}
+}
+
+func TestAIEnginePreviewIsolationFieldDiffAndDeleteBlock(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+
+	existing, err := st.CreateTask(ctx, "Quarterly report")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var nextReply atomic.Value
+	srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeChatJSON(w, nextReply.Load().(string))
+	})
+	eng := NewEngine(st, sec, nil)
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOllama,
+		BaseURL: srv.URL + "/v1",
+		Model:   "qwen2.5:7b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Capture preview: returns field-level ProposalItemView + highImpactWarnings, ZERO DB writes.
+	statsBefore, _ := st.Stats(ctx)
+	nextReply.Store(fmt.Sprintf(`{
+		"assistantMessage": "Extracted 2 changes",
+		"summary": "Capture meeting notes",
+		"ops": [
+			{"op":"create_task","title":"Book venue","dueDate":"2026-12-29","priority":3,"tagNames":["Event"],"subtasks":["Compare prices","Sign contract"]},
+			{"op":"update_task","taskId":"%s","status":"wont_do","clearDue":true,"notes":"Replaced by Q1 plan"}
+		]
+	}`, existing.ID))
+	prop, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "Book venue and drop quarterly report", Timezone: "UTC"})
+	if err != nil {
+		t.Fatalf("ProposeCapture failed: %v", err)
+	}
+	if len(prop.Items) != 2 {
+		t.Fatalf("expected 2 field-level ProposalItemViews, got %+v", prop.Items)
+	}
+	joined0 := strings.Join(prop.Items[0].Details, " ")
+	if !strings.Contains(joined0, "Compare prices") || !strings.Contains(joined0, "2026-12-29") {
+		t.Fatalf("expected create_task item details to show subtasks and dueDate, got %+v", prop.Items[0])
+	}
+	if len(prop.Items[1].HighImpactWarnings) < 2 {
+		t.Fatalf("expected highImpactWarnings for wont_do/clearDue/notes, got %+v", prop.Items[1])
+	}
+	statsAfter, _ := st.Stats(ctx)
+	if statsAfter != statsBefore {
+		t.Fatalf("ProposeCapture mutated DB before user confirm: before=%+v after=%+v", statsBefore, statsAfter)
+	}
+
+	// 2. Delete op from LLM MUST be blocked with ErrUnsupportedActionOp.
+	nextReply.Store(fmt.Sprintf(`{"assistantMessage":"ok","summary":"delete","ops":[{"op":"delete_task","taskId":"%s"}]}`, existing.ID))
+	if _, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "delete it", Timezone: "UTC"}); !errors.Is(err, store.ErrUnsupportedActionOp) {
+		t.Fatalf("expected ErrUnsupportedActionOp for LLM delete_task, got %v", err)
+	}
+
+	// 3. Breakdown returns subtasks field diff + clamped Pomodoro advice.
+	nextReply.Store(fmt.Sprintf(`{
+		"assistantMessage": "Split into 2 steps",
+		"summary": "Break down quarterly report",
+		"recommendedFocusMinutes": 180,
+		"estimatedPomodoros": 3,
+		"focusTip": "Start with outline",
+		"ops": [{"op":"add_subtasks","taskId":"%s","titles":["Gather KPIs","Write summary"]}]
+	}`, existing.ID))
+	bd, err := eng.ProposeBreakdown(ctx, BreakdownRequest{TaskID: existing.ID, Timezone: "UTC"})
+	if err != nil {
+		t.Fatalf("ProposeBreakdown failed: %v", err)
+	}
+	if bd.BreakdownAdvice == nil || bd.BreakdownAdvice.RecommendedFocusMinutes != 120 || bd.BreakdownAdvice.EstimatedPomodoros != 3 {
+		t.Fatalf("expected clamped BreakdownAdvice (120 min, 3 pomodoros), got %+v", bd.BreakdownAdvice)
+	}
+	if !strings.Contains(strings.Join(bd.Items[0].Details, " "), "Gather KPIs") {
+		t.Fatalf("expected subtask titles in Breakdown ProposalItemView, got %+v", bd.Items[0])
+	}
+
+	// 4. GenerateReview keeps narrative report even if suggestedOps contains a forbidden delete op.
+	nextReply.Store(`{
+		"headline": "Steady week",
+		"highlights": ["Completed key milestones"],
+		"procrastinationNotes": ["Unscheduled inbox backlog"],
+		"nextActions": ["Schedule top 3 tasks"],
+		"suggestedSummary": "Bad suggestion",
+		"suggestedOps": [{"op":"delete_task","taskId":"bad"}]
+	}`)
+	rev, err := eng.GenerateReview(ctx, ReviewRequest{Days: 7, Timezone: "UTC"})
+	if err != nil {
+		t.Fatalf("GenerateReview failed: %v", err)
+	}
+	if rev.Headline != "Steady week" || rev.SuggestedProposal != nil || rev.SuggestedProposalNote == "" {
+		t.Fatalf("expected degraded review with nil SuggestedProposal and note, got %+v", rev)
+	}
+}
+
+func TestAIEngineApplyAndUndoBatchOutcomeConflict(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+	eng := NewEngine(st, sec, nil)
+
+	existing, err := st.CreateTask(ctx, "Initial title")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTitle := "AI updated title"
+	res, err := eng.ApplyProposal(ctx, store.ActionBatchInput{
+		Summary: "Apply AI edit",
+		Ops:     []store.ActionOp{{Op: store.OpUpdateTask, TaskID: existing.ID, Title: &newTitle}},
+	})
+	if err != nil || res.BatchID == "" {
+		t.Fatalf("ApplyProposal failed: (%+v, %v)", res, err)
+	}
+	batches, err := eng.ListRecentBatches(ctx, 5)
+	if err != nil || len(batches) != 1 || batches[0].Source != "ai" {
+		t.Fatalf("expected 1 recent ai batch, got (%+v, %v)", batches, err)
+	}
+
+	// Simulate post-batch manual edit -> non-forced UndoBatch MUST return structured Conflict without error!
+	manualTitle := "Manual user edit"
+	if _, err := st.UpdateTask(ctx, existing.ID, store.TaskUpdateInput{Title: &manualTitle}); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := eng.UndoBatch(ctx, res.BatchID, false)
+	if err != nil || outcome.Undone || outcome.Conflict == nil || len(outcome.Conflict.Conflicts) == 0 {
+		t.Fatalf("expected structured UndoBatchOutcome conflict, got (%+v, %v)", outcome, err)
+	}
+
+	// Explicit force=true MUST succeed and revert title.
+	forced, err := eng.UndoBatch(ctx, res.BatchID, true)
+	if err != nil || !forced.Undone || forced.Result == nil {
+		t.Fatalf("expected forced undo success, got (%+v, %v)", forced, err)
+	}
+}
+
+func TestDiffViewCoversAllMutableActionOpFields(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+
+	workList, err := st.CreateList(ctx, store.ListInput{Name: "工作", Color: "#1f5fe0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	urgentTag, err := st.CreateTag(ctx, store.TagInput{Name: "紧急"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing, err := st.CreateTask(ctx, "每周复盘")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateTask(ctx, existing.ID, store.TaskUpdateInput{ListID: &workList.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	reply := fmt.Sprintf(`{
+		"assistantMessage": "Update all fields",
+		"summary": "Full field audit",
+		"ops": [
+			{"op":"update_task","taskId":"%s","listId":"","dueAtMs":1700000000000,"dueAllDay":false,"recurrenceRule":"","setTagNames":["新增标签"],"setTagIds":["%s"]},
+			{"op":"create_task","title":"周期巡检","dueAtMs":1700000000000,"dueAllDay":true,"recurrenceRule":"{\"freq\":\"weekly\",\"interval\":1}","tagIds":["%s"]},
+			{"op":"quick_add","rawText":"提交周报","listId":"%s"}
+		]
+	}`, existing.ID, urgentTag.ID, urgentTag.ID, workList.ID)
+
+	srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeChatJSON(w, reply)
+	})
+	eng := NewEngine(st, sec, nil)
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOllama,
+		BaseURL: srv.URL + "/v1",
+		Model:   "qwen2.5:7b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	prop, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "audit hidden fields", Timezone: "UTC"})
+	if err != nil {
+		t.Fatalf("ProposeCapture failed: %v", err)
+	}
+	if len(prop.Items) != 3 {
+		t.Fatalf("expected 3 preview items, got %+v", prop.Items)
+	}
+
+	updDetails := strings.Join(prop.Items[0].Details, " | ")
+	updWarnings := strings.Join(prop.Items[0].HighImpactWarnings, " | ")
+	for _, want := range []string{"移回收集箱", "2023-11-14", "清空重复规则", "#新增标签", "#紧急"} {
+		if !strings.Contains(updDetails, want) {
+			t.Fatalf("update_task preview missing %q in details: %s", want, updDetails)
+		}
+	}
+	for _, wantWarn := range []string{"移回收集箱", "清空任务现有重复规则"} {
+		if !strings.Contains(updWarnings, wantWarn) {
+			t.Fatalf("update_task preview missing high-impact warning %q: %s", wantWarn, updWarnings)
+		}
+	}
+
+	createDetails := strings.Join(prop.Items[1].Details, " | ")
+	for _, want := range []string{"2023-11-14", "全天", "weekly", "#紧急"} {
+		if !strings.Contains(createDetails, want) {
+			t.Fatalf("create_task preview missing %q in details: %s", want, createDetails)
+		}
+	}
+
+	quickDetails := strings.Join(prop.Items[2].Details, " | ")
+	if !strings.Contains(quickDetails, "工作") {
+		t.Fatalf("quick_add preview missing list name in details: %s", quickDetails)
+	}
+}
+
+func TestExtractJSONObjectHandlesUnicodeThinkBlocksWithoutPanic(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "expanding UTF-8 runes U+023A and U+023E inside think",
+			raw:  "<THINK>\u023a\u023e reasoning {bad}</THINK>{\"summary\":\"ok\",\"ops\":[]}",
+			want: `{"summary":"ok","ops":[]}`,
+		},
+		{
+			name: "shrinking UTF-8 runes U+0130 and U+212A inside think",
+			raw:  "<think>İstanbul \u212a {bad}</think>{\"summary\":\"tr\",\"ops\":[]}",
+			want: `{"summary":"tr","ops":[]}`,
+		},
+		{
+			name: "unclosed think preceded by expanding rune",
+			raw:  "{\"summary\":\"before\",\"ops\":[]}\u023a<think>unclosed tail",
+			want: `{"summary":"before","ops":[]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := extractJSONObject(tc.raw)
+			if err != nil {
+				t.Fatalf("extractJSONObject failed: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUpstreamErrorRedactsSecretBeforeTruncation(t *testing.T) {
+	secret := "sk-boundary-secret-token-9876543210"
+	paddedBody := fmt.Sprintf(`{"error":{"message":"%s%s"}}`, strings.Repeat("x", 310), secret)
+	got := extractUpstreamError([]byte(paddedBody), secret)
+	if strings.Contains(got, "sk-boundary") || strings.Contains(got, secret) {
+		t.Fatalf("secret prefix leaked across truncation boundary: %q", got)
+	}
+	if !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("expected redaction marker before truncation, got: %q", got)
+	}
+}
+
+func TestSaveConfigCompensatesKeychainWhenSetMetaFails(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+	eng := NewEngine(st, sec, nil)
+
+	// Save initial origin O1 with K1.
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetCustom,
+		BaseURL: "https://o1.example.com/v1",
+		Model:   "m1",
+		APIKey:  "sk-origin-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch to origin O2 with K2: cancel ctx AFTER Keychain.Set succeeds so SetMeta fails mid-save!
+	saveCtx, cancel := context.WithCancel(ctx)
+	sec.onSet = cancel
+	if _, err := eng.SaveConfig(saveCtx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetCustom,
+		BaseURL: "https://o2.example.com/v1",
+		Model:   "m2",
+		APIKey:  "sk-origin-2",
+	}); err == nil {
+		t.Fatal("expected SaveConfig to fail when SetMeta fails on cancelled context")
+	}
+	sec.onSet = nil
+
+	// Ensure K2 was deleted by compensation and NOT left bound to stale origin O1.
+	if val, _ := sec.Get(presetSecretKey(PresetCustom)); val != "" {
+		t.Fatalf("expected Keychain compensation to clear stale/new key after SetMeta failure, got %q", val)
+	}
+	view, err := eng.GetConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.BaseURL != "https://o1.example.com/v1" || view.HasApiKey {
+		t.Fatalf("expected old O1 config with HasApiKey=false after compensation, got %+v", view)
+	}
+}

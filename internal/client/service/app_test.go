@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/futuretea/tickgo/internal/client/ai"
 	"github.com/futuretea/tickgo/internal/client/pomodoro"
 	"github.com/futuretea/tickgo/internal/client/store"
 	"github.com/futuretea/tickgo/internal/client/syncer"
@@ -98,9 +99,11 @@ func newServiceHarness(t *testing.T) *serviceHarness {
 
 	shell := &recordingShell{}
 	pomoEng := pomodoro.NewEngine(pomodoro.DefaultConfig(), nil, pomodoro.Callbacks{})
-	syncEng := syncer.New(ctx, clientStore, syncer.NewMemorySecrets(), syncer.Callbacks{})
+	secrets := syncer.NewMemorySecrets()
+	syncEng := syncer.New(ctx, clientStore, secrets, syncer.Callbacks{})
+	aiEng := ai.NewEngine(clientStore, secrets, nil)
 	bundle := NewBundle("0.1.0-test")
-	Attach(bundle, clientStore, shell, pomoEng, syncEng)
+	Attach(bundle, clientStore, shell, pomoEng, syncEng, aiEng)
 
 	t.Cleanup(func() {
 		cancel()
@@ -320,5 +323,60 @@ func TestServiceAppInfoHealthAndSync(t *testing.T) {
 	}
 	if outSt := h.bundle.Sync.Logout(ctx); outSt.LoggedIn || outSt.State != syncer.StateLocalOnly {
 		t.Fatalf("Sync.Logout = %+v", outSt)
+	}
+}
+
+func TestAIServiceUndoBatchOutcomeConflictAndNoSpuriousSync(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	secrets := syncer.NewMemorySecrets()
+	aiEng := ai.NewEngine(st, secrets, nil)
+	mutateCalls := 0
+	svc := NewAIService(aiEng, func() { mutateCalls++ })
+
+	// SaveConfig must NOT leak key and must NOT fire onMutate cloud sync.
+	cfg, err := svc.SaveConfig(ctx, ai.SaveConfigInput{
+		Enabled: true,
+		Preset:  ai.PresetOpenAI,
+		BaseURL: "https://api.openai.com/v1",
+		Model:   "gpt-4o-mini",
+		APIKey:  "sk-service-secret",
+	})
+	if err != nil || !cfg.HasApiKey || mutateCalls != 0 {
+		t.Fatalf("SaveConfig = (%+v, %v), mutateCalls=%d (want 0)", cfg, err, mutateCalls)
+	}
+
+	// ApplyProposal commits and triggers onMutate once.
+	taskTitle := "AI Created"
+	res, err := svc.ApplyProposal(ctx, store.ActionBatchInput{
+		Summary: "Create one task",
+		Ops:     []store.ActionOp{{Op: store.OpCreateTask, Title: &taskTitle}},
+	})
+	if err != nil || res.BatchID == "" || mutateCalls != 1 {
+		t.Fatalf("ApplyProposal = (%+v, %v), mutateCalls=%d (want 1)", res, err, mutateCalls)
+	}
+	taskID := res.Effects[0].TargetID
+
+	// Modify task out-of-band to force G-UNDO-CONFLICT.
+	edited := "Edited by user"
+	if _, err := st.UpdateTask(ctx, taskID, store.TaskUpdateInput{Title: &edited}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-forced UndoBatch MUST return Undone=false with Conflict, err=nil, and NOT increment mutateCalls!
+	outcome, err := svc.UndoBatch(ctx, res.BatchID, false)
+	if err != nil || outcome.Undone || outcome.Conflict == nil || mutateCalls != 1 {
+		t.Fatalf("conflicted UndoBatch = (%+v, %v), mutateCalls=%d (want 1)", outcome, err, mutateCalls)
+	}
+
+	// Forced UndoBatch MUST succeed and trigger onMutate (count -> 2).
+	forced, err := svc.UndoBatch(ctx, res.BatchID, true)
+	if err != nil || !forced.Undone || forced.Result == nil || mutateCalls != 2 {
+		t.Fatalf("forced UndoBatch = (%+v, %v), mutateCalls=%d (want 2)", forced, err, mutateCalls)
 	}
 }

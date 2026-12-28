@@ -1,0 +1,430 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/futuretea/tickgo/internal/client/store"
+)
+
+const (
+	maxCaptureInputBytes = 32 << 10
+	maxExtraInputBytes   = 4 << 10
+)
+
+var (
+	// ErrAIDisabled is returned when an inference workflow is called while AI is disabled.
+	ErrAIDisabled = errors.New("AI assistant is disabled; enable it in AI Settings first")
+	// ErrInvalidAIInput is returned when request input violates bounds or requirements.
+	ErrInvalidAIInput = errors.New("invalid AI request input")
+)
+
+// CaptureRequest asks AI to convert raw messy notes into structured TickGo tasks.
+type CaptureRequest struct {
+	RawText  string  `json:"rawText"`
+	Timezone string  `json:"timezone,omitempty"`
+	ListID   *string `json:"listId,omitempty"`
+}
+
+// ScheduleRequest asks AI to plan overdue/unscheduled tasks against upcoming calendar load.
+type ScheduleRequest struct {
+	HorizonDays int    `json:"horizonDays,omitempty"`
+	Timezone    string `json:"timezone,omitempty"`
+	ListID      string `json:"listId,omitempty"`
+	Goal        string `json:"goal,omitempty"`
+}
+
+// BreakdownRequest asks AI to break a task into actionable subtasks with Pomodoro guidance.
+type BreakdownRequest struct {
+	TaskID       string `json:"taskId"`
+	Timezone     string `json:"timezone,omitempty"`
+	ExtraContext string `json:"extraContext,omitempty"`
+}
+
+// ReviewRequest asks AI to generate a narrative review and optional follow-up action proposal.
+type ReviewRequest struct {
+	Days     int    `json:"days,omitempty"`
+	Timezone string `json:"timezone,omitempty"`
+}
+
+// ProposalItemView presents field-level diff details and high-impact warnings for one planned op.
+type ProposalItemView struct {
+	Index              int                `json:"index"`
+	Op                 store.ActionOpKind `json:"op"`
+	Badge              string             `json:"badge"`
+	TargetTitle        string             `json:"targetTitle"`
+	Details            []string           `json:"details"`
+	HighImpactWarnings []string           `json:"highImpactWarnings,omitempty"`
+}
+
+// BreakdownAdvice provides bounded Pomodoro duration guidance for ProposeBreakdown.
+type BreakdownAdvice struct {
+	RecommendedFocusMinutes int    `json:"recommendedFocusMinutes"`
+	EstimatedPomodoros      int    `json:"estimatedPomodoros"`
+	FocusTip                string `json:"focusTip,omitempty"`
+}
+
+// AIProposal is a stateless, PreviewActionBatch-validated change proposal awaiting user confirmation.
+type AIProposal struct {
+	Kind             string                 `json:"kind"`
+	AssistantMessage string                 `json:"assistantMessage"`
+	Summary          string                 `json:"summary"`
+	Items            []ProposalItemView     `json:"items"`
+	Plan             store.ActionBatchInput `json:"plan"`
+	Preview          store.BatchResult      `json:"preview"`
+	BreakdownAdvice  *BreakdownAdvice       `json:"breakdownAdvice,omitempty"`
+}
+
+// AIReviewReport summarizes recent completions, Pomodoro focus, procrastination signals, and optional actions.
+type AIReviewReport struct {
+	PeriodStartDate       string      `json:"periodStartDate"`
+	PeriodEndDate         string      `json:"periodEndDate"`
+	Headline              string      `json:"headline"`
+	Highlights            []string    `json:"highlights"`
+	ProcrastinationNotes  []string    `json:"procrastinationNotes"`
+	NextActions           []string    `json:"nextActions"`
+	SuggestedProposal     *AIProposal `json:"suggestedProposal,omitempty"`
+	SuggestedProposalNote string      `json:"suggestedProposalNote,omitempty"`
+}
+
+// UndoBatchOutcome carries either a successful undo result or a structured post-batch conflict across MyGo IPC.
+type UndoBatchOutcome struct {
+	Undone   bool                     `json:"undone"`
+	Result   *store.UndoResult        `json:"result,omitempty"`
+	Conflict *store.UndoConflictError `json:"conflict,omitempty"`
+}
+
+// Engine coordinates AI configuration, OpenAI-compatible HTTP calls, and Slice 1 Store primitives.
+type Engine struct {
+	store      *store.Store
+	secrets    SecretStore
+	httpClient *http.Client
+	cfgMu      sync.Mutex
+}
+
+// NewEngine constructs an AI Engine with redirect-disabled, bounded HTTP transport.
+func NewEngine(st *store.Store, secrets SecretStore, httpClient *http.Client) *Engine {
+	if httpClient == nil {
+		httpClient = newSafeHTTPClient()
+	}
+	return &Engine{store: st, secrets: secrets, httpClient: httpClient}
+}
+
+// TestConnection validates endpoint settings and runs a minimal completion ping without leaking keys across origins.
+func (e *Engine) TestConnection(ctx context.Context, in ConnectionTestInput) (ConnectionTestResult, error) {
+	if !in.Preset.Valid() {
+		return ConnectionTestResult{}, fmt.Errorf("%w: invalid provider preset %q", ErrInvalidAIInput, in.Preset)
+	}
+	normURL, origin, err := ValidateBaseURL(in.BaseURL)
+	if err != nil {
+		return ConnectionTestResult{}, err
+	}
+	model := strings.TrimSpace(in.Model)
+	if model == "" {
+		return ConnectionTestResult{}, fmt.Errorf("%w: model name cannot be empty", ErrInvalidAIInput)
+	}
+
+	e.cfgMu.Lock()
+	saved, loadErr := e.loadStoredConfig(ctx)
+	e.cfgMu.Unlock()
+	if loadErr != nil {
+		return ConnectionTestResult{}, loadErr
+	}
+	apiKey, err := e.resolveAPIKeyForOrigin(saved, in.Preset, origin, in.APIKey)
+	if err != nil {
+		return ConnectionTestResult{}, err
+	}
+
+	testCtx, cancel := context.WithTimeout(ctx, connectionTestTimeout)
+	defer cancel()
+	start := time.Now()
+	_, err = e.callChatCompletions(testCtx, normURL, model, apiKey, "Reply ONLY with {\"ok\":true}.", "ping")
+	if err != nil {
+		return ConnectionTestResult{}, err
+	}
+	return ConnectionTestResult{
+		OK:        true,
+		Model:     model,
+		LatencyMs: time.Since(start).Milliseconds(),
+		Message:   "连接成功",
+	}, nil
+}
+
+// ProposeCapture converts messy text into a PreviewActionBatch-validated proposal without mutating SQLite.
+func (e *Engine) ProposeCapture(ctx context.Context, req CaptureRequest) (AIProposal, error) {
+	rawText := strings.TrimSpace(req.RawText)
+	if rawText == "" {
+		return AIProposal{}, fmt.Errorf("%w: rawText cannot be empty", ErrInvalidAIInput)
+	}
+	if len(rawText) > maxCaptureInputBytes {
+		return AIProposal{}, fmt.Errorf("%w: rawText exceeds %d bytes", ErrInvalidAIInput, maxCaptureInputBytes)
+	}
+	normURL, model, apiKey, err := e.requireEnabledEndpoint(ctx)
+	if err != nil {
+		return AIProposal{}, err
+	}
+	wsCtx, err := e.store.BuildWorkspaceContext(ctx, store.ContextOptions{Timezone: req.Timezone, HorizonDays: 7, MaxPerBucket: 5})
+	if err != nil {
+		return AIProposal{}, err
+	}
+	sys, user := buildCapturePrompts(wsCtx, rawText, req.ListID)
+	rawReply, err := e.callChatCompletions(ctx, normURL, model, apiKey, sys, user)
+	if err != nil {
+		return AIProposal{}, err
+	}
+	return e.decodeAndPreviewProposal(ctx, "capture", req.Timezone, rawReply)
+}
+
+// ProposeSchedule generates a balanced schedule proposal across overdue, today, and unscheduled tasks.
+func (e *Engine) ProposeSchedule(ctx context.Context, req ScheduleRequest) (AIProposal, error) {
+	if len(req.Goal) > maxExtraInputBytes {
+		return AIProposal{}, fmt.Errorf("%w: goal exceeds %d bytes", ErrInvalidAIInput, maxExtraInputBytes)
+	}
+	normURL, model, apiKey, err := e.requireEnabledEndpoint(ctx)
+	if err != nil {
+		return AIProposal{}, err
+	}
+	wsCtx, err := e.store.BuildWorkspaceContext(ctx, store.ContextOptions{
+		Timezone:     req.Timezone,
+		HorizonDays:  req.HorizonDays,
+		ListID:       req.ListID,
+		MaxPerBucket: 30,
+	})
+	if err != nil {
+		return AIProposal{}, err
+	}
+	sys, user := buildSchedulePrompts(wsCtx, req.Goal)
+	rawReply, err := e.callChatCompletions(ctx, normURL, model, apiKey, sys, user)
+	if err != nil {
+		return AIProposal{}, err
+	}
+	return e.decodeAndPreviewProposal(ctx, "schedule", req.Timezone, rawReply)
+}
+
+// ProposeBreakdown breaks an existing task into actionable subtasks with bounded Pomodoro advice.
+func (e *Engine) ProposeBreakdown(ctx context.Context, req BreakdownRequest) (AIProposal, error) {
+	taskID := strings.TrimSpace(req.TaskID)
+	if taskID == "" {
+		return AIProposal{}, fmt.Errorf("%w: taskId is required", ErrInvalidAIInput)
+	}
+	if len(req.ExtraContext) > maxExtraInputBytes {
+		return AIProposal{}, fmt.Errorf("%w: extraContext exceeds %d bytes", ErrInvalidAIInput, maxExtraInputBytes)
+	}
+	normURL, model, apiKey, err := e.requireEnabledEndpoint(ctx)
+	if err != nil {
+		return AIProposal{}, err
+	}
+	detail, err := e.store.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		return AIProposal{}, err
+	}
+	wsCtx, err := e.store.BuildWorkspaceContext(ctx, store.ContextOptions{Timezone: req.Timezone, HorizonDays: 1, MaxPerBucket: 1})
+	if err != nil {
+		return AIProposal{}, err
+	}
+	sys, user := buildBreakdownPrompts(detail, wsCtx.TodayDate, wsCtx.Timezone, req.ExtraContext)
+	rawReply, err := e.callChatCompletions(ctx, normURL, model, apiKey, sys, user)
+	if err != nil {
+		return AIProposal{}, err
+	}
+	return e.decodeAndPreviewBreakdown(ctx, req.Timezone, rawReply)
+}
+
+// GenerateReview synthesizes a narrative review report plus an optional PreviewActionBatch-validated follow-up proposal.
+func (e *Engine) GenerateReview(ctx context.Context, req ReviewRequest) (AIReviewReport, error) {
+	normURL, model, apiKey, err := e.requireEnabledEndpoint(ctx)
+	if err != nil {
+		return AIReviewReport{}, err
+	}
+	rev, err := e.store.BuildReviewSummary(ctx, store.ReviewOptions{Timezone: req.Timezone, Days: req.Days})
+	if err != nil {
+		return AIReviewReport{}, err
+	}
+	sys, user := buildReviewPrompts(rev)
+	rawReply, err := e.callChatCompletions(ctx, normURL, model, apiKey, sys, user)
+	if err != nil {
+		return AIReviewReport{}, err
+	}
+	return e.decodeReviewReport(ctx, rev, req.Timezone, rawReply)
+}
+
+// ApplyProposal commits a previously confirmed plan atomically under source="ai".
+func (e *Engine) ApplyProposal(ctx context.Context, plan store.ActionBatchInput) (store.BatchResult, error) {
+	plan.Source = "ai"
+	return e.store.ApplyActionBatch(ctx, plan)
+}
+
+// UndoBatch reverses a recorded batch and returns a structured UndoBatchOutcome for MyGo IPC.
+func (e *Engine) UndoBatch(ctx context.Context, batchID string, force bool) (UndoBatchOutcome, error) {
+	res, err := e.store.UndoActionBatch(ctx, batchID, force)
+	if err != nil {
+		var conflictErr *store.UndoConflictError
+		if errors.As(err, &conflictErr) {
+			return UndoBatchOutcome{Undone: false, Conflict: conflictErr}, nil
+		}
+		return UndoBatchOutcome{}, err
+	}
+	return UndoBatchOutcome{Undone: true, Result: &res}, nil
+}
+
+// ListRecentBatches returns recent local action batches ordered newest first.
+func (e *Engine) ListRecentBatches(ctx context.Context, limit int) ([]store.ActionBatchSummary, error) {
+	return e.store.ListActionBatches(ctx, limit)
+}
+
+func (e *Engine) requireEnabledEndpoint(ctx context.Context) (*url.URL, string, string, error) {
+	e.cfgMu.Lock()
+	cfg, err := e.loadStoredConfig(ctx)
+	e.cfgMu.Unlock()
+	if err != nil {
+		return nil, "", "", err
+	}
+	if !cfg.Enabled {
+		return nil, "", "", ErrAIDisabled
+	}
+	normURL, origin, err := ValidateBaseURL(cfg.BaseURL)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if strings.TrimSpace(cfg.Model) == "" {
+		return nil, "", "", fmt.Errorf("%w: model name is not configured", ErrInvalidAIInput)
+	}
+	apiKey, err := e.resolveAPIKeyForOrigin(cfg, cfg.Preset, origin, "")
+	if err != nil {
+		return nil, "", "", err
+	}
+	return normURL, strings.TrimSpace(cfg.Model), apiKey, nil
+}
+
+type llmProposalJSON struct {
+	AssistantMessage        string           `json:"assistantMessage"`
+	Summary                 string           `json:"summary"`
+	Ops                     []store.ActionOp `json:"ops"`
+	RecommendedFocusMinutes int              `json:"recommendedFocusMinutes"`
+	EstimatedPomodoros      int              `json:"estimatedPomodoros"`
+	FocusTip                string           `json:"focusTip"`
+}
+
+func (e *Engine) decodeAndPreviewProposal(ctx context.Context, kind, tzName, rawReply string) (AIProposal, error) {
+	obj, err := extractJSONObject(rawReply)
+	if err != nil {
+		return AIProposal{}, err
+	}
+	var parsed llmProposalJSON
+	if err := json.Unmarshal([]byte(obj), &parsed); err != nil {
+		return AIProposal{}, fmt.Errorf("parse AI proposal JSON: %w", err)
+	}
+	return e.buildValidatedProposal(ctx, kind, tzName, parsed, false)
+}
+
+func (e *Engine) decodeAndPreviewBreakdown(ctx context.Context, tzName, rawReply string) (AIProposal, error) {
+	obj, err := extractJSONObject(rawReply)
+	if err != nil {
+		return AIProposal{}, err
+	}
+	var parsed llmProposalJSON
+	if err := json.Unmarshal([]byte(obj), &parsed); err != nil {
+		return AIProposal{}, fmt.Errorf("parse AI breakdown JSON: %w", err)
+	}
+	return e.buildValidatedProposal(ctx, "breakdown", tzName, parsed, true)
+}
+
+func (e *Engine) buildValidatedProposal(
+	ctx context.Context,
+	kind, tzName string,
+	parsed llmProposalJSON,
+	withBreakdownAdvice bool,
+) (AIProposal, error) {
+	summary := strings.TrimSpace(parsed.Summary)
+	if summary == "" {
+		summary = "AI 提案"
+	}
+	plan := store.ActionBatchInput{
+		Source:   "ai",
+		Summary:  summary,
+		Timezone: tzName,
+		Ops:      parsed.Ops,
+	}
+	preview, err := e.store.PreviewActionBatch(ctx, plan)
+	if err != nil {
+		return AIProposal{}, err
+	}
+	prop := AIProposal{
+		Kind:             kind,
+		AssistantMessage: strings.TrimSpace(parsed.AssistantMessage),
+		Summary:          summary,
+		Items:            buildProposalItems(ctx, e.store, plan, preview),
+		Plan:             plan,
+		Preview:          preview,
+	}
+	if withBreakdownAdvice {
+		mins := parsed.RecommendedFocusMinutes
+		if mins <= 0 {
+			mins = 25
+		}
+		mins = max(5, min(mins, 120))
+		pomos := parsed.EstimatedPomodoros
+		if pomos <= 0 {
+			pomos = 1
+		}
+		pomos = max(1, min(pomos, 12))
+		prop.BreakdownAdvice = &BreakdownAdvice{
+			RecommendedFocusMinutes: mins,
+			EstimatedPomodoros:      pomos,
+			FocusTip:                strings.TrimSpace(parsed.FocusTip),
+		}
+	}
+	return prop, nil
+}
+
+func (e *Engine) decodeReviewReport(ctx context.Context, rev store.ReviewSummary, tzName, rawReply string) (AIReviewReport, error) {
+	obj, err := extractJSONObject(rawReply)
+	if err != nil {
+		return AIReviewReport{}, err
+	}
+	var parsed struct {
+		Headline             string           `json:"headline"`
+		Highlights           []string         `json:"highlights"`
+		ProcrastinationNotes []string         `json:"procrastinationNotes"`
+		NextActions          []string         `json:"nextActions"`
+		SuggestedSummary     string           `json:"suggestedSummary"`
+		SuggestedOps         []store.ActionOp `json:"suggestedOps"`
+	}
+	if err := json.Unmarshal([]byte(obj), &parsed); err != nil {
+		return AIReviewReport{}, fmt.Errorf("parse AI review JSON: %w", err)
+	}
+	report := AIReviewReport{
+		PeriodStartDate:      rev.PeriodStartDate,
+		PeriodEndDate:        rev.PeriodEndDate,
+		Headline:             strings.TrimSpace(parsed.Headline),
+		Highlights:           nonNilStrings(parsed.Highlights),
+		ProcrastinationNotes: nonNilStrings(parsed.ProcrastinationNotes),
+		NextActions:          nonNilStrings(parsed.NextActions),
+	}
+	if len(parsed.SuggestedOps) > 0 {
+		prop, pErr := e.buildValidatedProposal(ctx, "review", tzName, llmProposalJSON{
+			Summary: parsed.SuggestedSummary,
+			Ops:     parsed.SuggestedOps,
+		}, false)
+		if pErr != nil {
+			report.SuggestedProposalNote = fmt.Sprintf("模型附带的建议操作未通过安全校验（已自动忽略，仅保留复盘正文）：%v", pErr)
+		} else {
+			report.SuggestedProposal = &prop
+		}
+	}
+	return report, nil
+}
+
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}

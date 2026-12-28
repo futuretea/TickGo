@@ -9,6 +9,7 @@ import {
   ListIcon,
   QuadrantIcon,
   SearchIcon,
+  SparklesIcon,
   SunIcon,
   TimerIcon,
 } from "../../components/Icons";
@@ -28,6 +29,8 @@ interface SidebarProps {
   pomodoro: Snapshot | null;
   syncStatus: SyncStatus | null;
   onOpenSync: () => void;
+  aiEnabled?: boolean;
+  onOpenAI?: () => void;
   onCreateList: (name: string, color: string) => Promise<boolean>;
   onUpdateList: (id: string, name: string, color: string) => Promise<boolean>;
   onRequestDeleteList: (id: string, name: string, count: number) => void;
@@ -273,14 +276,40 @@ function SmartViewsNav({
 
 function SidebarSyncFooter({
   syncStatus,
+  aiEnabled,
+  onOpenAI,
   onClick,
 }: {
   syncStatus: SyncStatus | null;
+  aiEnabled?: boolean;
+  onOpenAI?: () => void;
   onClick: () => void;
 }) {
   const showPending = Boolean(syncStatus?.loggedIn && syncStatus.pendingCount > 0);
   return (
-    <div className="border-t border-[var(--border-subtle)] p-2.5">
+    <div className="space-y-1 border-t border-[var(--border-subtle)] p-2.5">
+      {onOpenAI && (
+        <button
+          type="button"
+          onClick={onOpenAI}
+          title="打开 AI 助手 (⌘J / Ctrl+J)"
+          className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-[var(--text-primary)]"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <SparklesIcon className={`h-4 w-4 shrink-0 ${aiEnabled ? "text-[var(--accent)]" : "text-[var(--text-tertiary)]"}`} />
+            <span className="truncate">AI 助手</span>
+          </span>
+          <span
+            className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+              aiEnabled
+                ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                : "bg-[var(--bg-active)] text-[var(--text-tertiary)]"
+            }`}
+          >
+            {aiEnabled ? "已启用" : "未开启"}
+          </span>
+        </button>
+      )}
       <button
         type="button"
         onClick={onClick}
@@ -342,6 +371,15 @@ export function Sidebar(props: SidebarProps) {
       </nav>
       <SidebarSyncFooter
         syncStatus={props.syncStatus}
+        aiEnabled={props.aiEnabled}
+        onOpenAI={
+          props.onOpenAI
+            ? () => {
+                props.onOpenAI?.();
+                props.onCloseMobile?.();
+              }
+            : undefined
+        }
         onClick={() => {
           props.onOpenSync();
           props.onCloseMobile?.();

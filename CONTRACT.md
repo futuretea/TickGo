@@ -11,7 +11,7 @@
 ```mermaid
 graph TB
     subgraph GoBackend["Go 模块边界（dir 粒度无环：graph/no-cycles）"]
-        CmdApp["cmd/app"] --> ClientPkg["internal/client/{platform,service,pomodoro,reminder,syncer,store}"]
+        CmdApp["cmd/app"] --> ClientPkg["internal/client/{ai,platform,service,pomodoro,reminder,syncer,store}"]
         CmdTickgo["cmd/tickgo"] --> MCPPkg["internal/client/mcp"]
         CmdTickgo --> ClientPkg
         MCPPkg --> ClientPkg
@@ -58,7 +58,8 @@ graph TB
 
 | 原语 / 能力 | 唯一入口路径 | 守住的不变量 | 禁止绕过的底层方式 / 门禁 |
 |------------|-------------|-------------|--------------------------|
-| 客户端凭据存储 | `internal/client/syncer/secrets.go`（`SecretStore` / `KeychainSecrets`） | Access/Refresh Token 仅存系统 Keychain/Keystore（多实例按 `deviceID` 前缀隔离），不落明文文件、不写入 SQLite、不暴露给 WebView | 禁止将 token/password 写入 `sync_meta`、日志文件或经 IPC 传回前端 |
+| 客户端凭据存储 | `internal/client/syncer/secrets.go`（`SecretStore` / `KeychainSecrets`） | Access/Refresh Token 与 AI API Key（按 `ai_api_key:<preset>` + Origin 隔离）仅存系统 Keychain/Keystore（多实例按 `deviceID` 前缀隔离），不落明文文件、不写入 SQLite、不暴露给 WebView | 禁止将 token/password/apiKey 写入 `sync_meta`、日志文件或经 IPC 传回前端；禁止跨 Preset/Origin 继承 AI 密钥 |
+| App 内嵌 AI 引擎与安全调用 | `internal/client/ai/{config.go,client.go,prompts.go,diffview.go,engine.go}`、`internal/client/service/ai.go` | 默认关闭（`enabled=false`）；`SaveConfig` 持锁先写 Keychain 再写纯本地 `sync_meta`；`ValidateBaseURL` 仅许 `http`/`https` 并拒内嵌凭据/Query/Fragment；HTTP 客户端禁重定向（`http.ErrUseLastResponse`）、2 MiB 响应限流与上游错误脱敏；全部写提案必经 `Store.PreviewActionBatch`（含字段级 Diff 与高影响警告）并由用户确认后再调 `ApplyProposal`；`UndoBatch` 返回强类型 `UndoBatchOutcome` 守住 `G-UNDO-CONFLICT` | 禁止在 `internal/client/ai` 导入 `internal/client/syncer`、禁止跟随重定向发送 `Authorization`、禁止未预览确认直接调用 `ApplyActionBatch`、禁止 `SaveConfig` 触发云同步 `onMutate` |
 | 快速添加持久化 | `internal/client/store/focus.go`（`Store.QuickAddTask` / `quickAddTaskTx`） | 唯一解析内联语法、前置 `domain.ValidateTaskTitle`、去重合并默认/内联标签并继承当前视图默认上下文的入口；`TaskService.QuickAddInContext` 与批次 `quick_add` 均复用本闸口 | 禁止在 `internal/client/service/`、`actions*.go` 或其他入口重复拼装 `domain.ParseQuickAdd` + `CreateTag` + `CreateTaskWithInput` |
 | AI / CLI 原子批次写与撤销账本 | `internal/client/store/{actions.go,actions_ops.go,actions_undo.go,context.go,review.go,paths.go}` | 闭集 7 种非删除动作（删除在类型与校验边界不可表达）；`PreviewActionBatch` 经真实事务 `ROLLBACK` 零副作用试算；`ApplyActionBatch` 单事务原子写业务表、`tasks_fts`、`sync_outbox` 与纯本地 `ai_action_batches`（保留最新 50 批、不入同步）；`UndoActionBatch` 覆盖 `tasks`/`task_tags`/`subtasks`/`lists` 冲突检测、按防孤儿顺序写回且严格使用单调递增 `updated_at_ms` 兼容 LWW；`OpenReadOnly` 与 `ResolveDBPath` 对缺失库零建库 | 禁止在批次动作中暴露永久删除操作、禁止将 `ai_action_batches` 写入 `sync_outbox`、禁止在撤销时倒退 `updated_at_ms` 或绕过跨实体冲突检查静默覆盖 |
 | 本机 CLI / `stdio` MCP 与跨进程刷新 | `cmd/tickgo/`、`internal/client/mcp/`、`cmd/app/watcher.go` | 零外部依赖 JSON-RPC 2.0 `stdio` MCP（`stdout` 严禁混入日志、4 MiB 限流）；`build:cli` 禁用 `-trimpath` 以保持 `mygo/plugins/sqlite` `libSqlitecore` 原生库定位（`MYGO_NATIVE_SQLITECORE` / 可执行文件同目录 / 本机缓存）；`cmd/app` 仅在 `WhenReady` 后由单协程轮询 `PRAGMA data_version` 并借 `wakeCh` 非阻塞激活检查，检测到外部提交后广播 `DataChanged` 并唤醒同步 | 禁止向 `mcp` `stdout` 输出非协议文本、禁止给 `build:cli` 添加 `-trimpath`、禁止在 `WhenReady` 前或在 UI 主线程直接执行外部 SQLite 轮询 |
@@ -73,6 +74,6 @@ graph TB
 
 ## 关键跨端与配置不变量
 
-- **单向生成同步**：修改 Go 绑定服务（`internal/client/service/**`）、其 IPC 签名暴露的跨包导出类型（`internal/domain/**`、`internal/client/{store,pomodoro,syncer}/**`、`internal/syncproto/**`）或 `mygo.config.ts` 后，必须重新运行 `./node_modules/.bin/mygo generate` 并同步提交更新后的 `frontend/src/generated/mygo.ts`。
+- **单向生成同步**：修改 Go 绑定服务（`internal/client/service/**`）、其 IPC 签名暴露的跨包导出类型（`internal/domain/**`、`internal/client/{ai,store,pomodoro,syncer}/**`、`internal/syncproto/**`）或 `mygo.config.ts` 后，必须重新运行 `./node_modules/.bin/mygo generate` 并同步提交更新后的 `frontend/src/generated/mygo.ts`。
 - **离线优先与测试独立性**：根目录 `package.json` 的 `test` 脚本不强绑 `tea-guard` 二进制（避免阻断未安装 `tea-guard` 的环境）；控熵与规则自测通过独立脚本 `bun run guard` 执行。
 - **防假绿治理**：`tea-guard.yaml` 开启 `governance.on_empty_rule / on_stale_ignore / on_stale_override: error`，仓库保持零 `tea-guard:ignore`、零未授权外置 `plugins`、零死 glob。
