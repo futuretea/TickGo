@@ -32,6 +32,9 @@ func buildMCPConfigExample(g globalOpts) map[string]any {
 	} else if g.dataDirFlag != "" {
 		args = append(args, "--data-dir", g.dataDirFlag)
 	}
+	if tz := strings.TrimSpace(g.tzFlag); tz != "" {
+		args = append(args, "--tz", tz)
+	}
 	args = append(args, "mcp")
 	return map[string]any{
 		"command": "tickgo",
@@ -108,10 +111,12 @@ var taskFieldExtractors = map[string]taskFieldExtractor{
 		}
 		return time.UnixMilli(*t.DueAtMs).In(loc).Format("2006-01-02 15:04")
 	},
-	"dueAllDay":        func(t store.TaskView, _ *time.Location) any { return t.DueAllDay },
-	"startAtMs":        func(t store.TaskView, _ *time.Location) any { return t.StartAtMs },
-	"durationMin":      func(t store.TaskView, _ *time.Location) any { return t.DurationMin },
-	"timeBlock":        func(t store.TaskView, loc *time.Location) any { return formatTaskTimeBlock(t.StartAtMs, t.DurationMin, loc) },
+	"dueAllDay":   func(t store.TaskView, _ *time.Location) any { return t.DueAllDay },
+	"startAtMs":   func(t store.TaskView, _ *time.Location) any { return t.StartAtMs },
+	"durationMin": func(t store.TaskView, _ *time.Location) any { return t.DurationMin },
+	"timeBlock": func(t store.TaskView, loc *time.Location) any {
+		return formatTaskTimeBlock(t.StartAtMs, t.DurationMin, loc)
+	},
 	"remindAtMs":       func(t store.TaskView, _ *time.Location) any { return t.RemindAtMs },
 	"recurrenceRule":   func(t store.TaskView, _ *time.Location) any { return t.RecurrenceRule },
 	"listId":           func(t store.TaskView, _ *time.Location) any { return t.ListID },

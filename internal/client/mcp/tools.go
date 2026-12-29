@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,10 +14,7 @@ import (
 	"github.com/futuretea/tickgo/internal/domain"
 )
 
-type toolCallParams struct {
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
-}
+var errUnknownTool = errors.New("unknown tool")
 
 type toolCallResult struct {
 	Content []toolTextContent `json:"content"`
@@ -28,22 +26,42 @@ type toolTextContent struct {
 	Text string `json:"text"`
 }
 
+func parseToolCallParams(rawParams json.RawMessage) (string, json.RawMessage, *rpcError) {
+	trimmed := bytes.TrimSpace(rawParams)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", nil, &rpcError{Code: -32602, Message: "invalid tools/call params: expected JSON object"}
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return "", nil, &rpcError{Code: -32602, Message: fmt.Sprintf("invalid tools/call params: %v", err)}
+	}
+	name, ok := decodeRequiredString(obj, "name")
+	if !ok || strings.TrimSpace(name) == "" {
+		return "", nil, &rpcError{Code: -32602, Message: "tool name must be a non-empty string"}
+	}
+	argsRaw, hasArgs := obj["arguments"]
+	if !hasArgs {
+		return name, json.RawMessage("{}"), nil
+	}
+	trimmedArgs := bytes.TrimSpace(argsRaw)
+	if len(trimmedArgs) == 0 || trimmedArgs[0] != '{' {
+		return "", nil, &rpcError{Code: -32602, Message: "invalid tools/call arguments: expected JSON object"}
+	}
+	return name, trimmedArgs, nil
+}
+
 func (s *Server) handleToolCall(ctx context.Context, rawParams json.RawMessage, errW io.Writer) (any, *rpcError) {
-	var p toolCallParams
-	if err := json.Unmarshal(rawParams, &p); err != nil {
-		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("invalid tools/call params: %v", err)}
+	name, args, rpcErr := parseToolCallParams(rawParams)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
-	if strings.TrimSpace(p.Name) == "" {
-		return nil, &rpcError{Code: -32602, Message: "tool name is required"}
-	}
-	args := p.Arguments
-	if len(args) == 0 {
-		args = json.RawMessage("{}")
-	}
-	payload, err := s.dispatchTool(ctx, p.Name, args)
+	payload, err := s.dispatchTool(ctx, name, args)
 	if err != nil {
+		if errors.Is(err, errUnknownTool) {
+			return nil, &rpcError{Code: -32602, Message: err.Error()}
+		}
 		if errW != nil {
-			_, _ = fmt.Fprintf(errW, "tickgo-mcp tool %s error: %v\n", p.Name, err)
+			_, _ = fmt.Fprintf(errW, "tickgo-mcp tool %s error: %v\n", name, err)
 		}
 		return makeToolError(err), nil
 	}
@@ -67,7 +85,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args json.RawMes
 	case "tickgo_undo_batch":
 		return s.toolUndoBatch(ctx, args)
 	default:
-		return nil, fmt.Errorf("unknown tool %q", name)
+		return nil, fmt.Errorf("%w: %q", errUnknownTool, name)
 	}
 }
 
@@ -76,6 +94,7 @@ func (s *Server) toolWorkspaceContext(ctx context.Context, args json.RawMessage)
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
 	}
+	in.Timezone = s.effectiveTimezone(in.Timezone)
 	return analytics.BuildWorkspaceContext(ctx, s.store, in)
 }
 
@@ -106,7 +125,7 @@ func (s *Server) toolSearchTasks(ctx context.Context, args json.RawMessage) (any
 		TagID:            in.TagID,
 		SearchQuery:      in.Query,
 		IncludeCompleted: in.IncludeCompleted,
-		Timezone:         in.Timezone,
+		Timezone:         s.effectiveTimezone(in.Timezone),
 	})
 	if err != nil {
 		return nil, err
@@ -148,6 +167,7 @@ func (s *Server) toolReviewSummary(ctx context.Context, args json.RawMessage) (a
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
 	}
+	in.Timezone = s.effectiveTimezone(in.Timezone)
 	return analytics.BuildReviewSummary(ctx, s.store, in)
 }
 
@@ -163,7 +183,7 @@ func (s *Server) toolQuickAdd(ctx context.Context, args json.RawMessage) (any, e
 	res, err := s.store.ApplyActionBatch(ctx, store.ActionBatchInput{
 		Source:   "mcp",
 		Summary:  fmt.Sprintf("Quick-add: %s", strings.TrimSpace(in.RawText)),
-		Timezone: in.Timezone,
+		Timezone: s.effectiveTimezone(in.Timezone),
 		Ops: []store.ActionOp{{
 			Op:      store.OpQuickAdd,
 			RawText: in.RawText,
@@ -196,7 +216,7 @@ func (s *Server) toolBatchActions(ctx context.Context, args json.RawMessage) (an
 	batchIn := store.ActionBatchInput{
 		Source:   "mcp",
 		Summary:  in.Summary,
-		Timezone: in.Timezone,
+		Timezone: s.effectiveTimezone(in.Timezone),
 		Ops:      in.Ops,
 	}
 	if in.DryRun {

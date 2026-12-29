@@ -437,7 +437,7 @@ func cmdMCP(ctx context.Context, g globalOpts, args []string, env Env) error {
 		return err
 	}
 	defer st.Close()
-	return mcp.NewServer(st, cliVersion).Serve(ctx, env.Stdin, env.Stdout, env.Stderr)
+	return mcp.NewServer(st, cliVersion).WithDefaultTimezone(g.tzFlag).Serve(ctx, env.Stdin, env.Stdout, env.Stderr)
 }
 
 func cmdDoctor(ctx context.Context, g globalOpts, args []string, env Env) error {

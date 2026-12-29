@@ -657,3 +657,97 @@ func TestCLIFlagParsingAndStrictPositionalArgs(t *testing.T) {
 		}
 	})
 }
+
+func TestCLIMCPAndDoctorTimezoneForwarding(t *testing.T) {
+	cfgDir := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "mcp-tz.db")
+
+	// 1. doctor --json includes --tz before "mcp" when set, and omits --tz when unset.
+	code, out, errOut := execCLI(t, []string{"--db", dbPath, "--tz", "Asia/Tokyo", "doctor", "--json"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("doctor --tz failed: code=%d err=%q", code, errOut)
+	}
+	var docWithTZ struct {
+		MCPConfigExample struct {
+			Args []string `json:"args"`
+		} `json:"mcpConfigExample"`
+	}
+	if err := json.Unmarshal([]byte(out), &docWithTZ); err != nil {
+		t.Fatalf("unmarshal doctor JSON: %v", err)
+	}
+	wantArgs := []string{"--db", dbPath, "--tz", "Asia/Tokyo", "mcp"}
+	if !slices.Equal(docWithTZ.MCPConfigExample.Args, wantArgs) {
+		t.Fatalf("doctor mcpConfigExample.args = %v, want %v", docWithTZ.MCPConfigExample.Args, wantArgs)
+	}
+
+	wantNoTZArgs := []string{"--db", dbPath, "mcp"}
+	for _, argv := range [][]string{
+		{"--db", dbPath, "doctor", "--json"},
+		{"--db", dbPath, "--tz", "   ", "doctor", "--json"},
+	} {
+		code, outNoTZ, errOut := execCLI(t, argv, "", nil, cfgDir)
+		if code != exitOK {
+			t.Fatalf("doctor %v failed: code=%d err=%q", argv, code, errOut)
+		}
+		var docNoTZ struct {
+			MCPConfigExample struct {
+				Args []string `json:"args"`
+			} `json:"mcpConfigExample"`
+		}
+		if err := json.Unmarshal([]byte(outNoTZ), &docNoTZ); err != nil {
+			t.Fatalf("unmarshal doctor JSON (%v): %v", argv, err)
+		}
+		if !slices.Equal(docNoTZ.MCPConfigExample.Args, wantNoTZArgs) {
+			t.Fatalf("doctor (%v) mcpConfigExample.args = %v, want %v", argv, docNoTZ.MCPConfigExample.Args, wantNoTZArgs)
+		}
+	}
+
+	// 2. tickgo --db <db> --tz Pacific/Kiritimati mcp forwards default --tz to MCP tools,
+	// while explicit per-call arguments.timezone ("Pacific/Honolulu", 24h behind) overrides it.
+	kiritimatiToday := time.Now().In(domain.ResolveLocation("Pacific/Kiritimati")).Format("2006-01-02")
+	honoluluToday := time.Now().In(domain.ResolveLocation("Pacific/Honolulu")).Format("2006-01-02")
+	if kiritimatiToday == honoluluToday {
+		t.Fatalf("test invariant violated: Pacific/Kiritimati and Pacific/Honolulu must differ in calendar date")
+	}
+
+	mcpInput := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tickgo_workspace_context","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tickgo_workspace_context","arguments":{"timezone":"Pacific/Honolulu"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tickgo_quick_add","arguments":{"rawText":"今天 Kiritimati 任务"}}}`,
+	}, "\n") + "\n"
+
+	code, mcpOut, mcpErr := execCLI(t, []string{"--db", dbPath, "--tz", "Pacific/Kiritimati", "mcp"}, mcpInput, nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tickgo --tz mcp failed: code=%d stderr=%q", code, mcpErr)
+	}
+	lines := strings.Split(strings.TrimSpace(mcpOut), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 MCP JSON-RPC responses, got %d: %q", len(lines), mcpOut)
+	}
+
+	decodeToolText := func(line string) string {
+		var resp struct {
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				IsError bool `json:"isError"`
+			} `json:"result"`
+			Error any `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(line), &resp); err != nil || resp.Error != nil || resp.Result.IsError || len(resp.Result.Content) == 0 {
+			t.Fatalf("unexpected MCP response %q (err=%v)", line, err)
+		}
+		return resp.Result.Content[0].Text
+	}
+
+	if text := decodeToolText(lines[0]); !strings.Contains(text, `"todayDate":"`+kiritimatiToday+`"`) || !strings.Contains(text, `"timezone":"Pacific/Kiritimati"`) {
+		t.Fatalf("default --tz Pacific/Kiritimati not applied to workspace_context: got %s, want todayDate=%s timezone=Pacific/Kiritimati", text, kiritimatiToday)
+	}
+	if text := decodeToolText(lines[1]); !strings.Contains(text, `"todayDate":"`+honoluluToday+`"`) || !strings.Contains(text, `"timezone":"Pacific/Honolulu"`) {
+		t.Fatalf("explicit arguments.timezone did not override --tz: got %s, want todayDate=%s timezone=Pacific/Honolulu", text, honoluluToday)
+	}
+	if text := decodeToolText(lines[2]); !strings.Contains(text, `"dueTz":"Pacific/Kiritimati"`) {
+		t.Fatalf("default --tz Pacific/Kiritimati not applied to tickgo_quick_add: got %s", text)
+	}
+}
