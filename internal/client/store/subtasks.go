@@ -10,13 +10,14 @@ import (
 	"github.com/futuretea/tickgo/internal/syncproto"
 )
 
-// ListSubtasks returns active subtasks for taskID ordered by sort_order.
+// ListSubtasks returns active subtasks for an active taskID ordered by sort_order.
 func (s *Store) ListSubtasks(ctx context.Context, taskID string) ([]domain.Subtask, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT id, task_id, title, done, sort_order, updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-		FROM subtasks
-		WHERE task_id = ? AND deleted_at_ms IS NULL
-		ORDER BY sort_order ASC, id ASC
+		SELECT s.id, s.task_id, s.title, s.done, s.sort_order, s.updated_at_ms, s.updated_by_device, s.deleted_at_ms, s.server_seq
+		FROM subtasks s
+		JOIN tasks t ON t.id = s.task_id
+		WHERE s.task_id = ? AND s.deleted_at_ms IS NULL AND t.deleted_at_ms IS NULL
+		ORDER BY s.sort_order ASC, s.id ASC
 	`, taskID)
 	if err != nil {
 		return nil, fmt.Errorf("list subtasks: %w", err)
@@ -132,24 +133,30 @@ func (s *Store) DeleteSubtask(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		now := domain.NextMonotonicMs(s.nextTimestampMs(), sub.UpdatedAtMs)
-		sub.DeletedAtMs = &now
-		sub.UpdatedAtMs = now
-		sub.UpdatedByDevice = s.deviceID
-		if _, err := tx.Execute(
-			`UPDATE subtasks SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_device = ? WHERE id = ?`,
-			now, sub.UpdatedAtMs, sub.UpdatedByDevice, id,
-		); err != nil {
-			return err
-		}
-		return enqueueOutboxTx(tx, syncproto.EntitySubtask, sub.ID, sub.UpdatedAtMs, sub.UpdatedByDevice, sub.DeletedAtMs, sub)
+		return softDeleteSubtaskTx(tx, s, sub)
 	})
+}
+
+func softDeleteSubtaskTx(tx *sqlite.Tx, s *Store, sub domain.Subtask) error {
+	now := domain.NextMonotonicMs(s.nextTimestampMs(), sub.UpdatedAtMs)
+	sub.DeletedAtMs = &now
+	sub.UpdatedAtMs = now
+	sub.UpdatedByDevice = s.deviceID
+	if _, err := tx.Execute(
+		`UPDATE subtasks SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_device = ? WHERE id = ?`,
+		now, sub.UpdatedAtMs, sub.UpdatedByDevice, sub.ID,
+	); err != nil {
+		return err
+	}
+	return enqueueOutboxTx(tx, syncproto.EntitySubtask, sub.ID, sub.UpdatedAtMs, sub.UpdatedByDevice, sub.DeletedAtMs, sub)
 }
 
 func getSubtaskTx(tx *sqlite.Tx, id string) (domain.Subtask, error) {
 	rows, err := tx.Query(
-		`SELECT id, task_id, title, done, sort_order, updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-		FROM subtasks WHERE id = ? AND deleted_at_ms IS NULL`,
+		`SELECT s.id, s.task_id, s.title, s.done, s.sort_order, s.updated_at_ms, s.updated_by_device, s.deleted_at_ms, s.server_seq
+		FROM subtasks s
+		JOIN tasks t ON t.id = s.task_id
+		WHERE s.id = ? AND s.deleted_at_ms IS NULL AND t.deleted_at_ms IS NULL`,
 		id,
 	)
 	if err != nil {

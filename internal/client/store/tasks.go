@@ -191,29 +191,56 @@ func (s *Store) ToggleTaskComplete(ctx context.Context, id, fallbackTZ string) (
 	return res, nil
 }
 
-// DeleteTask soft-deletes a task, removes it from FTS, and records a tombstone in sync_outbox.
+// DeleteTask soft-deletes a task along with its active subtasks and tag links,
+// removes it from FTS, and records tombstones in sync_outbox in one transaction.
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	return s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
 		task, err := getTaskTx(tx, id)
 		if err != nil {
 			return err
 		}
-		now := domain.NextMonotonicMs(s.nextTimestampMs(), task.UpdatedAtMs)
-		task.DeletedAtMs = &now
-		task.UpdatedAtMs = now
-		task.UpdatedByDevice = s.deviceID
-
-		if _, err := tx.Execute(
-			`UPDATE tasks SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_device = ? WHERE id = ?`,
-			now, task.UpdatedAtMs, task.UpdatedByDevice, id,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Execute("DELETE FROM tasks_fts WHERE task_id = ?", id); err != nil {
-			return err
-		}
-		return enqueueOutboxTx(tx, syncproto.EntityTask, task.ID, task.UpdatedAtMs, task.UpdatedByDevice, task.DeletedAtMs, task)
+		_, err = softDeleteTaskCascadeTx(tx, s, task)
+		return err
 	})
+}
+
+func softDeleteTaskCascadeTx(tx *sqlite.Tx, s *Store, task domain.Task) ([]string, error) {
+	subRows, err := tx.Query(
+		`SELECT id, task_id, title, done, sort_order, updated_at_ms, updated_by_device, deleted_at_ms, server_seq
+		FROM subtasks WHERE task_id = ? AND deleted_at_ms IS NULL ORDER BY sort_order ASC, id ASC`,
+		task.ID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	deletedSubIDs := make([]string, 0, len(subRows.Values))
+	for _, r := range subRows.Values {
+		sub := scanSubtask(r)
+		if err := softDeleteSubtaskTx(tx, s, sub); err != nil {
+			return nil, err
+		}
+		deletedSubIDs = append(deletedSubIDs, sub.ID)
+	}
+	if err := setTaskTagsTx(tx, s, task.ID, nil); err != nil {
+		return nil, err
+	}
+	now := domain.NextMonotonicMs(s.nextTimestampMs(), task.UpdatedAtMs)
+	task.DeletedAtMs = &now
+	task.UpdatedAtMs = now
+	task.UpdatedByDevice = s.deviceID
+	if _, err := tx.Execute(
+		`UPDATE tasks SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_device = ? WHERE id = ?`,
+		now, task.UpdatedAtMs, task.UpdatedByDevice, task.ID,
+	); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Execute(`DELETE FROM tasks_fts WHERE task_id = ?`, task.ID); err != nil {
+		return nil, err
+	}
+	if err := enqueueOutboxTx(tx, syncproto.EntityTask, task.ID, task.UpdatedAtMs, task.UpdatedByDevice, task.DeletedAtMs, task); err != nil {
+		return nil, err
+	}
+	return deletedSubIDs, nil
 }
 
 func (s *Store) spawnNextOccurrenceTx(tx *sqlite.Tx, completed domain.Task, fallbackTZ string) (*domain.Task, error) {

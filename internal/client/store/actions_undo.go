@@ -357,40 +357,11 @@ func undoCreatedTasksTx(tx *sqlite.Tx, s *Store, items []undoCreatedTask, res *U
 			}
 			continue
 		}
-		subRows, err := tx.Query(
-			`SELECT id, task_id, title, done, sort_order, updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-			FROM subtasks WHERE task_id = ? AND deleted_at_ms IS NULL`,
-			task.ID,
-		)
+		deletedSubIDs, err := softDeleteTaskCascadeTx(tx, s, task)
 		if err != nil {
 			return err
 		}
-		for _, r := range subRows.Values {
-			sub := scanSubtask(r)
-			if err := softDeleteSubtaskTx(tx, s, sub); err != nil {
-				return err
-			}
-			res.DeletedSubtasks = append(res.DeletedSubtasks, sub.ID)
-		}
-		if err := setTaskTagsTx(tx, s, task.ID, nil); err != nil {
-			return err
-		}
-		now := domain.NextMonotonicMs(s.nextTimestampMs(), task.UpdatedAtMs)
-		task.DeletedAtMs = &now
-		task.UpdatedAtMs = now
-		task.UpdatedByDevice = s.deviceID
-		if _, err := tx.Execute(
-			`UPDATE tasks SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_device = ? WHERE id = ?`,
-			now, task.UpdatedAtMs, task.UpdatedByDevice, task.ID,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Execute(`DELETE FROM tasks_fts WHERE task_id = ?`, task.ID); err != nil {
-			return err
-		}
-		if err := enqueueOutboxTx(tx, syncproto.EntityTask, task.ID, task.UpdatedAtMs, task.UpdatedByDevice, task.DeletedAtMs, task); err != nil {
-			return err
-		}
+		res.DeletedSubtasks = append(res.DeletedSubtasks, deletedSubIDs...)
 		res.DeletedTasks = append(res.DeletedTasks, task.ID)
 	}
 	return nil
@@ -443,18 +414,4 @@ func undoCreatedListsTx(tx *sqlite.Tx, s *Store, items []undoCreatedList, res *U
 		res.DeletedLists = append(res.DeletedLists, existing.ID)
 	}
 	return nil
-}
-
-func softDeleteSubtaskTx(tx *sqlite.Tx, s *Store, sub domain.Subtask) error {
-	now := domain.NextMonotonicMs(s.nextTimestampMs(), sub.UpdatedAtMs)
-	sub.DeletedAtMs = &now
-	sub.UpdatedAtMs = now
-	sub.UpdatedByDevice = s.deviceID
-	if _, err := tx.Execute(
-		`UPDATE subtasks SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_device = ? WHERE id = ?`,
-		now, sub.UpdatedAtMs, sub.UpdatedByDevice, sub.ID,
-	); err != nil {
-		return err
-	}
-	return enqueueOutboxTx(tx, syncproto.EntitySubtask, sub.ID, sub.UpdatedAtMs, sub.UpdatedByDevice, sub.DeletedAtMs, sub)
 }

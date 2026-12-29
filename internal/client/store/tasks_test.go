@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/futuretea/tickgo/internal/domain"
+	"github.com/futuretea/tickgo/internal/syncproto"
 )
 
 func TestListsTagsSubtasksAndSmartViews(t *testing.T) {
@@ -447,5 +450,427 @@ func TestQueryTasksSearchAccuracy(t *testing.T) {
 	allRes, err := st.QueryTasks(ctx, TaskFilter{View: domain.ViewAll, SearchQuery: "   \t\u3000  "})
 	if err != nil || len(allRes) != 14 {
 		t.Fatalf("whitespace-only search returned %d tasks (err=%v), want 14", len(allRes), err)
+	}
+}
+
+func TestDeleteTaskCascadesSubtasksAndTagsToOutboxAndSync(t *testing.T) {
+	ctx := context.Background()
+	stA, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open stA failed: %v", err)
+	}
+	defer stA.Close()
+
+	stB, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open stB failed: %v", err)
+	}
+	defer stB.Close()
+
+	tagKeep, err := stA.CreateTag(ctx, TagInput{Name: "Backend"})
+	if err != nil {
+		t.Fatalf("CreateTag keep failed: %v", err)
+	}
+	tagOld, err := stA.CreateTag(ctx, TagInput{Name: "Old"})
+	if err != nil {
+		t.Fatalf("CreateTag old failed: %v", err)
+	}
+	task, err := stA.CreateTaskWithInput(ctx, TaskCreateInput{
+		Title:  "Ship cascade fix",
+		TagIDs: []string{tagKeep.ID, tagOld.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithInput failed: %v", err)
+	}
+	// Remove tagOld beforehand so its task_tag row is already soft-deleted.
+	if err := stA.SetTaskTags(ctx, task.ID, []string{tagKeep.ID}); err != nil {
+		t.Fatalf("SetTaskTags failed: %v", err)
+	}
+	subActive, err := stA.CreateSubtask(ctx, task.ID, "Active child")
+	if err != nil {
+		t.Fatalf("CreateSubtask active failed: %v", err)
+	}
+	subAlreadyDel, err := stA.CreateSubtask(ctx, task.ID, "Deleted child")
+	if err != nil {
+		t.Fatalf("CreateSubtask alreadyDel failed: %v", err)
+	}
+	if err := stA.DeleteSubtask(ctx, subAlreadyDel.ID); err != nil {
+		t.Fatalf("DeleteSubtask failed: %v", err)
+	}
+
+	// Sync initial state to peer stB and ack outbox on stA so only DeleteTask records appear next.
+	initChanges, err := stA.ReadOutbox(ctx, 100)
+	if err != nil {
+		t.Fatalf("ReadOutbox init failed: %v", err)
+	}
+	if _, err := stB.ApplyRemoteChanges(ctx, initChanges, 1, time.Now().UnixMilli(), false); err != nil {
+		t.Fatalf("ApplyRemoteChanges init failed: %v", err)
+	}
+	acks := make([]OutboxAck, 0, len(initChanges))
+	for _, c := range initChanges {
+		acks = append(acks, OutboxAck{EntityType: c.EntityType, EntityID: c.EntityID, UpdatedAtMs: c.UpdatedAtMs})
+	}
+	if err := stA.AckOutbox(ctx, acks); err != nil {
+		t.Fatalf("AckOutbox init failed: %v", err)
+	}
+
+	// Record already-deleted subtask timestamp to verify DeleteTask does not re-tombstone it.
+	rowsBefore, err := stA.db.Query(ctx, `SELECT updated_at_ms FROM subtasks WHERE id = ?`, subAlreadyDel.ID)
+	if err != nil || len(rowsBefore.Values) != 1 {
+		t.Fatalf("query subAlreadyDel before failed: %v", err)
+	}
+	alreadyDelUpdated := asInt64(rowsBefore.Values[0][0])
+
+	if err := stA.DeleteTask(ctx, task.ID); err != nil {
+		t.Fatalf("DeleteTask failed: %v", err)
+	}
+
+	// Active child rows in subtasks and task_tags must be soft-deleted in SQLite.
+	subRows, err := stA.db.Query(ctx, `SELECT COUNT(*) FROM subtasks WHERE task_id = ? AND deleted_at_ms IS NULL`, task.ID)
+	if err != nil || asInt64(subRows.Values[0][0]) != 0 {
+		t.Fatalf("active subtasks after DeleteTask = %v (err=%v), want 0", subRows.Values, err)
+	}
+	tagRows, err := stA.db.Query(ctx, `SELECT COUNT(*) FROM task_tags WHERE task_id = ? AND deleted_at_ms IS NULL`, task.ID)
+	if err != nil || asInt64(tagRows.Values[0][0]) != 0 {
+		t.Fatalf("active task_tags after DeleteTask = %v (err=%v), want 0", tagRows.Values, err)
+	}
+	// Already-deleted subtask timestamp must remain unchanged.
+	rowsAfter, err := stA.db.Query(ctx, `SELECT updated_at_ms FROM subtasks WHERE id = ?`, subAlreadyDel.ID)
+	if err != nil || asInt64(rowsAfter.Values[0][0]) != alreadyDelUpdated {
+		t.Fatalf("already-deleted subtask updated_at_ms changed: got %v, want %d", rowsAfter.Values, alreadyDelUpdated)
+	}
+
+	// Outbox must contain tombstones for task, active subtask, and active task_tag ONLY (not already-deleted ones).
+	delChanges, err := stA.ReadOutbox(ctx, 100)
+	if err != nil {
+		t.Fatalf("ReadOutbox after DeleteTask failed: %v", err)
+	}
+	seen := make(map[string]bool, len(delChanges))
+	for _, c := range delChanges {
+		if c.DeletedAtMs == nil {
+			t.Fatalf("expected tombstone for %s:%s, got nil DeletedAtMs", c.EntityType, c.EntityID)
+		}
+		seen[string(c.EntityType)+":"+c.EntityID] = true
+	}
+	wantKeys := []string{
+		string(syncproto.EntityTask) + ":" + task.ID,
+		string(syncproto.EntitySubtask) + ":" + subActive.ID,
+		string(syncproto.EntityTaskTag) + ":" + taskTagKey(task.ID, tagKeep.ID),
+	}
+	if len(delChanges) != len(wantKeys) {
+		t.Fatalf("outbox tombstone count = %d (%v), want %d (%v)", len(delChanges), seen, len(wantKeys), wantKeys)
+	}
+	for _, k := range wantKeys {
+		if !seen[k] {
+			t.Fatalf("missing expected tombstone %s in outbox %v", k, seen)
+		}
+	}
+
+	// Propagating those tombstones to peer stB must also soft-delete task, subtask, and task_tag.
+	if _, err := stB.ApplyRemoteChanges(ctx, delChanges, 2, time.Now().UnixMilli(), false); err != nil {
+		t.Fatalf("ApplyRemoteChanges delete failed: %v", err)
+	}
+	peerSubs, err := stB.db.Query(ctx, `SELECT COUNT(*) FROM subtasks WHERE task_id = ? AND deleted_at_ms IS NULL`, task.ID)
+	if err != nil || asInt64(peerSubs.Values[0][0]) != 0 {
+		t.Fatalf("peer active subtasks after sync = %v (err=%v), want 0", peerSubs.Values, err)
+	}
+	peerTags, err := stB.db.Query(ctx, `SELECT COUNT(*) FROM task_tags WHERE task_id = ? AND deleted_at_ms IS NULL`, task.ID)
+	if err != nil || asInt64(peerTags.Values[0][0]) != 0 {
+		t.Fatalf("peer active task_tags after sync = %v (err=%v), want 0", peerTags.Values, err)
+	}
+}
+
+func TestSubtaskOperationsRejectSoftDeletedParentTask(t *testing.T) {
+	ctx := context.Background()
+
+	runScenario := func(t *testing.T, remoteOnlyParentDelete bool) {
+		st, err := Open(ctx, ":memory:")
+		if err != nil {
+			t.Fatalf("Open failed: %v", err)
+		}
+		defer st.Close()
+
+		task, err := st.CreateTaskWithInput(ctx, TaskCreateInput{Title: "Parent task"})
+		if err != nil {
+			t.Fatalf("CreateTaskWithInput failed: %v", err)
+		}
+		sub, err := st.CreateSubtask(ctx, task.ID, "Child item")
+		if err != nil {
+			t.Fatalf("CreateSubtask failed: %v", err)
+		}
+
+		if remoteOnlyParentDelete {
+			// Simulate an older client sending only a task tombstone without subtask tombstones.
+			delMs := task.UpdatedAtMs + 100
+			tomb := task
+			tomb.UpdatedAtMs = delMs
+			tomb.UpdatedByDevice = "legacy-peer"
+			tomb.DeletedAtMs = &delMs
+			payload, _ := json.Marshal(tomb)
+			if _, err := st.ApplyRemoteChanges(ctx, []syncproto.ChangeRecord{{
+				EntityType:      syncproto.EntityTask,
+				EntityID:        task.ID,
+				UpdatedAtMs:     delMs,
+				UpdatedByDevice: "legacy-peer",
+				DeletedAtMs:     &delMs,
+				Payload:         payload,
+			}}, 1, delMs, false); err != nil {
+				t.Fatalf("ApplyRemoteChanges task tombstone failed: %v", err)
+			}
+		} else {
+			if err := st.DeleteTask(ctx, task.ID); err != nil {
+				t.Fatalf("DeleteTask failed: %v", err)
+			}
+		}
+
+		subs, err := st.ListSubtasks(ctx, task.ID)
+		if err != nil {
+			t.Fatalf("ListSubtasks failed: %v", err)
+		}
+		if len(subs) != 0 {
+			t.Fatalf("ListSubtasks on deleted parent returned %d items, want 0", len(subs))
+		}
+		if _, err := st.ToggleSubtask(ctx, sub.ID); err == nil {
+			t.Fatalf("ToggleSubtask on deleted parent succeeded, want error")
+		}
+		if _, err := st.UpdateSubtaskTitle(ctx, sub.ID, "Renamed"); err == nil {
+			t.Fatalf("UpdateSubtaskTitle on deleted parent succeeded, want error")
+		}
+		if err := st.DeleteSubtask(ctx, sub.ID); err == nil {
+			t.Fatalf("DeleteSubtask on deleted parent succeeded, want error")
+		}
+		doneTrue := true
+		if _, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+			Source:  "cli",
+			Summary: "toggle orphan subtask",
+			Ops: []ActionOp{
+				{Op: OpSetSubtaskDone, SubtaskID: sub.ID, Done: &doneTrue},
+			},
+		}); err == nil {
+			t.Fatalf("ApplyActionBatch(OpSetSubtaskDone) on deleted parent succeeded, want error")
+		}
+	}
+
+	t.Run("local_delete_task", func(t *testing.T) { runScenario(t, false) })
+	t.Run("remote_task_only_tombstone", func(t *testing.T) { runScenario(t, true) })
+}
+
+func TestUndoActionBatchDetectsDeletedParentForSubtaskOps(t *testing.T) {
+	ctx := context.Background()
+
+	runScenario := func(t *testing.T, remoteOnlyParentDelete bool) {
+		st, err := Open(ctx, ":memory:")
+		if err != nil {
+			t.Fatalf("Open failed: %v", err)
+		}
+		defer st.Close()
+
+		task, err := st.CreateTaskWithInput(ctx, TaskCreateInput{Title: "Batch target"})
+		if err != nil {
+			t.Fatalf("CreateTaskWithInput failed: %v", err)
+		}
+		existingSub, err := st.CreateSubtask(ctx, task.ID, "Pre-existing step")
+		if err != nil {
+			t.Fatalf("CreateSubtask failed: %v", err)
+		}
+
+		doneTrue := true
+		batch, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+			Source:  "ai",
+			Summary: "update and add subtasks",
+			Ops: []ActionOp{
+				{Op: OpSetSubtaskDone, SubtaskID: existingSub.ID, Done: &doneTrue},
+				{Op: OpAddSubtasks, TaskID: task.ID, Titles: []string{"Added step"}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("ApplyActionBatch failed: %v", err)
+		}
+
+		if remoteOnlyParentDelete {
+			delMs := task.UpdatedAtMs + 500
+			tomb := task
+			tomb.UpdatedAtMs = delMs
+			tomb.UpdatedByDevice = "legacy-peer"
+			tomb.DeletedAtMs = &delMs
+			payload, _ := json.Marshal(tomb)
+			if _, err := st.ApplyRemoteChanges(ctx, []syncproto.ChangeRecord{{
+				EntityType:      syncproto.EntityTask,
+				EntityID:        task.ID,
+				UpdatedAtMs:     delMs,
+				UpdatedByDevice: "legacy-peer",
+				DeletedAtMs:     &delMs,
+				Payload:         payload,
+			}}, 1, delMs, false); err != nil {
+				t.Fatalf("ApplyRemoteChanges failed: %v", err)
+			}
+		} else {
+			if err := st.DeleteTask(ctx, task.ID); err != nil {
+				t.Fatalf("DeleteTask failed: %v", err)
+			}
+		}
+
+		// Clear outbox before undo so we can assert force=true does not emit orphan subtask updates.
+		prevOutbox, err := st.ReadOutbox(ctx, 100)
+		if err != nil {
+			t.Fatalf("ReadOutbox failed: %v", err)
+		}
+		acks := make([]OutboxAck, 0, len(prevOutbox))
+		for _, c := range prevOutbox {
+			acks = append(acks, OutboxAck{EntityType: c.EntityType, EntityID: c.EntityID, UpdatedAtMs: c.UpdatedAtMs})
+		}
+		if err := st.AckOutbox(ctx, acks); err != nil {
+			t.Fatalf("AckOutbox failed: %v", err)
+		}
+
+		_, err = st.UndoActionBatch(ctx, batch.BatchID, false)
+		var conflictErr *UndoConflictError
+		if !errors.As(err, &conflictErr) {
+			t.Fatalf("UndoActionBatch(force=false) err = %v, want *UndoConflictError", err)
+		}
+		if len(conflictErr.Conflicts) != 2 {
+			t.Fatalf("conflict count = %d (%+v), want 2", len(conflictErr.Conflicts), conflictErr.Conflicts)
+		}
+		wantReasons := map[string]bool{
+			"subtask deleted after batch":         false,
+			"created subtask deleted after batch": false,
+		}
+		for _, c := range conflictErr.Conflicts {
+			if _, ok := wantReasons[c.Reason]; !ok {
+				t.Fatalf("unexpected unmapped conflict reason %q (conflicts=%+v)", c.Reason, conflictErr.Conflicts)
+			}
+			wantReasons[c.Reason] = true
+		}
+		for reason, found := range wantReasons {
+			if !found {
+				t.Fatalf("missing expected conflict reason %q in %+v", reason, conflictErr.Conflicts)
+			}
+		}
+
+		// force=true must skip orphaned subtasks and emit zero subtask outbox writes.
+		undoRes, err := st.UndoActionBatch(ctx, batch.BatchID, true)
+		if err != nil {
+			t.Fatalf("UndoActionBatch(force=true) failed: %v", err)
+		}
+		if len(undoRes.RestoredSubtasks) != 0 || len(undoRes.DeletedSubtasks) != 0 {
+			t.Fatalf("force undo mutated orphaned subtasks: %+v", undoRes)
+		}
+		outboxAfter, err := st.ReadOutbox(ctx, 100)
+		if err != nil {
+			t.Fatalf("ReadOutbox after force undo failed: %v", err)
+		}
+		if len(outboxAfter) != 0 {
+			t.Fatalf("expected 0 outbox entries after force undo on deleted parent, got %+v", outboxAfter)
+		}
+	}
+
+	t.Run("local_delete_task", func(t *testing.T) { runScenario(t, false) })
+	t.Run("remote_task_only_tombstone", func(t *testing.T) { runScenario(t, true) })
+}
+
+func TestDeleteTaskPreventsZombieResurrectionOnBackupImport(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer st.Close()
+
+	tag, err := st.CreateTag(ctx, TagInput{Name: "Release"})
+	if err != nil {
+		t.Fatalf("CreateTag failed: %v", err)
+	}
+	task, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+		Title: "Prepare release notes",
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithInput failed: %v", err)
+	}
+
+	// Backup 1: taken when task had NO subtasks and NO tags.
+	snapBare, err := st.ExportSnapshot(ctx, "test")
+	if err != nil {
+		t.Fatalf("ExportSnapshot bare failed: %v", err)
+	}
+
+	// Later user adds a subtask and tag, then takes Backup 2.
+	sub, err := st.CreateSubtask(ctx, task.ID, "Draft changelog")
+	if err != nil {
+		t.Fatalf("CreateSubtask failed: %v", err)
+	}
+	if err := st.SetTaskTags(ctx, task.ID, []string{tag.ID}); err != nil {
+		t.Fatalf("SetTaskTags failed: %v", err)
+	}
+	snapFull, err := st.ExportSnapshot(ctx, "test")
+	if err != nil {
+		t.Fatalf("ExportSnapshot full failed: %v", err)
+	}
+
+	// User deletes the task.
+	if err := st.DeleteTask(ctx, task.ID); err != nil {
+		t.Fatalf("DeleteTask failed: %v", err)
+	}
+
+	// Scenario A: Importing Backup 1 (bare task) must NOT resurrect deleted subtask or tag.
+	if _, err := st.ImportSnapshot(ctx, []byte(snapBare.JSON), ImportConflictSkip); err != nil {
+		t.Fatalf("ImportSnapshot bare failed: %v", err)
+	}
+	detailBare, err := st.GetTaskDetail(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("GetTaskDetail after bare import failed: %v", err)
+	}
+	if len(detailBare.Subtasks) != 0 {
+		t.Fatalf("bare backup resurrected %d zombie subtasks: %+v", len(detailBare.Subtasks), detailBare.Subtasks)
+	}
+	if len(detailBare.TagIDs) != 0 {
+		t.Fatalf("bare backup resurrected zombie tags: %v", detailBare.TagIDs)
+	}
+
+	// Delete again, clear outbox, then Scenario B: Importing Backup 2 in default skip mode
+	// must revive both subtask and tag and enqueue them to sync_outbox.
+	if err := st.DeleteTask(ctx, task.ID); err != nil {
+		t.Fatalf("second DeleteTask failed: %v", err)
+	}
+	ob, err := st.ReadOutbox(ctx, 100)
+	if err != nil {
+		t.Fatalf("ReadOutbox before full import failed: %v", err)
+	}
+	acks := make([]OutboxAck, 0, len(ob))
+	for _, c := range ob {
+		acks = append(acks, OutboxAck{EntityType: c.EntityType, EntityID: c.EntityID, UpdatedAtMs: c.UpdatedAtMs})
+	}
+	if err := st.AckOutbox(ctx, acks); err != nil {
+		t.Fatalf("AckOutbox failed: %v", err)
+	}
+
+	impFull, err := st.ImportSnapshot(ctx, []byte(snapFull.JSON), ImportConflictSkip)
+	if err != nil {
+		t.Fatalf("ImportSnapshot full failed: %v", err)
+	}
+	if impFull.SubtasksImported != 1 || impFull.TaskTagsImported != 1 {
+		t.Fatalf("full skip import result = %+v, want SubtasksImported=1 TaskTagsImported=1", impFull)
+	}
+	detailFull, err := st.GetTaskDetail(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("GetTaskDetail after full import failed: %v", err)
+	}
+	if len(detailFull.Subtasks) != 1 || detailFull.Subtasks[0].ID != sub.ID {
+		t.Fatalf("full import subtasks = %+v, want [%s]", detailFull.Subtasks, sub.ID)
+	}
+	if len(detailFull.TagIDs) != 1 || detailFull.TagIDs[0] != tag.ID {
+		t.Fatalf("full import tagIds = %v, want [%s]", detailFull.TagIDs, tag.ID)
+	}
+	obAfter, err := st.ReadOutbox(ctx, 100)
+	if err != nil {
+		t.Fatalf("ReadOutbox after full import failed: %v", err)
+	}
+	seenRevived := make(map[string]bool, len(obAfter))
+	for _, c := range obAfter {
+		if c.DeletedAtMs == nil {
+			seenRevived[string(c.EntityType)+":"+c.EntityID] = true
+		}
+	}
+	if !seenRevived[string(syncproto.EntitySubtask)+":"+sub.ID] || !seenRevived[string(syncproto.EntityTaskTag)+":"+taskTagKey(task.ID, tag.ID)] {
+		t.Fatalf("revived subtask/task_tag missing from sync_outbox: %v", seenRevived)
 	}
 }
