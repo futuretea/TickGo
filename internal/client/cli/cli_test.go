@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -396,4 +398,262 @@ func TestCLITasksListExcludesWontDoByDefaultAndShowsInCompleted(t *testing.T) {
 	if !strings.Contains(allOut, "活跃待办项") || !strings.Contains(allOut, "已放弃项") {
 		t.Fatalf("tasks list --include-completed should include both todo and wont_do, got:\n%s", allOut)
 	}
+}
+
+func isJSONErrorOutput(stderr string) bool {
+	var env struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal([]byte(strings.TrimSpace(stderr)), &env) == nil && env.Error.Code != ""
+}
+
+func TestCLIFlagParsingAndStrictPositionalArgs(t *testing.T) {
+	cfgDir := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "cli-flags.db")
+
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workList, err := st.CreateList(context.Background(), store.ListInput{Name: "SingleDashList"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTaskWithInput(context.Background(), store.TaskCreateInput{
+		Title:  "SingleDashTask",
+		ListID: &workList.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	t.Run("SingleDashValueAndBoolFlags", func(t *testing.T) {
+		code, out, errOut := execCLI(t, []string{"--db", dbPath, "tasks", "list", "-view", "all", "-json"}, "", nil, cfgDir)
+		if code != exitOK || !strings.Contains(out, "SingleDashTask") {
+			t.Fatalf("tasks list -view all -json: code=%d out=%s err=%s", code, out, errOut)
+		}
+		code, out, errOut = execCLI(t, []string{"--db", dbPath, "tasks", "list", "-list", workList.ID, "-limit", "5", "-json"}, "", nil, cfgDir)
+		if code != exitOK || !strings.Contains(out, "SingleDashTask") {
+			t.Fatalf("tasks list -list -limit: code=%d out=%s err=%s", code, out, errOut)
+		}
+		code, out, errOut = execCLI(t, []string{"--db", dbPath, "context", "-days", "3", "-list", workList.ID, "-max-per-bucket", "5", "-json"}, "", nil, cfgDir)
+		if code != exitOK || !strings.Contains(out, "SingleDashTask") {
+			t.Fatalf("context single-dash flags: code=%d out=%s err=%s", code, out, errOut)
+		}
+		code, out, errOut = execCLI(t, []string{"--db", dbPath, "add", "TrailingListTask", "-list", workList.ID, "-json"}, "", nil, cfgDir)
+		if code != exitOK || !strings.Contains(out, "TrailingListTask") || strings.Contains(out, workList.ID+" TrailingListTask") {
+			t.Fatalf("add trailing -list: code=%d out=%s err=%s", code, out, errOut)
+		}
+		outFile := filepath.Join(t.TempDir(), "single-dash-export.json")
+		code, out, errOut = execCLI(t, []string{"--db", dbPath, "export", "-out", outFile, "-json"}, "", nil, cfgDir)
+		if code != exitOK || !strings.Contains(out, outFile) {
+			t.Fatalf("export -out -json: code=%d out=%s err=%s", code, out, errOut)
+		}
+		impDB := filepath.Join(t.TempDir(), "single-dash-import.db")
+		code, out, errOut = execCLI(t, []string{"--db", impDB, "import", "-file", outFile, "-json"}, "", nil, cfgDir)
+		if code != exitOK || !strings.Contains(out, `"tasksImported": 2`) {
+			t.Fatalf("import -file -json: code=%d out=%s err=%s", code, out, errOut)
+		}
+	})
+
+	t.Run("DanglingTrailingValueFlagsErrorWithoutDBCreation", func(t *testing.T) {
+		missingDB := filepath.Join(t.TempDir(), "must-not-exist.db")
+		code, _, errOut := execCLI(t, []string{"--db", missingDB, "add", "Hello", "--list"}, "", nil, cfgDir)
+		if code != exitUsage || isJSONErrorOutput(errOut) || !strings.Contains(errOut, "--list") {
+			t.Fatalf("add dangling --list: code=%d err=%q", code, errOut)
+		}
+		if _, err := os.Stat(missingDB); !os.IsNotExist(err) {
+			t.Fatalf("dangling --list must NOT create missing DB %s", missingDB)
+		}
+
+		code, _, errOut = execCLI(t, []string{"--db", missingDB, "add", "Hello", "--json", "--list"}, "", nil, cfgDir)
+		if code != exitUsage || !isJSONErrorOutput(errOut) {
+			t.Fatalf("add --json dangling --list: code=%d err=%q, want exitUsage JSON", code, errOut)
+		}
+		if _, err := os.Stat(missingDB); !os.IsNotExist(err) {
+			t.Fatalf("dangling --list with --json must NOT create missing DB %s", missingDB)
+		}
+
+		code, _, errOut = execCLI(t, []string{"--db", missingDB, "add", "-", "--list"}, "stdin text", nil, cfgDir)
+		if code != exitUsage {
+			t.Fatalf("add - --list: code=%d err=%q, want exitUsage", code, errOut)
+		}
+		code, _, errOut = execCLI(t, []string{"--db", dbPath, "tasks", "list", "extra", "--view"}, "", nil, cfgDir)
+		if code != exitUsage || !strings.Contains(errOut, "--view") {
+			t.Fatalf("tasks list extra --view: code=%d err=%q, want usage error mentioning --view", code, errOut)
+		}
+	})
+
+	t.Run("HasJSONFlagAccuracyAndLastWins", func(t *testing.T) {
+		missingDB := filepath.Join(t.TempDir(), "missing-json-check.db")
+		cases := []struct {
+			name     string
+			args     []string
+			wantCode int
+			wantJSON bool
+		}{
+			{
+				name:     "global_value_flag_skips_json_token",
+				args:     []string{"--db", "--json", "--unknown-global"},
+				wantCode: exitUsage,
+				wantJSON: false,
+			},
+			{
+				name:     "global_error_with_trailing_json",
+				args:     []string{"--unknown-global", "--json"},
+				wantCode: exitUsage,
+				wantJSON: true,
+			},
+			{
+				name:     "single_dash_json_error",
+				args:     []string{"--db", dbPath, "tasks", "list", "-view", "bogus", "-json"},
+				wantCode: exitUsage,
+				wantJSON: true,
+			},
+			{
+				name:     "query_value_equals_json_not_flag",
+				args:     []string{"--db", dbPath, "tasks", "list", "--query", "--json", "--bad"},
+				wantCode: exitUsage,
+				wantJSON: false,
+			},
+			{
+				name:     "bad_flag_with_real_json_flag",
+				args:     []string{"--db", dbPath, "tasks", "list", "--bad", "--json"},
+				wantCode: exitUsage,
+				wantJSON: true,
+			},
+			{
+				name:     "view_value_equals_json_not_flag",
+				args:     []string{"--db", dbPath, "tasks", "list", "--view", "--json"},
+				wantCode: exitUsage,
+				wantJSON: false,
+			},
+			{
+				name:     "cross_command_unknown_file_does_not_eat_json",
+				args:     []string{"--db", dbPath, "doctor", "--file", "--json"},
+				wantCode: exitUsage,
+				wantJSON: true,
+			},
+			{
+				name:     "last_wins_json_false_overrides_json_true",
+				args:     []string{"--db", dbPath, "tasks", "list", "--json", "--json=false", "--view", "bogus"},
+				wantCode: exitUsage,
+				wantJSON: false,
+			},
+			{
+				name:     "last_wins_json_true_overrides_json_false",
+				args:     []string{"--db", dbPath, "tasks", "list", "-json=false", "-json=1", "--view", "bogus"},
+				wantCode: exitUsage,
+				wantJSON: true,
+			},
+			{
+				name:     "double_dash_preserves_prior_json_flag",
+				args:     []string{"--db", missingDB, "tasks", "view", "--json", "--", "-id-with-dash", "--json=false"},
+				wantCode: exitUsage,
+				wantJSON: true,
+			},
+			{
+				name:     "query_consumes_double_dash_then_json_active",
+				args:     []string{"--db", missingDB, "tasks", "list", "--query", "--", "--json"},
+				wantCode: exitNotFound,
+				wantJSON: true,
+			},
+			{
+				name:     "double_dash_command_name_not_json",
+				args:     []string{"--", "--json"},
+				wantCode: exitUsage,
+				wantJSON: false,
+			},
+			{
+				name:     "invalid_json_bool_does_not_enable_json",
+				args:     []string{"--db", dbPath, "tasks", "list", "--json=notabool"},
+				wantCode: exitUsage,
+				wantJSON: false,
+			},
+			{
+				name:     "invalid_json_bool_preserves_prior_json_true",
+				args:     []string{"--db", dbPath, "tasks", "list", "--json", "--json=notabool"},
+				wantCode: exitUsage,
+				wantJSON: true,
+			},
+			{
+				name:     "add_double_dash_empty_stdin_preserves_json_stderr",
+				args:     []string{"--db", dbPath, "add", "--json", "--", "-"},
+				wantCode: exitUsage,
+				wantJSON: true,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				code, _, errOut := execCLI(t, tc.args, "", nil, cfgDir)
+				if code != tc.wantCode {
+					t.Fatalf("args=%v: code=%d, want %d (stderr=%q)", tc.args, code, tc.wantCode, errOut)
+				}
+				if gotJSON := isJSONErrorOutput(errOut); gotJSON != tc.wantJSON {
+					t.Fatalf("args=%v: jsonStderr=%v, want %v (stderr=%q)", tc.args, gotJSON, tc.wantJSON, errOut)
+				}
+			})
+		}
+
+		t.Run("flagset_without_json_flag_clears_jsonErr", func(t *testing.T) {
+			fs := newFlagSet("no-json-cmd")
+			fs.String("name", "", "name")
+			jsonErr := true
+			err := parseFlags(fs, []string{"--json"}, &jsonErr, io.Discard)
+			if err == nil || jsonErr {
+				t.Fatalf("expected parse error and jsonErr=false, got err=%v jsonErr=%v", err, jsonErr)
+			}
+		})
+	})
+
+	t.Run("DashPrefixedValuesAndDoubleDashTerminator", func(t *testing.T) {
+		code, _, errOut := execCLI(t, []string{"--db", dbPath, "review", "--days", "-1", "--json"}, "", nil, cfgDir)
+		if code != exitOK {
+			t.Fatalf("review --days -1 failed: code=%d err=%q", code, errOut)
+		}
+		code, _, errOut = execCLI(t, []string{"--db", dbPath, "tasks", "list", "--limit", "-5", "--json"}, "", nil, cfgDir)
+		if code != exitOK {
+			t.Fatalf("tasks list --limit -5 failed: code=%d err=%q", code, errOut)
+		}
+		code, _, errOut = execCLI(t, []string{"--db", dbPath, "tasks", "list", "--view", "-h"}, "", nil, cfgDir)
+		if code != exitUsage || !strings.Contains(errOut, `invalid view "-h"`) {
+			t.Fatalf("tasks list --view -h: code=%d err=%q, want invalid view -h", code, errOut)
+		}
+		code, out, errOut := execCLI(t, []string{"--db", dbPath, "add", "--", "--list"}, "", nil, cfgDir)
+		if code != exitOK || !strings.Contains(out, "--list") {
+			t.Fatalf("add -- --list: code=%d out=%q err=%q", code, out, errOut)
+		}
+		code, out, errOut = execCLI(t, []string{"--db", dbPath, "add", "-"}, "Task from stdin", nil, cfgDir)
+		if code != exitOK || !strings.Contains(out, "Task from stdin") {
+			t.Fatalf("add -: code=%d out=%q err=%q", code, out, errOut)
+		}
+	})
+
+	t.Run("FlagOnlySubcommandsRejectPositionalArgsAndAllowHelp", func(t *testing.T) {
+		strictCmds := [][]string{
+			{"context", "extra"},
+			{"tasks", "list", "all"},
+			{"batch", "preview", "--stdin", "extra"},
+			{"batch", "apply", "--stdin", "extra"},
+			{"batch", "history", "extra"},
+			{"review", "extra"},
+			{"doctor", "extra"},
+			{"export", "extra"},
+			{"import", "--stdin", "extra"},
+		}
+		for _, argv := range strictCmds {
+			code, _, errOut := execCLI(t, append([]string{"--db", dbPath}, argv...), "", nil, cfgDir)
+			if code != exitUsage || !strings.Contains(errOut, "positional arguments") {
+				t.Fatalf("tickgo %v: code=%d err=%q, want exitUsage positional args error", argv, code, errOut)
+			}
+			// Passing -h alongside positional args must still print help (exit 0).
+			helpArgs := append([]string{"--db", dbPath}, append(slices.Clone(argv), "-h")...)
+			code, out, errOut := execCLI(t, helpArgs, "", nil, cfgDir)
+			if code != exitOK || strings.TrimSpace(out) == "" || errOut != "" {
+				t.Fatalf("tickgo %v -h: code=%d out=%q err=%q, want exitOK help", argv, code, out, errOut)
+			}
+		}
+	})
 }

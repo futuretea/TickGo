@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -42,12 +43,19 @@ func DefaultEnv() Env {
 	}
 }
 
+var globalValueFlags = map[string]bool{
+	"--db":       true,
+	"--data-dir": true,
+	"--tz":       true,
+}
+
 type globalOpts struct {
 	dbFlag      string
 	dataDirFlag string
 	devFlag     bool
 	initFlag    bool
 	tzFlag      string
+	jsonErr     *bool
 }
 
 type cliError struct {
@@ -63,7 +71,7 @@ func (e *cliError) Error() string { return e.message }
 func Run(ctx context.Context, args []string, env Env) int {
 	g, subArgs, showHelp, err := parseGlobalOpts(args)
 	if err != nil {
-		writeCLIError(env.Stderr, hasJSONFlag(args), &cliError{exitCode: exitUsage, code: "usage_error", message: err.Error(), hint: "Run `tickgo --help` for usage."})
+		writeCLIError(env.Stderr, hasJSONFlag(args, globalValueFlags), &cliError{exitCode: exitUsage, code: "usage_error", message: err.Error(), hint: "Run `tickgo --help` for usage."})
 		return exitUsage
 	}
 	if showHelp || len(subArgs) == 0 || subArgs[0] == "help" {
@@ -71,7 +79,8 @@ func Run(ctx context.Context, args []string, env Env) int {
 		return exitOK
 	}
 
-	jsonErr := hasJSONFlag(subArgs)
+	jsonErr := hasJSONFlag(subArgs[1:], nil)
+	g.jsonErr = &jsonErr
 	cmdErr := dispatchCommand(ctx, g, subArgs, env)
 	if cmdErr == nil || errors.Is(cmdErr, errHelpPrinted) {
 		return exitOK
@@ -239,7 +248,7 @@ func missingDBError(res ResolvedDBPath) *cliError {
 
 // reorderArgs moves flags (including trailing flags after positional args) before positional arguments
 // while honoring "--" as end-of-flags, so Go's stdlib flag.FlagSet parses them predictably.
-func reorderArgs(args []string, valueFlags map[string]bool) []string {
+func reorderArgs(args []string, valueFlags map[string]bool) ([]string, error) {
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -250,7 +259,14 @@ func reorderArgs(args []string, valueFlags map[string]bool) []string {
 		if strings.HasPrefix(a, "-") && a != "-" {
 			flags = append(flags, a)
 			name, _, hasEq := strings.Cut(a, "=")
-			if !hasEq && valueFlags[name] && i+1 < len(args) {
+			if !hasEq && valueFlags[name] {
+				if i+1 >= len(args) {
+					return nil, &cliError{
+						exitCode: exitUsage,
+						code:     "usage_error",
+						message:  fmt.Sprintf("flag needs an argument: %s", name),
+					}
+				}
 				i++
 				flags = append(flags, args[i])
 			}
@@ -262,19 +278,80 @@ func reorderArgs(args []string, valueFlags map[string]bool) []string {
 		flags = append(flags, "--")
 		flags = append(flags, pos...)
 	}
-	return flags
+	return flags, nil
 }
 
-func hasJSONFlag(args []string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+func collectValueFlags(fs *flag.FlagSet) map[string]bool {
+	valueFlags := map[string]bool{}
+	fs.VisitAll(func(f *flag.Flag) {
+		if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+			return
 		}
-		if a == "--json" || a == "--json=true" {
-			return true
+		valueFlags["-"+f.Name] = true
+		valueFlags["--"+f.Name] = true
+	})
+	return valueFlags
+}
+
+func parseFlags(fs *flag.FlagSet, args []string, jsonErr *bool, stdout io.Writer) error {
+	valueFlags := collectValueFlags(fs)
+	if jsonErr != nil {
+		*jsonErr = fs.Lookup("json") != nil && hasJSONFlag(args, valueFlags)
+	}
+	reordered, err := reorderArgs(args, valueFlags)
+	if err != nil {
+		return err
+	}
+	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return printSubcommandHelp(stdout, fs.Name())
+		}
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: err.Error()}
+	}
+	return nil
+}
+
+func parseFlagsNoArgs(fs *flag.FlagSet, args []string, jsonErr *bool, stdout io.Writer) error {
+	if err := parseFlags(fs, args, jsonErr, stdout); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return &cliError{
+			exitCode: exitUsage,
+			code:     "usage_error",
+			message:  fmt.Sprintf("%s accepts flags only, not positional arguments", fs.Name()),
 		}
 	}
-	return false
+	return nil
+}
+
+func hasJSONFlag(args []string, valueFlags map[string]bool) bool {
+	asJSON := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		name, val, hasEq := strings.Cut(a, "=")
+		if name == "-json" || name == "--json" {
+			if !hasEq {
+				asJSON = true
+			} else if b, err := strconv.ParseBool(val); err == nil {
+				asJSON = b
+			}
+			continue
+		}
+		if !hasEq && valueFlags[name] && i+1 < len(args) {
+			i++
+		}
+	}
+	return asJSON
 }
 
 func classifyError(err error) *cliError {
