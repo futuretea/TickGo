@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import type { List, Priority, Tag, TaskDetail, TaskStatus, TaskUpdateInput } from "../../generated/mygo";
 import { CloseIcon, SparklesIcon, TimerIcon, TrashIcon } from "../../components/Icons";
 import { SlidingPill } from "../../components/SlidingIndicator";
@@ -8,6 +8,7 @@ import { PRIORITY_LIST } from "../../lib/taskMeta";
 import { ScheduleRecurrenceSection } from "./ScheduleRecurrenceSection";
 import { SubtaskSection } from "./SubtaskSection";
 import { TagPickerSection } from "./TagPickerSection";
+import { useTaskDraftSync } from "./useTaskDraftSync";
 
 interface TaskDetailPaneProps {
   detail: TaskDetail | null;
@@ -26,180 +27,6 @@ interface TaskDetailPaneProps {
   onStartFocus: (taskId: string, taskTitle: string) => void;
   aiEnabled?: boolean;
   onBreakdownTask?: (taskId: string, taskTitle: string) => void;
-}
-
-interface DraftSnapshot {
-  id: string;
-  serverTitle: string;
-  serverNotes: string;
-  title: string;
-  notes: string;
-}
-
-interface PendingPatch {
-  patch: TaskUpdateInput;
-  sentTitle?: string;
-  sentNotes?: string;
-}
-
-function computeDirtyPatch(cur: DraftSnapshot): PendingPatch | null {
-  if (!cur.id) return null;
-  const patch: TaskUpdateInput = {};
-  const trimmed = cur.title.trim();
-  let sentTitle: string | undefined;
-  let sentNotes: string | undefined;
-  if (trimmed && trimmed !== cur.serverTitle) {
-    patch.title = trimmed;
-    sentTitle = trimmed;
-  }
-  if (cur.notes !== cur.serverNotes) {
-    patch.notes = cur.notes;
-    sentNotes = cur.notes;
-  }
-  return sentTitle !== undefined || sentNotes !== undefined ? { patch, sentTitle, sentNotes } : null;
-}
-
-function syncSameTaskProps(
-  prev: DraftSnapshot,
-  nextTitle: string,
-  nextNotes: string,
-  setTitleState: (v: string) => void,
-  setNotesState: (v: string) => void
-) {
-  const titleClean = prev.title === prev.serverTitle || prev.title.trim() === prev.serverTitle;
-  const notesClean = prev.notes === prev.serverNotes;
-  prev.serverTitle = nextTitle;
-  prev.serverNotes = nextNotes;
-  if (titleClean && prev.title !== nextTitle) {
-    prev.title = nextTitle;
-    setTitleState(nextTitle);
-  }
-  if (notesClean && prev.notes !== nextNotes) {
-    prev.notes = nextNotes;
-    setNotesState(nextNotes);
-  }
-}
-
-interface InFlightSave {
-  id: string;
-  sentTitle?: string;
-  sentNotes?: string;
-}
-
-function isSameInFlight(active: InFlightSave | null, id: string, pending: PendingPatch): boolean {
-  return Boolean(
-    active && active.id === id && active.sentTitle === pending.sentTitle && active.sentNotes === pending.sentNotes
-  );
-}
-
-function applyConfirmedSave(cur: DraftSnapshot, pending: PendingPatch): boolean {
-  if (pending.sentTitle !== undefined) cur.serverTitle = pending.sentTitle;
-  if (pending.sentNotes !== undefined) cur.serverNotes = pending.sentNotes;
-  return !computeDirtyPatch(cur);
-}
-
-function useSavedNotice(mountedRef: React.RefObject<boolean>) {
-  const [savedNotice, setSavedNotice] = useState(false);
-  const timerRef = useRef<number | null>(null);
-
-  const clearSavedNotice = useCallback(() => setSavedNotice(false), []);
-  const markSaved = useCallback(() => {
-    if (!mountedRef.current) return;
-    setSavedNotice(true);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      if (mountedRef.current) setSavedNotice(false);
-    }, 1800);
-  }, [mountedRef]);
-
-  useEffect(() => () => {
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-  }, []);
-
-  return { savedNotice, markSaved, clearSavedNotice };
-}
-
-function readDetailFields(detail: TaskDetail | null): { id: string; title: string; notes: string } {
-  return { id: detail?.id ?? "", title: detail?.title ?? "", notes: detail?.notes ?? "" };
-}
-
-function useTaskDraftSync(
-  detail: TaskDetail | null,
-  onUpdateTask: (id: string, patch: TaskUpdateInput) => Promise<boolean>
-) {
-  const [title, setTitleState] = useState("");
-  const [notes, setNotesState] = useState("");
-  const latestRef = useRef<DraftSnapshot>({ id: "", serverTitle: "", serverNotes: "", title: "", notes: "" });
-  const inFlightRef = useRef<InFlightSave | null>(null);
-  const mountedRef = useRef(true);
-  const onUpdateRef = useRef(onUpdateTask);
-  onUpdateRef.current = onUpdateTask;
-  const { savedNotice, markSaved, clearSavedNotice } = useSavedNotice(mountedRef);
-
-  const flushDirty = useCallback(() => {
-    const targetId = latestRef.current.id;
-    const pending = computeDirtyPatch(latestRef.current);
-    if (!pending || isSameInFlight(inFlightRef.current, targetId, pending)) return;
-    const flight: InFlightSave = { id: targetId, sentTitle: pending.sentTitle, sentNotes: pending.sentNotes };
-    inFlightRef.current = flight;
-    void onUpdateRef.current(targetId, pending.patch)
-      .then((ok) => {
-        const active = ok && mountedRef.current && latestRef.current.id === targetId;
-        if (active && applyConfirmedSave(latestRef.current, pending)) markSaved();
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (inFlightRef.current === flight) inFlightRef.current = null;
-      });
-  }, [markSaved]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      flushDirty();
-    };
-  }, [flushDirty]);
-
-  const { id: detailId, title: detailTitle, notes: detailNotes } = readDetailFields(detail);
-
-  useEffect(() => {
-    if (latestRef.current.id !== detailId) {
-      if (latestRef.current.id) flushDirty();
-      inFlightRef.current = null;
-      setTitleState(detailTitle);
-      setNotesState(detailNotes);
-      clearSavedNotice();
-      latestRef.current = { id: detailId, serverTitle: detailTitle, serverNotes: detailNotes, title: detailTitle, notes: detailNotes };
-      return;
-    }
-    syncSameTaskProps(latestRef.current, detailTitle, detailNotes, setTitleState, setNotesState);
-  }, [detailId, detailTitle, detailNotes, flushDirty, clearSavedNotice]);
-
-  useEffect(() => {
-    if (!detailId || notes === latestRef.current.serverNotes) return;
-    const timer = window.setTimeout(flushDirty, 600);
-    return () => window.clearTimeout(timer);
-  }, [detailId, notes, flushDirty]);
-
-  const handleTitleBlur = () => {
-    if (!latestRef.current.title.trim()) {
-      latestRef.current.title = latestRef.current.serverTitle;
-      setTitleState(latestRef.current.serverTitle);
-      return;
-    }
-    flushDirty();
-  };
-
-  return {
-    title,
-    notes,
-    savedNotice,
-    setTitle: (v: string) => { setTitleState(v); latestRef.current.title = v; },
-    setNotes: (v: string) => { setNotesState(v); latestRef.current.notes = v; },
-    handleTitleBlur,
-    flushDirty,
-  };
 }
 
 function AutoSizeTitleField({

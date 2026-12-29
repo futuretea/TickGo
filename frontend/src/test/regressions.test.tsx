@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { useState } from "react";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { PomodoroService, type List, type Snapshot, type Tag, type TaskDetail, type TaskUpdateInput, type TaskView } from "../generated/mygo";
 import { shouldHandleAIShortcut, useAIConfig } from "../hooks/useAIConfig";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -859,5 +859,358 @@ describe("Cross-component & state-ownership regressions", () => {
       mutablePomo.stop = origStop;
       mutablePomo.startFocus = origStartFocus;
     }
+  });
+
+  function createDeferredDraftHarness() {
+    const calls: Array<{
+      id: string;
+      patch: TaskUpdateInput;
+      resolve: (ok: boolean) => void;
+      reject: (err: Error) => void;
+    }> = [];
+    const onUpdateTask = mock(
+      (id: string, patch: TaskUpdateInput) =>
+        new Promise<boolean>((resolve, reject) => {
+          calls.push({ id, patch, resolve, reject });
+        })
+    );
+    return { calls, onUpdateTask };
+  }
+
+  async function withOneShotFakeTimers(
+    run: (ctx: { timers: Map<number, () => void>; flushTimers: () => Promise<void> }) => Promise<void>
+  ) {
+    const origSetTimeout = window.setTimeout;
+    const origClearTimeout = window.clearTimeout;
+    const timers = new Map<number, () => void>();
+    let nextTimerId = 1;
+    window.setTimeout = ((fn: TimerHandler) => {
+      const id = nextTimerId++;
+      if (typeof fn === "function") timers.set(id, fn as () => void);
+      return id;
+    }) as unknown as typeof window.setTimeout;
+    window.clearTimeout = ((id: number) => {
+      timers.delete(id);
+    }) as unknown as typeof window.clearTimeout;
+    const flushTimers = async () => {
+      const snapshot = [...timers.entries()];
+      for (const [id] of snapshot) timers.delete(id);
+      await act(async () => {
+        for (const [, fn] of snapshot) fn();
+      });
+    };
+    try {
+      await run({ timers, flushTimers });
+    } finally {
+      window.setTimeout = origSetTimeout;
+      window.clearTimeout = origClearTimeout;
+    }
+  }
+
+  test("TaskDetailPane serializes in-flight draft saves, preserves reverts & empty-notes restores, and shows saved notice when reverting to in-flight value", async () => {
+    const { calls, onUpdateTask } = createDeferredDraftHarness();
+    const detailA: TaskDetail = { ...baseDetail, id: "task-a", title: "任务A", notes: "原文A" };
+    const view = render(<TaskDetailPane {...makeDetailProps(detailA, onUpdateTask)} />);
+    const notesEl = view.getByLabelText("备注") as HTMLTextAreaElement;
+
+    // 1) Revert "B" -> "A" while Save #1 ("B") is in-flight: Save #1 echo MUST NOT clobber "A", and Save #2 ("A") serializes
+    fireEvent.change(notesEl, { target: { value: "修改B" } });
+    fireEvent.blur(notesEl);
+    expect(calls.length).toBe(1);
+    expect(calls[0].patch).toEqual({ notes: "修改B" });
+
+    fireEvent.change(notesEl, { target: { value: "原文A" } });
+    fireEvent.blur(notesEl);
+    expect(calls.length).toBe(1);
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...detailA, notes: "修改B" }, onUpdateTask)} />);
+    expect((view.getByLabelText("备注") as HTMLTextAreaElement).value).toBe("原文A");
+
+    await act(async () => calls[0].resolve(true));
+    await waitFor(() => expect(calls.length).toBe(2));
+    expect(calls[1].id).toBe("task-a");
+    expect(calls[1].patch).toEqual({ notes: "原文A" });
+    await act(async () => calls[1].resolve(true));
+    await waitFor(() => expect(view.getByText("已保存")).toBeTruthy());
+
+    // 2) Clearing notes (sentNotes === "") while in-flight then restoring original text serializes Save #2
+    view.rerender(<TaskDetailPane {...makeDetailProps(detailA, onUpdateTask)} />);
+    fireEvent.change(notesEl, { target: { value: "" } });
+    fireEvent.blur(notesEl);
+    expect(calls.length).toBe(3);
+    expect(calls[2].patch).toEqual({ notes: "" });
+
+    fireEvent.change(notesEl, { target: { value: "原文A" } });
+    fireEvent.blur(notesEl);
+    expect(calls.length).toBe(3);
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...detailA, notes: "" }, onUpdateTask)} />);
+    expect((view.getByLabelText("备注") as HTMLTextAreaElement).value).toBe("原文A");
+    await act(async () => calls[2].resolve(true));
+    await waitFor(() => expect(calls.length).toBe(4));
+    expect(calls[3].patch).toEqual({ notes: "原文A" });
+    await act(async () => calls[3].resolve(true));
+
+    // 3) Concurrent "C" -> back to "B" while Save #1 ("B") is in-flight displays "已保存" with zero redundant Save #2
+    fireEvent.change(notesEl, { target: { value: "版本B" } });
+    fireEvent.blur(notesEl); // calls[4]
+    fireEvent.change(notesEl, { target: { value: "临时C" } });
+    fireEvent.blur(notesEl);
+    fireEvent.change(notesEl, { target: { value: "版本B" } });
+    await act(async () => calls[4].resolve(true));
+    expect(calls.length).toBe(5);
+    await waitFor(() => expect(view.getByText("已保存")).toBeTruthy());
+    view.unmount();
+  });
+
+  test("TaskDetailPane preserves A->B->A single-flight isolation without premature half-typed flush, handles onClose+unmount idempotency, and resets on detail=null", async () => {
+    const { calls, onUpdateTask } = createDeferredDraftHarness();
+    const detailA: TaskDetail = { ...baseDetail, id: "task-a", title: "任务A", notes: "原文A" };
+    const detailB: TaskDetail = { ...baseDetail, id: "task-b", title: "任务B", notes: "原文B" };
+    const view = render(<TaskDetailPane {...makeDetailProps(detailA, onUpdateTask)} />);
+
+    // 1) Clean A->B->A switch while Save #1 is in-flight MUST NOT prematurely flush an unblurred half-typed title
+    fireEvent.change(view.getByLabelText("备注"), { target: { value: "A-仅备注" } });
+    fireEvent.blur(view.getByLabelText("备注")); // calls[0]
+    expect(calls.length).toBe(1);
+    view.rerender(<TaskDetailPane {...makeDetailProps(detailB, onUpdateTask)} />);
+    view.rerender(<TaskDetailPane {...makeDetailProps(detailA, onUpdateTask)} />);
+    fireEvent.change(view.getByLabelText("任务标题"), { target: { value: "半截标题" } });
+    await act(async () => calls[0].resolve(true));
+    expect(calls.length).toBe(1); // Half-typed title stays local until explicit blur!
+    expect(view.queryByText("已保存")).toBeNull();
+    fireEvent.change(view.getByLabelText("任务标题"), { target: { value: "任务A" } });
+
+    // 2) Dirty A->B->A switch while Save #1 is in-flight preserves draft, avoids stale flicker, and drains via onClose+unmount idempotently
+    fireEvent.change(view.getByLabelText("备注"), { target: { value: "A-第一版" } });
+    fireEvent.blur(view.getByLabelText("备注")); // calls[1]
+    fireEvent.change(view.getByLabelText("备注"), { target: { value: "A-第二版" } });
+    view.rerender(<TaskDetailPane {...makeDetailProps(detailB, onUpdateTask)} />);
+    expect(calls.length).toBe(2);
+    expect((view.getByLabelText("备注") as HTMLTextAreaElement).value).toBe("原文B");
+
+    view.rerender(<TaskDetailPane {...makeDetailProps(detailA, onUpdateTask)} />);
+    expect((view.getByLabelText("备注") as HTMLTextAreaElement).value).toBe("A-第二版");
+    fireEvent.change(view.getByLabelText("备注"), { target: { value: "A-最终版" } });
+    fireEvent.blur(view.getByLabelText("备注"));
+    expect(calls.length).toBe(2);
+
+    const onClose = mock(() => view.unmount());
+    view.rerender(<TaskDetailPane {...makeDetailProps(detailA, onUpdateTask)} onClose={onClose} />);
+    fireEvent.click(view.getByRole("button", { name: "关闭详情" }));
+    expect(calls.length).toBe(2);
+    await act(async () => calls[1].resolve(true));
+    await waitFor(() => expect(calls.length).toBe(3));
+    expect(calls[2].id).toBe("task-a");
+    expect(calls[2].patch).toEqual({ notes: "A-最终版" });
+    await act(async () => calls[2].resolve(true));
+
+    // 3) Clearing detail to null flushes dirty draft cleanly and resets active state
+    const view2 = render(<TaskDetailPane {...makeDetailProps(detailB, onUpdateTask)} />);
+    fireEvent.change(view2.getByLabelText("备注"), { target: { value: "空前草稿" } });
+    view2.rerender(<TaskDetailPane {...makeDetailProps(detailB, onUpdateTask)} detail={null} />);
+    expect(calls.length).toBe(4);
+    expect(calls[3].id).toBe("task-b");
+    expect(calls[3].patch).toEqual({ notes: "空前草稿" });
+    await act(async () => calls[3].resolve(true));
+    view2.unmount();
+  });
+
+  test("TaskDetailPane reconciles idle external sync, blank-title in-flight restore, cross-field refreshes, and delayed React 19 echoes for both title and notes", async () => {
+    const { calls, onUpdateTask } = createDeferredDraftHarness();
+    const initial: TaskDetail = { ...baseDetail, id: "task-sync", title: "原标题", notes: "原备注" };
+    const view = render(<TaskDetailPane {...makeDetailProps(initial, onUpdateTask)} />);
+    const titleEl = view.getByLabelText("任务标题") as HTMLTextAreaElement;
+    const notesEl = view.getByLabelText("备注") as HTMLTextAreaElement;
+
+    // 1) Idle revert & blank-title blur keep external sync open
+    fireEvent.change(notesEl, { target: { value: "临时改动" } });
+    fireEvent.change(notesEl, { target: { value: "原备注" } });
+    fireEvent.change(titleEl, { target: { value: "   " } });
+    fireEvent.blur(titleEl);
+    expect(titleEl.value).toBe("原标题");
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "外部同步标题", notes: "外部同步备注" }, onUpdateTask)} />);
+    expect(titleEl.value).toBe("外部同步标题");
+    expect(notesEl.value).toBe("外部同步备注");
+
+    // 2) Single-field external sync during title save, blank-title restore to effectiveTitle, and savedNotice gating
+    fireEvent.change(titleEl, { target: { value: "在飞新标题" } });
+    fireEvent.blur(titleEl); // calls[0]
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "外部旧标题", notes: "并行外部备注" }, onUpdateTask)} />);
+    expect(titleEl.value).toBe("在飞新标题");
+    expect(notesEl.value).toBe("并行外部备注");
+
+    fireEvent.change(titleEl, { target: { value: "   " } });
+    fireEvent.blur(titleEl);
+    expect(titleEl.value).toBe("在飞新标题");
+    await act(async () => calls[0].resolve(true));
+    await waitFor(() => expect(view.getByText("已保存")).toBeTruthy());
+
+    // Saving notes while title is blank clears stale "已保存" and MUST NOT display "已保存"
+    fireEvent.change(titleEl, { target: { value: "   " } });
+    expect(view.queryByText("已保存")).toBeNull();
+    fireEvent.change(notesEl, { target: { value: "仅改备注" } });
+    fireEvent.blur(notesEl); // calls[1]
+    await act(async () => calls[1].resolve(true));
+    expect(view.queryByText("已保存")).toBeNull();
+    fireEvent.change(titleEl, { target: { value: "在飞新标题" } });
+
+    // 3) Cross-field prop refreshes protect BOTH confirmed title (when notes changes) and confirmed notes (when title changes)
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "外部旧标题", notes: "跨字段外部备注" }, onUpdateTask)} />);
+    expect(titleEl.value).toBe("在飞新标题");
+    expect(notesEl.value).toBe("跨字段外部备注");
+    fireEvent.change(notesEl, { target: { value: "已确认新备注" } });
+    fireEvent.blur(notesEl); // calls[2]
+    await act(async () => calls[2].resolve(true));
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "跨字段外部标题", notes: "跨字段外部备注" }, onUpdateTask)} />);
+    expect(titleEl.value).toBe("跨字段外部标题");
+    expect(notesEl.value).toBe("已确认新备注");
+
+    // 4) Delayed React 19 Save #1 prop echoes after chained Save #2 are suppressed for BOTH title and notes, then external sync resumes
+    fireEvent.change(titleEl, { target: { value: "标题B" } });
+    fireEvent.blur(titleEl); // calls[3]
+    fireEvent.change(titleEl, { target: { value: "标题C" } });
+    fireEvent.blur(titleEl);
+    await act(async () => calls[3].resolve(true));
+    await waitFor(() => expect(calls.length).toBe(5));
+    await act(async () => calls[4].resolve(true));
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "标题B", notes: "跨字段外部备注" }, onUpdateTask)} />);
+    expect(titleEl.value).toBe("标题C");
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "标题C", notes: "已确认新备注" }, onUpdateTask)} />);
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "标题B", notes: "已确认新备注" }, onUpdateTask)} />);
+    expect(titleEl.value).toBe("标题B");
+
+    fireEvent.change(notesEl, { target: { value: "备注B" } });
+    fireEvent.blur(notesEl); // calls[5]
+    fireEvent.change(notesEl, { target: { value: "备注C" } });
+    fireEvent.blur(notesEl);
+    await act(async () => calls[5].resolve(true));
+    await waitFor(() => expect(calls.length).toBe(7));
+    await act(async () => calls[6].resolve(true));
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "标题B", notes: "备注B" }, onUpdateTask)} />);
+    expect(notesEl.value).toBe("备注C");
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "标题B", notes: "备注C" }, onUpdateTask)} />);
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "标题B", notes: "备注B" }, onUpdateTask)} />);
+    expect(notesEl.value).toBe("备注B");
+    view.unmount();
+  });
+
+  test("TaskDetailPane clears stale echo sets after React 19 batched A->''->A reverts and prop-before-resolve A->B->C chains so later external sync applies", async () => {
+    const { calls, onUpdateTask } = createDeferredDraftHarness();
+    const initial: TaskDetail = { ...baseDetail, id: "task-stale", title: "A", notes: "Original" };
+    const view = render(<TaskDetailPane {...makeDetailProps(initial, onUpdateTask)} />);
+    const titleEl = view.getByLabelText("任务标题") as HTMLTextAreaElement;
+    const notesEl = view.getByLabelText("备注") as HTMLTextAreaElement;
+
+    // 1) F-1 Path A (T2 post-resolve batch): Original -> "" -> Original where React 19 batches setDetail("") + setDetail("Original")
+    fireEvent.change(notesEl, { target: { value: "" } });
+    fireEvent.blur(notesEl); // calls[0]
+    fireEvent.change(notesEl, { target: { value: "Original" } });
+    fireEvent.blur(notesEl);
+    await act(async () => calls[0].resolve(true));
+    await waitFor(() => expect(calls.length).toBe(2));
+    await act(async () => calls[1].resolve(true));
+    // Batched fresh detail object commits with notes still "Original" -> MUST clear stale ""
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, notes: "Original" }, onUpdateTask)} />);
+    // Subsequent genuine external sync / CLI / AI clear to "" MUST apply!
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, notes: "" }, onUpdateTask)} />);
+    expect(notesEl.value).toBe("");
+
+    // 2) F-1 Path A (T2 in-flight commit variant): "" -> "Temp" -> "" where fresh detail("") commits BEFORE Save #2 resolves
+    fireEvent.change(notesEl, { target: { value: "Temp" } });
+    fireEvent.blur(notesEl); // calls[2]
+    fireEvent.change(notesEl, { target: { value: "" } });
+    fireEvent.blur(notesEl);
+    await act(async () => calls[2].resolve(true));
+    await waitFor(() => expect(calls.length).toBe(4));
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, notes: "" }, onUpdateTask)} />);
+    await act(async () => calls[3].resolve(true));
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, notes: "Temp" }, onUpdateTask)} />);
+    expect(notesEl.value).toBe("Temp");
+
+    // 3) F-1 Path B (T3): A -> B -> C where prop "B" commits before Save #1 resolves, and prop "C" commits before Save #2 resolves
+    fireEvent.change(titleEl, { target: { value: "B" } });
+    fireEvent.blur(titleEl); // calls[4]
+    fireEvent.change(titleEl, { target: { value: "C" } });
+    fireEvent.blur(titleEl);
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "B", notes: "Temp" }, onUpdateTask)} />);
+    await act(async () => calls[4].resolve(true));
+    await waitFor(() => expect(calls.length).toBe(6));
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "C", notes: "Temp" }, onUpdateTask)} />);
+    await act(async () => calls[5].resolve(true));
+    // Later external sync / AI undo back to "B" MUST apply!
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "B", notes: "Temp" }, onUpdateTask)} />);
+    expect(titleEl.value).toBe("B");
+
+    // 4) F-1 Path B variant where Save #1 echo "B" did NOT commit before Save #1 resolved, then prop "C" commits before Save #2 resolves
+    fireEvent.change(titleEl, { target: { value: "D" } });
+    fireEvent.blur(titleEl); // calls[6]
+    fireEvent.change(titleEl, { target: { value: "E" } });
+    fireEvent.blur(titleEl);
+    await act(async () => calls[6].resolve(true));
+    await waitFor(() => expect(calls.length).toBe(8));
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "E", notes: "Temp" }, onUpdateTask)} />);
+    await act(async () => calls[7].resolve(true));
+    view.rerender(<TaskDetailPane {...makeDetailProps({ ...initial, title: "D", notes: "Temp" }, onUpdateTask)} />);
+    expect(titleEl.value).toBe("D");
+    view.unmount();
+  });
+
+  test("TaskDetailPane recovers from rejections, cancels debounce on failed blur, debounces empty-notes restores, and prevents duplicate failure loops", async () => {
+    await withOneShotFakeTimers(async ({ timers, flushTimers }) => {
+      const { calls, onUpdateTask } = createDeferredDraftHarness();
+      const initial: TaskDetail = { ...baseDetail, id: "task-err", title: "原标题", notes: "初始备注" };
+      const view = render(<TaskDetailPane {...makeDetailProps(initial, onUpdateTask)} />);
+      const notesEl = view.getByLabelText("备注") as HTMLTextAreaElement;
+
+      // 1) Rejected save cancels debounce (zero ghost retry) and does not deadlock queue
+      fireEvent.change(notesEl, { target: { value: "将失败的备注" } });
+      expect(timers.size).toBe(1);
+      fireEvent.blur(notesEl); // calls[0]
+      expect(timers.size).toBe(0);
+      await act(async () => calls[0].reject(new Error("sqlite busy")));
+      await flushTimers();
+      expect(calls.length).toBe(1);
+
+      fireEvent.blur(notesEl); // calls[1] explicit retry succeeds + savedNotice auto-hides via timer
+      expect(calls.length).toBe(2);
+      await act(async () => calls[1].resolve(true));
+      await waitFor(() => expect(view.getByText("已保存")).toBeTruthy());
+      expect(timers.size).toBe(1);
+      await flushTimers();
+      expect(view.queryByText("已保存")).toBeNull();
+
+      // 2) Debounce-without-blur restore after clearing notes to "" verifies effectiveNotes ?? (not ||)
+      fireEvent.change(notesEl, { target: { value: "" } });
+      fireEvent.blur(notesEl); // calls[2] (sentNotes === "")
+      expect(calls[2].patch).toEqual({ notes: "" });
+      fireEvent.change(notesEl, { target: { value: "将失败的备注" } }); // Revert without blur!
+      expect(timers.size).toBe(1);
+      await act(async () => calls[2].resolve(true));
+      await flushTimers();
+      expect(calls.length).toBe(4);
+      expect(calls[3].patch).toEqual({ notes: "将失败的备注" });
+      await act(async () => calls[3].resolve(true));
+      await flushTimers();
+
+      // 3) In-flight failure with repeated blur of same patch (both unchanged & reverted-to-same) MUST NOT auto-retry
+      fireEvent.change(notesEl, { target: { value: "失败版本1" } });
+      fireEvent.blur(notesEl); // calls[4]
+      fireEvent.blur(notesEl); // Duplicate blur with identical patch
+      fireEvent.change(notesEl, { target: { value: "临时不同" } });
+      fireEvent.blur(notesEl); // Marks pendingFlush = true
+      fireEvent.change(notesEl, { target: { value: "失败版本1" } }); // Reverted back to exact failed patch -> isSamePatch blocks auto-retry!
+      await act(async () => calls[4].resolve(false));
+      expect(calls.length).toBe(5);
+
+      // 4) In-flight failure with a DIFFERENT newer patch blurred tries newer patch once with no infinite loop
+      fireEvent.blur(notesEl); // calls[5] ("失败版本1")
+      fireEvent.change(notesEl, { target: { value: "更新版本2" } });
+      fireEvent.blur(notesEl);
+      await act(async () => calls[5].resolve(false));
+      await waitFor(() => expect(calls.length).toBe(7));
+      expect(calls[6].patch).toEqual({ notes: "更新版本2" });
+      await act(async () => calls[6].resolve(false));
+      expect(calls.length).toBe(7);
+      view.unmount();
+    });
   });
 });
