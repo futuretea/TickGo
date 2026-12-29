@@ -1,6 +1,8 @@
 package service
 
 import (
+	"strings"
+
 	"github.com/futuretea/tickgo/internal/client/ai"
 	"github.com/futuretea/tickgo/internal/client/platform"
 	"github.com/futuretea/tickgo/internal/client/pomodoro"
@@ -30,6 +32,16 @@ func NewBundle(version string) *Bundle {
 		Pomodoro: NewPomodoroService(nil, nil),
 		Sync:     NewSyncService(nil),
 		AI:       NewAIService(nil, nil),
+	}
+}
+
+// SetAppVersion updates the bound AppService version inside WhenReady without exposing an IPC method.
+func SetAppVersion(b *Bundle, version string) {
+	if b == nil || b.App == nil {
+		return
+	}
+	if trimmed := strings.TrimSpace(version); trimmed != "" {
+		b.App.version = trimmed
 	}
 }
 

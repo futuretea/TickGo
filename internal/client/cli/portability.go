@@ -35,7 +35,7 @@ func cmdExport(ctx context.Context, g globalOpts, args []string, env Env) error 
 	}
 	defer st.Close()
 
-	res, err := st.ExportSnapshot(ctx, cliVersion)
+	res, err := st.ExportSnapshot(ctx, Version)
 	if err != nil {
 		return err
 	}

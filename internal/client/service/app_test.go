@@ -394,3 +394,26 @@ func TestAIServiceUndoBatchOutcomeConflictAndNoSpuriousSync(t *testing.T) {
 		t.Fatalf("forced UndoBatch = (%+v, %v), mutateCalls=%d (want 2)", forced, err, mutateCalls)
 	}
 }
+
+func TestServiceSetAppVersionPropagatesToInfoAndExport(t *testing.T) {
+	h := newServiceHarness(t)
+	ctx := context.Background()
+
+	SetAppVersion(h.bundle, " 0.2.0-rc.1 ")
+	info, err := h.bundle.App.Info(ctx)
+	if err != nil || info.Version != "0.2.0-rc.1" {
+		t.Fatalf("App.Info after SetAppVersion = (%+v, %v), want Version=0.2.0-rc.1", info, err)
+	}
+
+	exported, err := h.bundle.App.ExportData(ctx)
+	if err != nil || !strings.Contains(exported.JSON, `"appVersion": "0.2.0-rc.1"`) {
+		t.Fatalf("ExportData did not include updated appVersion: err=%v json=%s", err, exported.JSON)
+	}
+
+	// Empty or whitespace version must leave existing version untouched.
+	SetAppVersion(h.bundle, "   ")
+	infoAfterBlank, err := h.bundle.App.Info(ctx)
+	if err != nil || infoAfterBlank.Version != "0.2.0-rc.1" {
+		t.Fatalf("blank SetAppVersion overwrote version: (%+v, %v)", infoAfterBlank, err)
+	}
+}

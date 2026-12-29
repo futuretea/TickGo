@@ -42,3 +42,15 @@ func TestNewSecretStorePolicy(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveAppVersion(t *testing.T) {
+	if got := resolveAppVersion(" 0.2.0 ", "0.1.0"); got != "0.2.0" {
+		t.Fatalf("resolveAppVersion(packaged) = %q, want 0.2.0", got)
+	}
+	if got := resolveAppVersion("   ", "0.1.0"); got != "0.1.0" {
+		t.Fatalf("resolveAppVersion(blank) = %q, want 0.1.0", got)
+	}
+	if got := resolveAppVersion("", "0.1.0"); got != "0.1.0" {
+		t.Fatalf("resolveAppVersion(empty) = %q, want 0.1.0", got)
+	}
+}

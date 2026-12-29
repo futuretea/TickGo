@@ -13,8 +13,10 @@ import (
 	"github.com/futuretea/tickgo/internal/client/store"
 )
 
+// Version holds the CLI/MCP build version and can be overridden at link time via -ldflags -X.
+var Version = "0.1.0"
+
 const (
-	cliVersion         = "0.1.0"
 	maxBatchInputBytes = 4 << 20
 
 	exitOK       = 0

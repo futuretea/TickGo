@@ -908,3 +908,46 @@ func TestCLIListsReviewListFilterAndUnlimitedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorAndExportUseInjectedVersionWithoutCreatingDB(t *testing.T) {
+	orig := Version
+	Version = "0.2.0-test"
+	t.Cleanup(func() { Version = orig })
+
+	cfgDir := t.TempDir()
+	missingDB := filepath.Join(t.TempDir(), "missing-version-check.db")
+
+	code, out, errOut := execCLI(t, []string{"--db", missingDB, "doctor", "--json"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("doctor failed: code=%d err=%s", code, errOut)
+	}
+	if _, err := os.Stat(missingDB); !os.IsNotExist(err) {
+		t.Fatalf("doctor unexpectedly created missing DB %s", missingDB)
+	}
+	var report struct {
+		Version           string `json:"version"`
+		SQLiteDriverReady bool   `json:"sqliteDriverReady"`
+	}
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("decode doctor JSON: %v (out=%s)", err, out)
+	}
+	if report.Version != "0.2.0-test" || !report.SQLiteDriverReady {
+		t.Fatalf("unexpected doctor report: %+v", report)
+	}
+
+	// Verify export snapshot also stamps injected Version into appVersion.
+	dbPath := filepath.Join(t.TempDir(), "export-ver.db")
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	code, expOut, errOut := execCLI(t, []string{"--db", dbPath, "export"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("export failed: code=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(expOut, `"appVersion": "0.2.0-test"`) {
+		t.Fatalf("export JSON did not stamp injected Version: %s", expOut)
+	}
+}

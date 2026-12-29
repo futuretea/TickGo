@@ -1,0 +1,165 @@
+name: Release Client
+
+on:
+  push:
+    tags:
+      - "client-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Build version for dry-run artifact (e.g. 0.1.0-dev); never publishes a GitHub Release"
+        required: false
+        default: "0.1.0-dev"
+        type: string
+
+concurrency:
+  group: release-client-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    name: Build & Verify macOS arm64 App & CLI
+    runs-on: macos-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install frontend and MyGo CLI dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Resolve and validate release version
+        id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            RAW="${REF_NAME#client-v}"
+          else
+            RAW="${INPUT_VERSION:-0.1.0-dev}"
+            RAW="${RAW#client-v}"
+            RAW="${RAW#v}"
+          fi
+          if [[ ! "${RAW}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "Invalid release version: ${RAW}" >&2
+            exit 1
+          fi
+          if [[ "${RAW}" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+          echo "version=${RAW}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run full Go and frontend test suites
+        run: bun run test
+
+      - name: Verify generated TypeScript bindings have zero drift
+        run: |
+          set -euo pipefail
+          go build -o "${RUNNER_TEMP}/tickgo-gen" ./cmd/app
+          MYGO_GENERATE="${RUNNER_TEMP}/mygo.ts" "${RUNNER_TEMP}/tickgo-gen"
+          diff -u frontend/src/generated/mygo.ts "${RUNNER_TEMP}/mygo.ts"
+
+      - name: Build macOS arm64 desktop DMG and self-contained CLI archive
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./node_modules/.bin/mygo build \
+            -platform darwin/arm64 \
+            -version "${VERSION}" \
+            -sign - \
+            -skip-notarize \
+            -o build
+
+          PLIST_VER="$(plutil -extract CFBundleShortVersionString raw build/darwin-arm64/TickGo.app/Contents/Info.plist)"
+          if [[ "${PLIST_VER}" != "${VERSION}" ]]; then
+            echo "Info.plist version mismatch: got ${PLIST_VER}, want ${VERSION}" >&2
+            exit 1
+          fi
+
+          DMG_SRC="build/darwin-arm64/tickgo-${VERSION}-arm64.dmg"
+          DYLIB_SRC="build/darwin-arm64/TickGo.app/Contents/Resources/libSqlitecore.dylib"
+          test -s "${DMG_SRC}"
+          test -s "${DYLIB_SRC}"
+
+          mkdir -p dist "${RUNNER_TEMP}/cli-stage" "${RUNNER_TEMP}/cli-unpack"
+          cp "${DMG_SRC}" "dist/tickgo-${VERSION}-darwin-arm64.dmg"
+
+          # Release CLI archive uses -trimpath to strip runner paths and ships the verified libSqlitecore.dylib alongside tickgo.
+          go build -trimpath \
+            -ldflags="-s -w -X github.com/futuretea/tickgo/internal/client/cli.Version=${VERSION}" \
+            -o "${RUNNER_TEMP}/cli-stage/tickgo" ./cmd/tickgo
+          cp "${DYLIB_SRC}" "${RUNNER_TEMP}/cli-stage/libSqlitecore.dylib"
+          tar -czf "dist/tickgo-${VERSION}-darwin-arm64.tar.gz" -C "${RUNNER_TEMP}/cli-stage" tickgo libSqlitecore.dylib
+
+          # Smoke-test the unpacked archive in a clean working directory without MYGO_NATIVE_SQLITECORE or build-host paths.
+          tar -xzf "dist/tickgo-${VERSION}-darwin-arm64.tar.gz" -C "${RUNNER_TEMP}/cli-unpack"
+          SMOKE_DB="${RUNNER_TEMP}/release-cli-smoke.db"
+          (
+            cd "${RUNNER_TEMP}/cli-unpack"
+            unset MYGO_NATIVE_SQLITECORE
+            ./tickgo --help >/dev/null
+            DOC="$(./tickgo --db "${SMOKE_DB}" doctor --json)"
+            printf '%s\n' "${DOC}" | grep -Fq '"sqliteDriverReady": true'
+            printf '%s\n' "${DOC}" | grep -Fq "\"version\": \"${VERSION}\""
+            test ! -e "${SMOKE_DB}"
+          )
+
+          (cd dist && shasum -a 256 "tickgo-${VERSION}-darwin-arm64.dmg" "tickgo-${VERSION}-darwin-arm64.tar.gz" > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload macOS client artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: tickgo-client-macos-arm64
+          path: dist/
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release Assets
+    needs: [build-macos]
+    if: startsWith(github.ref, 'refs/tags/client-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS client artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: tickgo-client-macos-arm64
+          path: dist
+
+      - name: Attach macOS client DMG, CLI archive, and checksums to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          prerelease: ${{ needs.build-macos.outputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          files: |
+            dist/*.dmg
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt

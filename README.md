@@ -4,11 +4,15 @@
 
 ## 核心能力
 
-- **核心待办**：收集箱、今天、最近 7 天、全部、已完成、自定义清单、多标签、4 级优先级、独立子任务清单、截止日期、提醒时间、基础重复规则（按天/周/月/年 + 间隔）及支持中文与符号的本地全文搜索（SQLite FTS5 + LIKE）。
+- **核心待办**：收集箱、今天、最近 7 天、全部、已完成（含不做归档 `wont_do`）、自定义清单、多标签、4 级优先级、独立子任务清单、截止日期、提醒时间、基础重复规则（按天/周/月/年 + 间隔）及支持中文与符号的本地全文搜索（SQLite FTS5 + LIKE）。
+- **日历与时间块排程**：月视图 / 周视图与周时间轴，支持待排期抽屉、跨日期与时段拖拽排程、15–720 分钟任务时间块（向后兼容旧库只读打开），以及按清单筛选与已完成切换。
 - **四象限（Eisenhower Matrix）**：与 4 级优先级同源映射（I 重要且紧急 / II 重要不紧急 / III 不重要但紧急 / IV 不重要不紧急），桌面端支持跨象限拖拽，移动端支持下拉快捷切换与按清单筛选。
-- **番茄专注**：Go 侧防休眠漂移倒计时引擎（专注 / 短休 / 长休）、关联任务专注、今日 / 近 7 天 / 累计专注统计；桌面端菜单栏支持等宽实时倒计时与快捷暂停/结束。
+- **番茄专注**：Go 侧防休眠与时钟漂移倒计时引擎（专注 / 短休 / 长休）、关联任务专注、今日 / 近 7 天 / 累计专注统计；桌面端菜单栏支持等宽实时倒计时与快捷暂停/结束。
+- **可选内嵌 AI 助手（默认关闭）**：基于原生多厂商 Go SDK 支持 OpenAI、Anthropic、Google Gemini、OpenRouter、DeepSeek、Ollama 及自定义 OpenAI-Compatible 端点与动态 `/models` 发现，支持自然语言规划/排期/拆解/周期复盘、流式思考进度、写前全字段 Diff 预览确认与本地可撤销批次账本（冲突检测保护）；API Key 按预设与 Origin 隔离存系统 Keychain，不入云同步。
+- **本机 CLI 与 `stdio` MCP Server**：独立 `tickgo` 命令行支持 `context`、`lists`、`tasks list/view`、`add`、`batch preview/apply/history/undo`、`review`、`export/import`、`doctor` 及零外部依赖 JSON-RPC 2.0 `stdio` `mcp` 服务（带标准只读/写入 `annotations`），与桌面端共享本地 WAL 数据库并通过 `PRAGMA data_version` 自动跨进程刷新 UI。
+- **本地 JSON 快照导出与导入**：一键导出不含凭据的活跃领域数据快照（清单、标签、任务、子任务、专注记录），支持导入前预览确认与跳过/覆盖冲突策略，非破坏合并且自动入云同步队列。
 - **桌面原生与移动触控**：
-  - 桌面端：系统托盘（关闭主窗自动隐藏到托盘）、到期/番茄结束系统通知、全局快捷键 `Cmd/Ctrl+Shift+Space` 唤起悬浮快录面板（支持 `!高/!中/!低`、`#标签`、`今天/明天/后天/下周`）。
+  - 桌面端：系统托盘（关闭主窗自动隐藏到托盘）、到期/番茄结束系统通知、全局快捷键 `Cmd/Ctrl+Shift+Space` 唤起悬浮快录面板（支持 `!高/!中/!低`、`#标签`、`今天/明天/后天/下周`），顶层渲染异常兜底与一键恢复。
   - 移动端：响应式底栏导航、浮动快速添加底表、触觉反馈（`mygo.Haptics`）、切后台自动申请系统保活时间刷新同步队列（`mygo.Power.KeepRunning`）、断网恢复自动重连同步（`mygo.Network`）。
 - **自建离线多端实时同步**：
   - 客户端本地 SQLite（`mygo/plugins/sqlite`，全平台免 CGO）+ Outbox 合并推送 + 服务端单调 `server_seq` 增量拉取 + WebSocket 轻量唤醒。
@@ -18,7 +22,7 @@
 
 - **Go**: `1.27.3+`（仓库 [.tool-versions](.tool-versions) 已固定为 `1.27.5`）
 - **Bun**: `1.4+`
-- **桌面端**：macOS 12+ 自带 WKWebView（免 CGO）；Windows 需 WebView2；Linux 需 GTK 4.14+ 与 WebKitGTK 6.0。
+- **桌面端**：macOS 13+（Apple Silicon / `darwin-arm64`，自带 WKWebView 免 CGO）；Windows 需 WebView2；Linux 需 GTK 4.14+ 与 WebKitGTK 6.0。
 - **移动端（可选）**：iOS 需完整 Xcode；Android 需 Android Studio（SDK + NDK）。可用 `bun run doctor` 一键体检。
 
 ## 本地开发
@@ -40,6 +44,15 @@ TICKGO_DATA_DIR=/tmp/tickgo-dev-a bun run dev
 TICKGO_DATA_DIR=/tmp/tickgo-dev-b go run ./cmd/app
 ```
 
+本机 CLI 与 MCP 调试：
+
+```bash
+bun run build:cli
+./build/tickgo doctor --json
+./build/tickgo --dev context --json
+./build/tickgo --dev mcp
+```
+
 移动端调试（需先通过 `bun run doctor` 确认 Xcode / Android SDK 就绪）：
 
 ```bash
@@ -47,16 +60,16 @@ bun run dev:ios
 bun run dev:android
 ```
 
-测试与类型检查：
+测试与架构门禁：
 
 ```bash
 bun run test
-go vet ./...
+bun run guard   # 需本机已安装 tea-guard
 ```
 
 ## 服务端自建部署
 
-`cmd/server` 完全不依赖 `egoist/mygo`，是零外部数据库、纯静态（`CGO_ENABLED=0`）的单二进制同步服务，常驻内存仅约 **15–25 MB**，适合 1C512M / 1C1G 轻量 VPS、树莓派或 NAS。
+`cmd/server` 完全不依赖 `egoist/mygo`，是零外部数据库、纯静态（`CGO_ENABLED=0`）的单二进制同步服务，常驻内存仅约 **15–25 MB**，适合 1C512M / 1C1G 轻量 VPS、树莓派或 NAS。所有运行日志以结构化 `slog` 文本输出至 `stderr`（脱敏不记录凭据与查询串）。
 
 ### 方式 0：一键安装 / 升级脚本（推荐）
 
@@ -167,20 +180,44 @@ tickgo-server backup --db /var/lib/tickgo/tickgo-server.db --dir /var/lib/tickgo
 | `TICKGO_ADMIN_EMAIL` / `TICKGO_ADMIN_PASSWORD[_FILE]` | 空 | 可选首次启动自动建号（幂等，已存在时跳过且不覆写密码） |
 | `TICKGO_JWT_SECRET[_FILE]` | 自动生成并持久化于 DB | 可选，至少 32 字节的 JWT 签名密钥 |
 
-### 发布自动化
+## 客户端打包与发布自动化
 
-推送 `v*` 或 `server-v*` 标签会自动触发 [.github/workflows/release-server.yml](.github/workflows/release-server.yml)，验证测试后发布 `linux/amd64` + `linux/arm64` 静态二进制与校验和至 GitHub Releases，并推送多架构镜像到 `ghcr.io/futuretea/tickgo-server`。
+服务端与客户端采用独立标签发版，避免跨工作流并发创建 Release：
 
-## 客户端打包
+- **服务端发布**：推送 `server-v*`（或 `v*`）触发 [.github/workflows/release-server.yml](.github/workflows/release-server.yml)，通过服务端测试后发布 `linux/amd64` + `linux/arm64` 静态二进制与 `SHA256SUMS.txt` 至 GitHub Releases，并推送多架构镜像到 `ghcr.io/futuretea/tickgo-server`。
+- **客户端发布（macOS arm64 + CLI）**：推送 `client-v*` 触发 [.github/workflows/release-client.yml](.github/workflows/release-client.yml)（亦可在 GitHub Actions 手动执行 `workflow_dispatch` 预演构建但不发正式 Release），在 `macos-latest` 验证全仓测试与绑定零漂移后，发布：
+  - `tickgo-<version>-darwin-arm64.dmg`（macOS 13+ Apple Silicon 桌面客户端）
+  - `tickgo-<version>-darwin-arm64.tar.gz`（自包含 CLI/MCP 归档，内含 `tickgo` 与 `libSqlitecore.dylib`）
+  - `SHA256SUMS.txt`
+
+### macOS 安装说明（未公证构建）
+
+当前发布流产出的 `.dmg` 使用 ad-hoc 签名（未接入 Apple Developer 公证）。从浏览器下载后首次启动若被 macOS Gatekeeper 提示拦截，可通过以下任一方式放行：
+
+1. 在「系统设置 → 隐私与安全性」底部点击「仍要打开」；或
+2. 拖入 `/Applications` 后在终端移除隔离属性：`xattr -cr /Applications/TickGo.app`。
+
+### 自包含 CLI 安装说明
+
+`tickgo-<version>-darwin-arm64.tar.gz` 内包含 `tickgo` 与 `libSqlitecore.dylib` 两个文件，运行时 `tickgo` 会直接从自身所在目录加载动态库。请将两文件**一起解压到同一目录**并将该目录加入 `PATH`（不要只软链单个 `tickgo` 文件到其他目录，或显式设置 `MYGO_NATIVE_SQLITECORE=/path/to/libSqlitecore.dylib`）：
 
 ```bash
-# 打包当前桌面平台（macOS 下输出 build/darwin-arm64/TickGo.app 与 .dmg）
+mkdir -p ~/.local/share/tickgo-cli
+tar -xzf tickgo-<version>-darwin-arm64.tar.gz -C ~/.local/share/tickgo-cli
+export PATH="$HOME/.local/share/tickgo-cli:$PATH"
+tickgo doctor --json
+```
+
+### 本地打包
+
+```bash
+# 打包当前桌面平台（macOS 下输出 build/darwin-arm64/TickGo.app 与 tickgo-<version>-arm64.dmg）
 bun run build
 ```
 
 如需构建 Windows / Linux 安装包或 iOS `.ipa` / Android `.apk`/`.aab`，可在 [mygo.config.ts](mygo.config.ts) 补齐对应平台的签名证书与 Team/Keystore 配置后运行 `mygo build`。
 
-## 已知边界（首版范围外）
+## 已知边界（当前范围外）
 
-- 暂不含日历时间块拖拽排程、外部 CalDAV/ICS 日历订阅、习惯打卡、附件上传与多人共享清单。
-- 移动端提醒当前使用本地调度通知；App 被系统彻底杀进程后的服务端远程推送（APNs/FCM）需额外配置开发者证书与推送凭据，留作后续扩展。
+- 暂不含外部 CalDAV/ICS 日历订阅、习惯打卡、附件上传与多人共享清单。
+- 移动端提醒当前使用进程存活期本地轮询通知；App 被系统彻底杀进程后的服务端远程推送（APNs/FCM）需额外配置开发者证书与推送凭据，留作后续扩展。

@@ -20,7 +20,14 @@ import (
 	"github.com/futuretea/tickgo/internal/domain"
 )
 
-const appVersion = "0.1.0"
+const defaultAppVersion = "0.1.0"
+
+func resolveAppVersion(packaged, fallback string) string {
+	if v := strings.TrimSpace(packaged); v != "" {
+		return v
+	}
+	return fallback
+}
 
 func main() {
 	dataDirOverride := os.Getenv("TICKGO_DATA_DIR")
@@ -30,7 +37,7 @@ func main() {
 	}
 
 	// Bind services before App.Run() without touching SQLite/FFI yet so binding generation stays side-effect free.
-	services := service.NewBundle(appVersion)
+	services := service.NewBundle(defaultAppVersion)
 	bindServices(services)
 
 	var mainWin *mygo.Window
@@ -101,6 +108,7 @@ func startRuntime(services *service.Bundle, dataDirOverride string) *mygo.Window
 		1500*time.Millisecond,
 	)
 
+	service.SetAppVersion(services, resolveAppVersion(mygo.App.Version(), defaultAppVersion))
 	service.Attach(services, localStore, shell, pomoEngine, syncEngine, aiEngine)
 	registerLifecycleHooks(appCtx, cancelApp, localStore, syncEngine, remSched, pomoEngine, shell, extWatcher)
 
