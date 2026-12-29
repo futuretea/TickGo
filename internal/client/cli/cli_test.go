@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/futuretea/tickgo/internal/client/store"
 )
@@ -247,5 +248,98 @@ func TestCLIBatchPreviewApplyUndoTrailingFlagsAndExitCodes(t *testing.T) {
 	code, _, _ = execCLI(t, []string{"--db", dbPath, "tasks", "list", "--view", "bogus"}, "", nil, cfgDir)
 	if code != exitUsage {
 		t.Fatalf("tasks list --view bogus exit=%d, want 2", code)
+	}
+}
+
+func TestCLISubcommandHelpAndRichTaskOutput(t *testing.T) {
+	cfgDir := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "cli-help.db")
+
+	// 1. Every subcommand MUST accept --help / -h with exitOK (0) and zero DB side effects.
+	helpCases := [][]string{
+		{"context", "--help"},
+		{"tasks", "--help"},
+		{"tasks", "list", "--help"},
+		{"tasks", "view", "-h"},
+		{"add", "--help"},
+		{"batch", "--help"},
+		{"batch", "preview", "--help"},
+		{"batch", "apply", "--help"},
+		{"batch", "history", "--help"},
+		{"batch", "undo", "--help"},
+		{"review", "--help"},
+		{"export", "--help"},
+		{"import", "--help"},
+		{"mcp", "--help"},
+		{"doctor", "--help"},
+	}
+	for _, argv := range helpCases {
+		code, out, errOut := execCLI(t, append([]string{"--db", dbPath}, argv...), "", nil, cfgDir)
+		if code != exitOK || strings.TrimSpace(out) == "" || errOut != "" {
+			t.Fatalf("tickgo %v: code=%d stdout=%q stderr=%q, want exitOK with usage on stdout", argv, code, out, errOut)
+		}
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("subcommand --help must not create missing DB file")
+	}
+
+	// 2. tasks list / tasks view text output & --fields projection include list, tags, timeBlock, remind, recurrence.
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workList, err := st.CreateList(context.Background(), store.ListInput{Name: "工作清单"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagFocus, err := st.CreateTag(context.Background(), store.TagInput{Name: "深度工作"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startMs := time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC).UnixMilli()
+	remindMs := time.Date(2026, 12, 28, 9, 15, 0, 0, time.UTC).UnixMilli()
+	created, err := st.CreateTaskWithInput(context.Background(), store.TaskCreateInput{
+		ListID:         &workList.ID,
+		Title:          "季度规划评审",
+		DueTZ:          "UTC",
+		StartAtMs:      &startMs,
+		DurationMin:    90,
+		RemindAtMs:     &remindMs,
+		RecurrenceRule: `{"freq":"weekly","interval":1,"weekdays":[1,3]}`,
+		TagIDs:         []string{tagFocus.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	code, listOut, errOut := execCLI(t, []string{"--db", dbPath, "--tz", "UTC", "tasks", "list", "--view", "all"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tasks list failed: code=%d err=%s", code, errOut)
+	}
+	for _, want := range []string{"09:30-11:00", "工作清单", "#深度工作"} {
+		if !strings.Contains(listOut, want) {
+			t.Fatalf("tasks list text missing %q in:\n%s", want, listOut)
+		}
+	}
+
+	code, viewOut, errOut := execCLI(t, []string{"--db", dbPath, "--tz", "UTC", "tasks", "view", created.ID}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tasks view failed: code=%d err=%s", code, errOut)
+	}
+	for _, want := range []string{"工作清单", "#深度工作", "09:30-11:00", "09:15", "weekly"} {
+		if !strings.Contains(viewOut, want) {
+			t.Fatalf("tasks view text missing %q in:\n%s", want, viewOut)
+		}
+	}
+
+	code, projOut, errOut := execCLI(t, []string{"--db", dbPath, "--tz", "UTC", "tasks", "list", "--view", "all", "--json", "--fields", "id,timeBlock,startAtMs,durationMin,remindAtMs,recurrenceRule"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tasks list --fields timeBlock failed: code=%d err=%s", code, errOut)
+	}
+	for _, want := range []string{`"timeBlock"`, "09:30-11:00", `"durationMin": 90`, `"remindAtMs"`, `"recurrenceRule"`} {
+		if !strings.Contains(projOut, want) {
+			t.Fatalf("tasks list --fields JSON missing %q in:\n%s", want, projOut)
+		}
 	}
 }

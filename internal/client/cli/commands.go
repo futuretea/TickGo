@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -47,7 +48,7 @@ func cmdContext(ctx context.Context, g globalOpts, args []string, env Env) error
 	listID := fs.String("list", "", "optional list ID")
 	maxBucket := fs.Int("max-per-bucket", 30, "max items per bucket")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlags(fs, args, map[string]bool{"--days": true, "-days": true, "--list": true, "--max-per-bucket": true}); err != nil {
+	if err := parseFlags(fs, args, map[string]bool{"--days": true, "-days": true, "--list": true, "--max-per-bucket": true}, env.Stdout); err != nil {
 		return err
 	}
 	st, _, err := openReadOnlyDB(ctx, g, env)
@@ -76,6 +77,9 @@ func cmdTasks(ctx context.Context, g globalOpts, args []string, env Env) error {
 	if len(args) == 0 {
 		return &cliError{exitCode: exitUsage, code: "usage_error", message: "tasks requires a subcommand (list or view)", hint: "Run `tickgo tasks list` or `tickgo tasks view <task-id>`."}
 	}
+	if isHelpArg(args[0]) {
+		return printSubcommandHelp(env.Stdout, "tasks")
+	}
 	switch args[0] {
 	case "list":
 		return cmdTasksList(ctx, g, args[1:], env)
@@ -97,7 +101,7 @@ func cmdTasksList(ctx context.Context, g globalOpts, args []string, env Env) err
 	asJSON := fs.Bool("json", false, "output JSON")
 	fields := fs.String("fields", "", "comma-separated JSON field whitelist")
 	valFlags := map[string]bool{"--view": true, "--list": true, "--tag": true, "--query": true, "--limit": true, "--fields": true}
-	if err := parseFlags(fs, args, valFlags); err != nil {
+	if err := parseFlags(fs, args, valFlags, env.Stdout); err != nil {
 		return err
 	}
 	if *fields != "" && !*asJSON {
@@ -137,7 +141,8 @@ func cmdTasksList(ctx context.Context, g globalOpts, args []string, env Env) err
 		}
 		return writeJSON(env.Stdout, tasks)
 	}
-	writeTasksText(env.Stdout, tasks, g.tzFlag)
+	listNames, tagNames := loadTaskNameLookup(ctx, st)
+	writeTasksText(env.Stdout, tasks, g.tzFlag, listNames, tagNames)
 	return nil
 }
 
@@ -164,7 +169,7 @@ func resolveTasksListView(rawView, listID, tagID, query string) (domain.SmartVie
 func cmdTasksView(ctx context.Context, g globalOpts, args []string, env Env) error {
 	fs := newFlagSet("tasks view")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlags(fs, args, nil); err != nil {
+	if err := parseFlags(fs, args, nil, env.Stdout); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -183,15 +188,32 @@ func cmdTasksView(ctx context.Context, g globalOpts, args []string, env Env) err
 	if *asJSON {
 		return writeJSON(env.Stdout, detail)
 	}
-	writeTaskDetailText(env.Stdout, detail, g.tzFlag)
+	listNames, tagNames := loadTaskNameLookup(ctx, st)
+	writeTaskDetailText(env.Stdout, detail, g.tzFlag, listNames, tagNames)
 	return nil
+}
+
+func loadTaskNameLookup(ctx context.Context, st *store.Store) (map[string]string, map[string]string) {
+	listNames := map[string]string{}
+	tagNames := map[string]string{}
+	if lists, err := st.ListLists(ctx); err == nil {
+		for _, l := range lists {
+			listNames[l.ID] = l.Name
+		}
+	}
+	if tags, err := st.ListTags(ctx); err == nil {
+		for _, t := range tags {
+			tagNames[t.ID] = t.Name
+		}
+	}
+	return listNames, tagNames
 }
 
 func cmdAdd(ctx context.Context, g globalOpts, args []string, env Env) error {
 	fs := newFlagSet("add")
 	listID := fs.String("list", "", "optional list ID")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlags(fs, args, map[string]bool{"--list": true}); err != nil {
+	if err := parseFlags(fs, args, map[string]bool{"--list": true}, env.Stdout); err != nil {
 		return err
 	}
 	if fs.NArg() == 0 {
@@ -236,6 +258,9 @@ func cmdBatch(ctx context.Context, g globalOpts, args []string, env Env) error {
 	if len(args) == 0 {
 		return &cliError{exitCode: exitUsage, code: "usage_error", message: "batch requires a subcommand (preview, apply, history, undo)"}
 	}
+	if isHelpArg(args[0]) {
+		return printSubcommandHelp(env.Stdout, "batch")
+	}
 	switch args[0] {
 	case "preview":
 		return cmdBatchRun(ctx, g, args[1:], env, true)
@@ -251,33 +276,53 @@ func cmdBatch(ctx context.Context, g globalOpts, args []string, env Env) error {
 }
 
 func cmdBatchRun(ctx context.Context, g globalOpts, args []string, env Env, forceDryRun bool) error {
-	fs := newFlagSet("batch")
+	fs := newFlagSet(batchRunCmdName(forceDryRun))
 	filePath := fs.String("file", "", "path to batch JSON file")
 	fromStdin := fs.Bool("stdin", false, "read batch JSON from stdin")
 	dryRun := fs.Bool("dry-run", forceDryRun, "preview without writing")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlags(fs, args, map[string]bool{"--file": true}); err != nil {
+	if err := parseFlags(fs, args, map[string]bool{"--file": true}, env.Stdout); err != nil {
 		return err
 	}
-	if (*filePath == "" && !*fromStdin) || (*filePath != "" && *fromStdin) {
-		return &cliError{exitCode: exitUsage, code: "usage_error", message: "specify exactly one of --file <path> or --stdin"}
-	}
-	raw, err := readBatchInput(*filePath, *fromStdin, env.Stdin)
+	batchIn, err := loadBatchInput(*filePath, *fromStdin, g.tzFlag, env.Stdin)
 	if err != nil {
 		return err
 	}
+	return executeBatchPlan(ctx, g, env, batchIn, forceDryRun || *dryRun, *asJSON)
+}
+
+func batchRunCmdName(forceDryRun bool) string {
+	if forceDryRun {
+		return "batch preview"
+	}
+	return "batch apply"
+}
+
+func loadBatchInput(filePath string, fromStdin bool, tzFlag string, stdin io.Reader) (store.ActionBatchInput, error) {
+	if (filePath == "" && !fromStdin) || (filePath != "" && fromStdin) {
+		return store.ActionBatchInput{}, &cliError{exitCode: exitUsage, code: "usage_error", message: "specify exactly one of --file <path> or --stdin"}
+	}
+	raw, err := readBatchInput(filePath, fromStdin, stdin)
+	if err != nil {
+		return store.ActionBatchInput{}, err
+	}
 	var batchIn store.ActionBatchInput
 	if err := json.Unmarshal(raw, &batchIn); err != nil {
-		return &cliError{exitCode: exitUsage, code: "invalid_json", message: fmt.Sprintf("decode batch JSON: %v", err)}
+		return store.ActionBatchInput{}, &cliError{exitCode: exitUsage, code: "invalid_json", message: fmt.Sprintf("decode batch JSON: %v", err)}
 	}
 	batchIn.Source = "cli"
 	if batchIn.Timezone == "" {
-		batchIn.Timezone = g.tzFlag
+		batchIn.Timezone = tzFlag
 	}
+	return batchIn, nil
+}
 
-	effectiveDryRun := forceDryRun || *dryRun
-	var st *store.Store
-	if effectiveDryRun {
+func executeBatchPlan(ctx context.Context, g globalOpts, env Env, batchIn store.ActionBatchInput, dryRun, asJSON bool) error {
+	var (
+		st  *store.Store
+		err error
+	)
+	if dryRun {
 		st, _, err = openExistingWritableDB(ctx, g, env)
 	} else {
 		st, _, err = openWritableDB(ctx, g, env)
@@ -288,7 +333,7 @@ func cmdBatchRun(ctx context.Context, g globalOpts, args []string, env Env, forc
 	defer st.Close()
 
 	var res store.BatchResult
-	if effectiveDryRun {
+	if dryRun {
 		res, err = st.PreviewActionBatch(ctx, batchIn)
 	} else {
 		res, err = st.ApplyActionBatch(ctx, batchIn)
@@ -296,7 +341,7 @@ func cmdBatchRun(ctx context.Context, g globalOpts, args []string, env Env, forc
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if asJSON {
 		return writeJSON(env.Stdout, res)
 	}
 	writeBatchResultText(env.Stdout, res)
@@ -307,7 +352,7 @@ func cmdBatchHistory(ctx context.Context, g globalOpts, args []string, env Env) 
 	fs := newFlagSet("batch history")
 	limit := fs.Int("limit", 10, "max batches")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlags(fs, args, map[string]bool{"--limit": true}); err != nil {
+	if err := parseFlags(fs, args, map[string]bool{"--limit": true}, env.Stdout); err != nil {
 		return err
 	}
 	st, _, err := openReadOnlyDB(ctx, g, env)
@@ -331,7 +376,7 @@ func cmdBatchUndo(ctx context.Context, g globalOpts, args []string, env Env) err
 	fs := newFlagSet("batch undo")
 	force := fs.Bool("force", false, "override post-batch modification conflict checks")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlags(fs, args, nil); err != nil {
+	if err := parseFlags(fs, args, nil, env.Stdout); err != nil {
 		return err
 	}
 	if fs.NArg() > 1 {
@@ -363,7 +408,7 @@ func cmdReview(ctx context.Context, g globalOpts, args []string, env Env) error 
 	fs := newFlagSet("review")
 	days := fs.Int("days", 7, "rolling review window in days")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlags(fs, args, map[string]bool{"--days": true}); err != nil {
+	if err := parseFlags(fs, args, map[string]bool{"--days": true}, env.Stdout); err != nil {
 		return err
 	}
 	st, _, err := openReadOnlyDB(ctx, g, env)
@@ -384,6 +429,9 @@ func cmdReview(ctx context.Context, g globalOpts, args []string, env Env) error 
 }
 
 func cmdMCP(ctx context.Context, g globalOpts, args []string, env Env) error {
+	if len(args) == 1 && isHelpArg(args[0]) {
+		return printSubcommandHelp(env.Stdout, "mcp")
+	}
 	if len(args) > 0 {
 		return &cliError{exitCode: exitUsage, code: "usage_error", message: "mcp accepts global flags before 'mcp', not trailing arguments"}
 	}
@@ -398,7 +446,7 @@ func cmdMCP(ctx context.Context, g globalOpts, args []string, env Env) error {
 func cmdDoctor(ctx context.Context, g globalOpts, args []string, env Env) error {
 	fs := newFlagSet("doctor")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlags(fs, args, nil); err != nil {
+	if err := parseFlags(fs, args, nil, env.Stdout); err != nil {
 		return err
 	}
 	res, err := resolveDB(g, env)
@@ -445,9 +493,12 @@ func newFlagSet(name string) *flag.FlagSet {
 	return fs
 }
 
-func parseFlags(fs *flag.FlagSet, args []string, valueFlags map[string]bool) error {
+func parseFlags(fs *flag.FlagSet, args []string, valueFlags map[string]bool, stdout io.Writer) error {
 	reordered := reorderArgs(args, valueFlags)
 	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return printSubcommandHelp(stdout, fs.Name())
+		}
 		return &cliError{exitCode: exitUsage, code: "usage_error", message: err.Error()}
 	}
 	return nil

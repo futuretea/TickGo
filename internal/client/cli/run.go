@@ -73,7 +73,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 
 	jsonErr := hasJSONFlag(subArgs)
 	cmdErr := dispatchCommand(ctx, g, subArgs, env)
-	if cmdErr == nil {
+	if cmdErr == nil || errors.Is(cmdErr, errHelpPrinted) {
 		return exitOK
 	}
 	ce := classifyError(cmdErr)

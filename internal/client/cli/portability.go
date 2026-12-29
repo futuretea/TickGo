@@ -26,7 +26,7 @@ func cmdExport(ctx context.Context, g globalOpts, args []string, env Env) error 
 	outPath := fs.String("out", "", "write backup JSON to file path instead of stdout")
 	force := fs.Bool("force", false, "overwrite existing --out file")
 	asJSON := fs.Bool("json", false, "output JSON summary when --out is set")
-	if err := parseFlags(fs, args, map[string]bool{"--out": true}); err != nil {
+	if err := parseFlags(fs, args, map[string]bool{"--out": true}, env.Stdout); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -103,7 +103,7 @@ func cmdImport(ctx context.Context, g globalOpts, args []string, env Env) error 
 	fromStdin := fs.Bool("stdin", false, "read backup JSON from stdin")
 	overwrite := fs.Bool("overwrite", false, "overwrite existing local records with matching IDs")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlags(fs, args, map[string]bool{"--file": true}); err != nil {
+	if err := parseFlags(fs, args, map[string]bool{"--file": true}, env.Stdout); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

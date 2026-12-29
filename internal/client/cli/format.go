@@ -85,14 +85,40 @@ Commands:
   doctor        Check database path resolution, SQLite driver, and MCP config
 
 Allowed --fields for tasks list --json:
-  id,title,status,priority,quadrant,dueDate,dueAllDay,listId,tagIds,subtaskCount,subtaskDoneCount,notes
+  id,title,status,priority,quadrant,dueDate,dueAllDay,startAtMs,durationMin,timeBlock,remindAtMs,recurrenceRule,listId,tagIds,subtaskCount,subtaskDoneCount,notes
+
+Run 'tickgo <command> --help' for command-specific flags.
 `)
 }
 
-var allowedTaskFields = map[string]bool{
-	"id": true, "title": true, "status": true, "priority": true, "quadrant": true,
-	"dueDate": true, "dueAllDay": true, "listId": true, "tagIds": true,
-	"subtaskCount": true, "subtaskDoneCount": true, "notes": true,
+type taskFieldExtractor func(store.TaskView, *time.Location) any
+
+var taskFieldExtractors = map[string]taskFieldExtractor{
+	"id":       func(t store.TaskView, _ *time.Location) any { return t.ID },
+	"title":    func(t store.TaskView, _ *time.Location) any { return t.Title },
+	"status":   func(t store.TaskView, _ *time.Location) any { return t.Status },
+	"priority": func(t store.TaskView, _ *time.Location) any { return t.Priority },
+	"quadrant": func(t store.TaskView, _ *time.Location) any { return t.Priority.Quadrant() },
+	"dueDate": func(t store.TaskView, loc *time.Location) any {
+		if t.DueAtMs == nil {
+			return ""
+		}
+		if t.DueAllDay {
+			return time.UnixMilli(*t.DueAtMs).In(loc).Format("2006-01-02")
+		}
+		return time.UnixMilli(*t.DueAtMs).In(loc).Format("2006-01-02 15:04")
+	},
+	"dueAllDay":        func(t store.TaskView, _ *time.Location) any { return t.DueAllDay },
+	"startAtMs":        func(t store.TaskView, _ *time.Location) any { return t.StartAtMs },
+	"durationMin":      func(t store.TaskView, _ *time.Location) any { return t.DurationMin },
+	"timeBlock":        func(t store.TaskView, loc *time.Location) any { return formatTaskTimeBlock(t.StartAtMs, t.DurationMin, loc) },
+	"remindAtMs":       func(t store.TaskView, _ *time.Location) any { return t.RemindAtMs },
+	"recurrenceRule":   func(t store.TaskView, _ *time.Location) any { return t.RecurrenceRule },
+	"listId":           func(t store.TaskView, _ *time.Location) any { return t.ListID },
+	"tagIds":           func(t store.TaskView, _ *time.Location) any { return t.TagIDs },
+	"subtaskCount":     func(t store.TaskView, _ *time.Location) any { return t.SubtaskCount },
+	"subtaskDoneCount": func(t store.TaskView, _ *time.Location) any { return t.SubtaskDoneCount },
+	"notes":            func(t store.TaskView, _ *time.Location) any { return t.Notes },
 }
 
 func projectTaskFields(tasks []store.TaskView, rawFields, tzName string) ([]map[string]any, error) {
@@ -102,8 +128,8 @@ func projectTaskFields(tasks []store.TaskView, rawFields, tzName string) ([]map[
 		if name == "" {
 			continue
 		}
-		if !allowedTaskFields[name] {
-			return nil, &cliError{exitCode: exitUsage, code: "invalid_field", message: fmt.Sprintf("unknown field %q", name), hint: "Allowed fields: id,title,status,priority,quadrant,dueDate,dueAllDay,listId,tagIds,subtaskCount,subtaskDoneCount,notes"}
+		if _, ok := taskFieldExtractors[name]; !ok {
+			return nil, &cliError{exitCode: exitUsage, code: "invalid_field", message: fmt.Sprintf("unknown field %q", name), hint: "Allowed fields: id,title,status,priority,quadrant,dueDate,dueAllDay,startAtMs,durationMin,timeBlock,remindAtMs,recurrenceRule,listId,tagIds,subtaskCount,subtaskDoneCount,notes"}
 		}
 		selected = append(selected, name)
 	}
@@ -115,48 +141,11 @@ func projectTaskFields(tasks []store.TaskView, rawFields, tzName string) ([]map[
 	for _, t := range tasks {
 		row := make(map[string]any, len(selected))
 		for _, f := range selected {
-			row[f] = extractTaskField(t, f, loc)
+			row[f] = taskFieldExtractors[f](t, loc)
 		}
 		out = append(out, row)
 	}
 	return out, nil
-}
-
-func extractTaskField(t store.TaskView, field string, loc *time.Location) any {
-	switch field {
-	case "id":
-		return t.ID
-	case "title":
-		return t.Title
-	case "status":
-		return t.Status
-	case "priority":
-		return t.Priority
-	case "quadrant":
-		return t.Priority.Quadrant()
-	case "dueDate":
-		if t.DueAtMs == nil {
-			return ""
-		}
-		if t.DueAllDay {
-			return time.UnixMilli(*t.DueAtMs).In(loc).Format("2006-01-02")
-		}
-		return time.UnixMilli(*t.DueAtMs).In(loc).Format("2006-01-02 15:04")
-	case "dueAllDay":
-		return t.DueAllDay
-	case "listId":
-		return t.ListID
-	case "tagIds":
-		return t.TagIDs
-	case "subtaskCount":
-		return t.SubtaskCount
-	case "subtaskDoneCount":
-		return t.SubtaskDoneCount
-	case "notes":
-		return t.Notes
-	default:
-		return nil
-	}
 }
 
 func writeContextText(w io.Writer, c analytics.WorkspaceContext) {
@@ -180,15 +169,27 @@ func writeBucketText(w io.Writer, label string, b analytics.ContextBucket) {
 	}
 	_, _ = fmt.Fprintln(w, "):")
 	for _, item := range b.Items {
-		due := ""
+		meta := ""
 		if item.DueDate != "" {
-			due = " [" + item.DueDate + "]"
+			meta += " [" + item.DueDate + "]"
 		}
-		_, _ = fmt.Fprintf(w, "  - [%s] (P%d) %s%s\n", item.ID, item.Priority, item.Title, due)
+		if item.TimeBlock != "" {
+			meta += " (" + item.TimeBlock + ")"
+		}
+		_, _ = fmt.Fprintf(w, "  - [%s] (P%d) %s%s\n", item.ID, item.Priority, item.Title, meta)
 	}
 }
 
-func writeTasksText(w io.Writer, tasks []store.TaskView, tzName string) {
+func formatTaskTimeBlock(startAtMs *int64, durationMin int, loc *time.Location) string {
+	if startAtMs == nil || durationMin <= 0 {
+		return ""
+	}
+	start := time.UnixMilli(*startAtMs).In(loc)
+	end := start.Add(time.Duration(durationMin) * time.Minute)
+	return fmt.Sprintf("%s-%s (%dm)", start.Format("15:04"), end.Format("15:04"), durationMin)
+}
+
+func writeTasksText(w io.Writer, tasks []store.TaskView, tzName string, listNames, tagNames map[string]string) {
 	if len(tasks) == 0 {
 		_, _ = fmt.Fprintln(w, "No matching tasks.")
 		return
@@ -201,19 +202,68 @@ func writeTasksText(w io.Writer, tasks []store.TaskView, tzName string) {
 		} else if t.Status == domain.StatusWontDo {
 			mark = "[-]"
 		}
-		due := ""
-		if t.DueAtMs != nil {
-			due = " due:" + time.UnixMilli(*t.DueAtMs).In(loc).Format("2006-01-02")
-		}
-		_, _ = fmt.Fprintf(w, "%s %s (P%d) %s%s\n", mark, t.ID, t.Priority, t.Title, due)
+		meta := formatTaskRowMeta(t, loc, listNames, tagNames)
+		_, _ = fmt.Fprintf(w, "%s %s (P%d) %s%s\n", mark, t.ID, t.Priority, t.Title, meta)
 	}
 }
 
-func writeTaskDetailText(w io.Writer, d store.TaskDetail, tzName string) {
+func formatTaskRowMeta(t store.TaskView, loc *time.Location, listNames, tagNames map[string]string) string {
+	var b strings.Builder
+	if t.DueAtMs != nil {
+		b.WriteString(" due:" + time.UnixMilli(*t.DueAtMs).In(loc).Format("2006-01-02"))
+	}
+	if tb := formatTaskTimeBlock(t.StartAtMs, t.DurationMin, loc); tb != "" {
+		b.WriteString(" block:" + tb)
+	}
+	if t.ListID != nil && *t.ListID != "" {
+		if name := listNames[*t.ListID]; name != "" {
+			b.WriteString(" [" + name + "]")
+		}
+	}
+	for _, tid := range t.TagIDs {
+		if name := tagNames[tid]; name != "" {
+			b.WriteString(" #" + name)
+		}
+	}
+	if t.SubtaskCount > 0 {
+		_, _ = fmt.Fprintf(&b, " (%d/%d)", t.SubtaskDoneCount, t.SubtaskCount)
+	}
+	return b.String()
+}
+
+func writeTaskDetailText(w io.Writer, d store.TaskDetail, tzName string, listNames, tagNames map[string]string) {
 	loc := domain.ResolveLocation(tzName)
 	_, _ = fmt.Fprintf(w, "Task %s\nTitle: %s\nStatus: %s | Priority: P%d (Q%d)\n", d.ID, d.Title, d.Status, d.Priority, d.Priority.Quadrant())
+	if d.ListID != nil && *d.ListID != "" {
+		listLabel := *d.ListID
+		if name := listNames[*d.ListID]; name != "" {
+			listLabel = name
+		}
+		_, _ = fmt.Fprintf(w, "List: %s\n", listLabel)
+	}
+	if len(d.TagIDs) > 0 {
+		names := make([]string, 0, len(d.TagIDs))
+		for _, tid := range d.TagIDs {
+			if name := tagNames[tid]; name != "" {
+				names = append(names, "#"+name)
+			} else {
+				names = append(names, "#"+tid)
+			}
+		}
+		_, _ = fmt.Fprintf(w, "Tags: %s\n", strings.Join(names, " "))
+	}
 	if d.DueAtMs != nil {
 		_, _ = fmt.Fprintf(w, "Due: %s (allDay=%v)\n", time.UnixMilli(*d.DueAtMs).In(loc).Format("2006-01-02 15:04"), d.DueAllDay)
+	}
+	if tb := formatTaskTimeBlock(d.StartAtMs, d.DurationMin, loc); tb != "" {
+		datePart := time.UnixMilli(*d.StartAtMs).In(loc).Format("2006-01-02")
+		_, _ = fmt.Fprintf(w, "TimeBlock: %s %s\n", datePart, tb)
+	}
+	if d.RemindAtMs != nil {
+		_, _ = fmt.Fprintf(w, "Remind: %s\n", time.UnixMilli(*d.RemindAtMs).In(loc).Format("2006-01-02 15:04"))
+	}
+	if strings.TrimSpace(d.RecurrenceRule) != "" {
+		_, _ = fmt.Fprintf(w, "Recurrence: %s\n", d.RecurrenceRule)
 	}
 	if strings.TrimSpace(d.Notes) != "" {
 		_, _ = fmt.Fprintf(w, "Notes:\n%s\n", d.Notes)
