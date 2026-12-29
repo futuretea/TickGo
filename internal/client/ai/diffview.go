@@ -148,8 +148,8 @@ func formatQuickAddItem(idx int, op store.ActionOp, d *diffLookup) ProposalItemV
 	if due := formatDueDetail(nil, parsed.DueAtMs, &parsed.DueAllDay, d.loc); due != "" {
 		details = append(details, "截止: "+due)
 	}
-	if parsed.Priority != domain.PriorityNone {
-		details = append(details, "优先级: "+priorityLabel(parsed.Priority))
+	if parsed.Priority != nil && *parsed.Priority != domain.PriorityNone {
+		details = append(details, "优先级: "+priorityLabel(*parsed.Priority))
 	}
 	if tagLine := formatTagList(parsed.TagNames, nil, d.tagNames); tagLine != "" {
 		details = append(details, "标签: "+tagLine)

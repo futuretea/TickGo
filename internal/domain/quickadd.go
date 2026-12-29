@@ -7,21 +7,21 @@ import (
 // QuickAddParsed holds the structured fields extracted from a quick-add input line.
 type QuickAddParsed struct {
 	Title     string
-	Priority  Priority
+	Priority  *Priority
 	DueAtMs   *int64
 	DueAllDay bool
 	TagNames  []string
 }
 
 // ParseQuickAdd extracts lightweight inline tokens from a quick-add sentence:
-//   - Priority: !高/!high/!3, !中/!med/!medium/!2, !低/!low/!1, !无/!0
+//   - Priority: !高/!high/!3, !中/!med/!medium/!2, !低/!low/!1, !无/!none/!0
 //   - Relative date: 今天/today, 明天/tomorrow, 后天, 下周/nextweek
 //   - Tags: #tagName
 func ParseQuickAdd(raw string, nowMs int64, tzName string) QuickAddParsed {
 	tokens := strings.Fields(strings.TrimSpace(raw))
 	var (
 		titleParts []string
-		priority   = PriorityNone
+		priority   *Priority
 		dueAtMs    *int64
 		tags       []string
 		seenTags   = make(map[string]bool)
@@ -29,7 +29,7 @@ func ParseQuickAdd(raw string, nowMs int64, tzName string) QuickAddParsed {
 
 	for _, tok := range tokens {
 		if p, ok := parsePriorityToken(tok); ok {
-			priority = p
+			priority = &p
 			continue
 		}
 		if offset, ok := parseRelativeDateToken(tok); ok {

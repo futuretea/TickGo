@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -220,5 +221,105 @@ func TestQuickAddTaskContextInheritanceAndValidation(t *testing.T) {
 	ovrDetail, err := st.GetTaskDetail(ctx, overridden.ID)
 	if err != nil || len(ovrDetail.TagIDs) != 2 {
 		t.Fatalf("expected 2 deduplicated tags, got %+v (err=%v)", ovrDetail.TagIDs, err)
+	}
+}
+
+func TestQuickAddExplicitNonePriorityAndInvalidDefaultPriority(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
+
+	// 1. Explicit none tokens (!0, !none, !NONE, !无, ！无) and last-token override (!高 !无)
+	// MUST override non-zero DefaultPriority (e.g. Quadrant I-III or draft priority chip).
+	overrideCases := []struct {
+		name            string
+		rawText         string
+		defaultPriority domain.Priority
+		wantTitle       string
+		wantPriority    domain.Priority
+	}{
+		{name: "explicit_0_overrides_high", rawText: "整理收件箱 !0", defaultPriority: domain.PriorityHigh, wantTitle: "整理收件箱", wantPriority: domain.PriorityNone},
+		{name: "explicit_none_overrides_high", rawText: "整理收件箱 !none", defaultPriority: domain.PriorityHigh, wantTitle: "整理收件箱", wantPriority: domain.PriorityNone},
+		{name: "explicit_NONE_upper_overrides_med", rawText: "整理收件箱 !NONE", defaultPriority: domain.PriorityMedium, wantTitle: "整理收件箱", wantPriority: domain.PriorityNone},
+		{name: "explicit_zh_overrides_high", rawText: "整理收件箱 !无", defaultPriority: domain.PriorityHigh, wantTitle: "整理收件箱", wantPriority: domain.PriorityNone},
+		{name: "explicit_fullwidth_zh_overrides_low", rawText: "整理收件箱 ！无", defaultPriority: domain.PriorityLow, wantTitle: "整理收件箱", wantPriority: domain.PriorityNone},
+		{name: "last_token_none_wins_over_high_and_default", rawText: "整理收件箱 !高 !无", defaultPriority: domain.PriorityMedium, wantTitle: "整理收件箱", wantPriority: domain.PriorityNone},
+		{name: "last_token_high_wins_over_none", rawText: "整理收件箱 !无 !高", defaultPriority: domain.PriorityLow, wantTitle: "整理收件箱", wantPriority: domain.PriorityHigh},
+		{name: "token_only_none_fallback_title", rawText: "!无", defaultPriority: domain.PriorityHigh, wantTitle: "!无", wantPriority: domain.PriorityNone},
+	}
+
+	for _, tc := range overrideCases {
+		t.Run(tc.name, func(t *testing.T) {
+			created, err := st.QuickAddTask(ctx, QuickAddInput{
+				RawText:         tc.rawText,
+				NowMs:           now,
+				Timezone:        "UTC",
+				DefaultPriority: tc.defaultPriority,
+			})
+			if err != nil {
+				t.Fatalf("QuickAddTask(%q) failed: %v", tc.rawText, err)
+			}
+			if created.Title != tc.wantTitle {
+				t.Fatalf("Title = %q, want %q", created.Title, tc.wantTitle)
+			}
+			if created.Priority != tc.wantPriority {
+				t.Fatalf("Priority = %d, want %d (default=%d)", created.Priority, tc.wantPriority, tc.defaultPriority)
+			}
+			persisted, err := st.GetTaskDetail(ctx, created.ID)
+			if err != nil {
+				t.Fatalf("GetTaskDetail(%q) failed: %v", created.ID, err)
+			}
+			if persisted.Title != tc.wantTitle || persisted.Priority != tc.wantPriority {
+				t.Fatalf("persisted = (%q, %d), want (%q, %d)", persisted.Title, persisted.Priority, tc.wantTitle, tc.wantPriority)
+			}
+		})
+	}
+
+	// 2. Out-of-range DefaultPriority MUST fail closed BEFORE creating any task or auto-created tag,
+	// even when RawText contains a valid inline priority token.
+	tasksBefore, err := st.QueryTasks(ctx, TaskFilter{View: domain.ViewAll, IncludeCompleted: true, Timezone: "UTC"})
+	if err != nil {
+		t.Fatalf("QueryTasks before invalid default checks failed: %v", err)
+	}
+	tagsBefore, err := st.ListTags(ctx)
+	if err != nil {
+		t.Fatalf("ListTags before invalid default checks failed: %v", err)
+	}
+
+	invalidCases := []struct {
+		name            string
+		rawText         string
+		defaultPriority domain.Priority
+	}{
+		{name: "negative_plain", rawText: "非法默认负值 #leakedNeg", defaultPriority: domain.Priority(-1)},
+		{name: "above_high_plain", rawText: "非法默认超界 #leakedHigh", defaultPriority: domain.Priority(99)},
+		{name: "above_high_with_valid_inline", rawText: "显式高优但默认非法 !高 #leakedInline", defaultPriority: domain.Priority(4)},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := st.QuickAddTask(ctx, QuickAddInput{
+				RawText:         tc.rawText,
+				NowMs:           now,
+				Timezone:        "UTC",
+				DefaultPriority: tc.defaultPriority,
+			}); err == nil || !strings.Contains(err.Error(), "invalid priority") {
+				t.Fatalf("expected invalid priority error for default=%d, got %v", tc.defaultPriority, err)
+			}
+		})
+	}
+
+	tasksAfter, err := st.QueryTasks(ctx, TaskFilter{View: domain.ViewAll, IncludeCompleted: true, Timezone: "UTC"})
+	if err != nil || len(tasksAfter) != len(tasksBefore) {
+		t.Fatalf("invalid DefaultPriority leaked tasks: before=%d after=%d err=%v", len(tasksBefore), len(tasksAfter), err)
+	}
+	tagsAfter, err := st.ListTags(ctx)
+	if err != nil || len(tagsAfter) != len(tagsBefore) {
+		t.Fatalf("invalid DefaultPriority leaked tags: before=%d after=%d err=%v", len(tagsBefore), len(tagsAfter), err)
 	}
 }

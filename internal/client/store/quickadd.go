@@ -52,6 +52,10 @@ func quickAddTaskTx(tx *sqlite.Tx, s *Store, in QuickAddInput) (domain.Task, []s
 	if err != nil {
 		return domain.Task{}, nil, err
 	}
+	priority, err := resolveQuickAddPriority(parsed, in.DefaultPriority)
+	if err != nil {
+		return domain.Task{}, nil, err
+	}
 	listID := normalizeOptionalStringPtr(in.DefaultListID)
 	if err := ensureActiveListIDTx(tx, listID); err != nil {
 		return domain.Task{}, nil, err
@@ -66,11 +70,6 @@ func quickAddTaskTx(tx *sqlite.Tx, s *Store, in QuickAddInput) (domain.Task, []s
 	tagIDs, err := resolveQuickAddTagIDsTx(tx, s, in.DefaultTagIDs, parsed.TagNames)
 	if err != nil {
 		return domain.Task{}, nil, err
-	}
-
-	priority := parsed.Priority
-	if priority == domain.PriorityNone && in.DefaultPriority != domain.PriorityNone {
-		priority = in.DefaultPriority
 	}
 
 	now := s.nextTimestampMs()
@@ -101,6 +100,16 @@ func quickAddTaskTx(tx *sqlite.Tx, s *Store, in QuickAddInput) (domain.Task, []s
 		}
 	}
 	return task, tagIDs, nil
+}
+
+func resolveQuickAddPriority(parsed domain.QuickAddParsed, defaultPriority domain.Priority) (domain.Priority, error) {
+	if !defaultPriority.Valid() {
+		return domain.PriorityNone, fmt.Errorf("invalid priority %d", defaultPriority)
+	}
+	if parsed.Priority != nil {
+		return *parsed.Priority, nil
+	}
+	return defaultPriority, nil
 }
 
 func resolveQuickAddSchedule(parsed domain.QuickAddParsed, in QuickAddInput) (*int64, bool, *int64, int, error) {

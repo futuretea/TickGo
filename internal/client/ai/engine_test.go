@@ -900,3 +900,38 @@ func TestGetConfigSkipsKeychainReadWithoutSavedKeyOrigin(t *testing.T) {
 		t.Fatalf("mismatched-origin GetConfig should skip Keychain read: hasApiKey=%v getCalls=%d", view.HasApiKey, sec.getCalls)
 	}
 }
+
+func TestFormatQuickAddItemNilAndExplicitNonePriority(t *testing.T) {
+	lookup := &diffLookup{
+		listNames:     map[string]string{},
+		tagNames:      map[string]string{},
+		taskTitles:    map[string]string{},
+		subtaskTitles: map[string]string{},
+		refNames:      map[string]string{},
+		loc:           time.UTC,
+		tzName:        "UTC",
+	}
+
+	for _, tc := range []struct {
+		name      string
+		rawText   string
+		wantTitle string
+	}{
+		{name: "omitted_priority_nil", rawText: "买牛奶", wantTitle: "买牛奶"},
+		{name: "explicit_none_priority", rawText: "买牛奶 !无", wantTitle: "买牛奶"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := formatQuickAddItem(0, store.ActionOp{Op: store.OpQuickAdd, RawText: tc.rawText}, lookup)
+			if item.TargetTitle != tc.wantTitle {
+				t.Fatalf("TargetTitle = %q, want %q", item.TargetTitle, tc.wantTitle)
+			}
+			joined := strings.Join(item.Details, " | ")
+			if strings.Contains(joined, "优先级:") {
+				t.Fatalf("expected no priority detail line for %q, got %q", tc.rawText, joined)
+			}
+			if !strings.Contains(joined, "解析自快速输入") {
+				t.Fatalf("expected fallback detail for %q, got %q", tc.rawText, joined)
+			}
+		})
+	}
+}
