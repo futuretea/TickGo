@@ -248,10 +248,12 @@ function buildSubtaskAndTagActions(
   };
 
   return {
-    setTaskTags: async (taskId: string, tagIds: string[]) => {
+    setTaskTags: async (taskId: string, tagIds: string[]): Promise<boolean> => {
       if (await run("更新标签失败", () => TaskService.setTags(taskId, tagIds).then(() => true))) {
         await afterDetailMutation(taskId);
+        return true;
       }
+      return false;
     },
     createSubtask: async (taskId: string, title: string): Promise<boolean> => {
       if (await run("添加子任务失败", () => TaskService.createSubtask(taskId, title))) {

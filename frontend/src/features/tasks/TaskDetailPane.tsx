@@ -17,7 +17,7 @@ interface TaskDetailPaneProps {
   onUpdateTask: (id: string, patch: TaskUpdateInput) => Promise<boolean>;
   onToggleComplete: (id: string) => Promise<void>;
   onRequestDeleteTask: (id: string, title: string, subtaskCount: number) => void;
-  onSetTags: (taskId: string, tagIds: string[]) => Promise<void>;
+  onSetTags: (taskId: string, tagIds: string[]) => Promise<boolean>;
   onCreateTag: (name: string) => Promise<Tag | undefined>;
   onCreateSubtask: (taskId: string, title: string) => Promise<boolean>;
   onToggleSubtask: (taskId: string, subtaskId: string) => Promise<void>;

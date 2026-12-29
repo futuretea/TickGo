@@ -52,7 +52,7 @@ function SubtaskRow({ sub, editing, editTitle, titleBtnRef, onEditTitleChange, o
               onCancelEdit();
             }
           }}
-          className="tg-input my-0.5 min-h-10 min-w-0 flex-1 rounded-lg px-2 py-1 text-sm lg:my-1 lg:min-h-8"
+          className="tg-input min-h-10 min-w-0 flex-1 rounded-lg px-2 py-1 text-sm lg:min-h-9"
         />
       ) : (
         <button
@@ -155,6 +155,91 @@ function useSubtaskRowFocusRestore(editingId: string | null) {
   return { bindRowBtnRef, scheduleRestore };
 }
 
+function useSubtaskAdd(
+  taskId: string,
+  onCreateSubtask: (taskId: string, title: string) => Promise<boolean>,
+  mountedRef: React.RefObject<boolean>
+) {
+  const [newSubtask, setNewSubtaskState] = useState("");
+  const [adding, setAdding] = useState(false);
+  const addingRef = useRef(false);
+  const newSubtaskRef = useRef("");
+
+  const setNewSubtask = (value: string) => {
+    newSubtaskRef.current = value;
+    setNewSubtaskState(value);
+  };
+
+  const handleAdd = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = newSubtaskRef.current.trim();
+    if (!trimmed || addingRef.current) return;
+    addingRef.current = true;
+    setAdding(true);
+    try {
+      if ((await onCreateSubtask(taskId, trimmed)) && mountedRef.current && newSubtaskRef.current.trim() === trimmed) {
+        setNewSubtask("");
+      }
+    } finally {
+      addingRef.current = false;
+      if (mountedRef.current) setAdding(false);
+    }
+  };
+
+  return { newSubtask, setNewSubtask, adding, handleAdd };
+}
+
+function useSubtaskRename(
+  taskId: string,
+  onUpdateSubtaskTitle: (taskId: string, subtaskId: string, title: string) => Promise<boolean>,
+  mountedRef: React.RefObject<boolean>
+) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitleState] = useState("");
+  const renamingIdsRef = useRef<Set<string>>(new Set());
+  const editSessionRef = useRef(0);
+  const editTitleRef = useRef("");
+
+  const setEditTitle = (value: string) => {
+    editTitleRef.current = value;
+    setEditTitleState(value);
+  };
+
+  const startEdit = (sub: Subtask) => {
+    editSessionRef.current += 1;
+    editTitleRef.current = sub.title;
+    setEditingId(sub.id);
+    setEditTitleState(sub.title);
+  };
+
+  const cancelEdit = () => {
+    editSessionRef.current += 1;
+    setEditingId(null);
+  };
+
+  const commitEdit = async (sub: Subtask) => {
+    const session = editSessionRef.current;
+    const trimmed = editTitleRef.current.trim();
+    if (!trimmed || trimmed === sub.title) {
+      setEditingId((cur) => (cur === sub.id ? null : cur));
+      return;
+    }
+    if (renamingIdsRef.current.has(sub.id)) return;
+    renamingIdsRef.current.add(sub.id);
+    try {
+      const ok = await onUpdateSubtaskTitle(taskId, sub.id, trimmed);
+      const stillSameEdit = editSessionRef.current === session && editTitleRef.current.trim() === trimmed;
+      if (ok && mountedRef.current && stillSameEdit) {
+        setEditingId((cur) => (cur === sub.id ? null : cur));
+      }
+    } finally {
+      renamingIdsRef.current.delete(sub.id);
+    }
+  };
+
+  return { editingId, editTitle, setEditTitle, startEdit, cancelEdit, commitEdit };
+}
+
 export function SubtaskSection({
   taskId,
   subtasks,
@@ -164,38 +249,17 @@ export function SubtaskSection({
   onUpdateSubtaskTitle,
   onRequestDeleteSubtask,
 }: SubtaskSectionProps) {
-  const [newSubtask, setNewSubtask] = useState("");
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editTitle, setEditTitle] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const { bindRowBtnRef, scheduleRestore } = useSubtaskRowFocusRestore(editingId);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-  const handleAdd = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = newSubtask.trim();
-    if (!trimmed || submitting) return;
-    setSubmitting(true);
-    try {
-      if (await onCreateSubtask(taskId, trimmed)) setNewSubtask("");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const commitSubtaskEdit = async (sub: Subtask) => {
-    const trimmed = editTitle.trim();
-    if (!trimmed || trimmed === sub.title) {
-      setEditingId(null);
-      return;
-    }
-    if (submitting) return;
-    setSubmitting(true);
-    try {
-      if (await onUpdateSubtaskTitle(taskId, sub.id, trimmed)) setEditingId(null);
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const add = useSubtaskAdd(taskId, onCreateSubtask, mountedRef);
+  const rename = useSubtaskRename(taskId, onUpdateSubtaskTitle, mountedRef);
+  const { bindRowBtnRef, scheduleRestore } = useSubtaskRowFocusRestore(rename.editingId);
 
   return (
     <div className="space-y-2">
@@ -207,19 +271,16 @@ export function SubtaskSection({
             <SubtaskRow
               key={sub.id}
               sub={sub}
-              editing={editingId === sub.id}
-              editTitle={editTitle}
+              editing={rename.editingId === sub.id}
+              editTitle={rename.editTitle}
               titleBtnRef={bindRowBtnRef(sub.id)}
-              onEditTitleChange={setEditTitle}
-              onStartEdit={() => {
-                setEditingId(sub.id);
-                setEditTitle(sub.title);
-              }}
+              onEditTitleChange={rename.setEditTitle}
+              onStartEdit={() => rename.startEdit(sub)}
               onCancelEdit={() => {
                 scheduleRestore(sub.id);
-                setEditingId(null);
+                rename.cancelEdit();
               }}
-              onCommitEdit={() => void commitSubtaskEdit(sub)}
+              onCommitEdit={() => void rename.commitEdit(sub)}
               onToggle={() => void onToggleSubtask(taskId, sub.id)}
               onDelete={() => onRequestDeleteSubtask(taskId, sub.id, sub.title)}
             />
@@ -227,7 +288,7 @@ export function SubtaskSection({
         </div>
       )}
 
-      <SubtaskAddForm value={newSubtask} submitting={submitting} onChange={setNewSubtask} onSubmit={handleAdd} />
+      <SubtaskAddForm value={add.newSubtask} submitting={add.adding} onChange={add.setNewSubtask} onSubmit={add.handleAdd} />
     </div>
   );
 }

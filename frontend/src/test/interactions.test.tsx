@@ -31,6 +31,7 @@ import { QuickAddPanel } from "../features/quickadd/QuickAddPanel";
 import { Sidebar } from "../features/sidebar/Sidebar";
 import { SyncModal } from "../features/sync/SyncModal";
 import { SubtaskSection } from "../features/tasks/SubtaskSection";
+import { TagPickerSection } from "../features/tasks/TagPickerSection";
 import { TaskDetailPane } from "../features/tasks/TaskDetailPane";
 import { TaskListPane } from "../features/tasks/TaskListPane";
 import { useDialogA11y } from "../hooks/useDialogA11y";
@@ -1019,7 +1020,7 @@ describe("Core interactive flows & UX regressions", () => {
         onUpdateTask={onUpdateTask}
         onToggleComplete={async () => {}}
         onRequestDeleteTask={() => {}}
-        onSetTags={async () => {}}
+        onSetTags={async () => true}
         onCreateTag={async () => undefined}
         onCreateSubtask={async () => true}
         onToggleSubtask={async () => {}}
@@ -1100,5 +1101,470 @@ describe("Core interactive flows & UX regressions", () => {
     const reducedBlock = css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\}\s*$/)?.[0] ?? "";
     expect(reducedBlock).toContain("animation-duration: 0.01ms !important;");
     expect(reducedBlock).toContain("transition-delay: 0ms !important;");
+  });
+
+  test("SubtaskSection preserves edit focus across A->B switches, concurrent adds, resumed edits, double-blur, and row height parity", async () => {
+    const sub1: Subtask = { ...subA, id: "sub-1", title: "子任务A" };
+    const sub2: Subtask = { ...subA, id: "sub-2", title: "子任务B", sortOrder: 2 };
+
+    const pendingRenames = new Map<string, Array<(ok: boolean) => void>>();
+    const onUpdateSubtaskTitle = mock((_tid: string, sid: string, _title: string) => {
+      return new Promise<boolean>((resolve) => {
+        const list = pendingRenames.get(sid) ?? [];
+        list.push(resolve);
+        pendingRenames.set(sid, list);
+      });
+    });
+    const onCreateSubtask = mock(async () => true);
+
+    const view = render(
+      <SubtaskSection
+        taskId="task-1"
+        subtasks={[sub1, sub2]}
+        doneCount={0}
+        onCreateSubtask={onCreateSubtask}
+        onToggleSubtask={async () => {}}
+        onUpdateSubtaskTitle={onUpdateSubtaskTitle}
+        onRequestDeleteSubtask={() => {}}
+      />
+    );
+
+    // 1) Row height parity: edit input matches button height without vertical margins that cause 4px blur shift
+    fireEvent.click(view.getByRole("button", { name: "编辑子任务：子任务A" }));
+    const editA = view.getByLabelText("编辑子任务标题") as HTMLInputElement;
+    expect(editA.className).toContain("min-h-10");
+    expect(editA.className).toContain("lg:min-h-9");
+    expect(editA.className).not.toContain("my-0.5");
+    expect(editA.className).not.toContain("lg:my-1");
+
+    // 2) Same-tick double-blur on A sends only ONE rename RPC while in-flight
+    fireEvent.change(editA, { target: { value: "子任务A-改1" } });
+    fireEvent.blur(editA);
+    fireEvent.blur(editA);
+    expect(onUpdateSubtaskTitle).toHaveBeenCalledTimes(1);
+    expect(onUpdateSubtaskTitle).toHaveBeenCalledWith("task-1", "sub-1", "子任务A-改1");
+
+    // 3) Concurrent add while A's rename is in-flight is NOT dropped
+    const addInput = view.getByLabelText("添加子任务") as HTMLInputElement;
+    fireEvent.change(addInput, { target: { value: "并发新增C" } });
+    fireEvent.submit(addInput.closest("form")!);
+    await waitFor(() => {
+      expect(onCreateSubtask).toHaveBeenCalledWith("task-1", "并发新增C");
+      expect(addInput.value).toBe("");
+    });
+
+    // 4) Clicking B while A's save is in-flight opens B; resolving A MUST NOT close B
+    fireEvent.click(view.getByRole("button", { name: "编辑子任务：子任务B" }));
+    const editB = view.getByLabelText("编辑子任务标题") as HTMLInputElement;
+    fireEvent.change(editB, { target: { value: "子任务B-正在输入" } });
+
+    await act(async () => {
+      pendingRenames.get("sub-1")?.shift()?.(true);
+    });
+
+    const editBAfterA = view.getByLabelText("编辑子任务标题") as HTMLInputElement;
+    expect(editBAfterA.value).toBe("子任务B-正在输入");
+
+    // Blurring B submits B's rename cleanly and closes B on success
+    fireEvent.blur(editBAfterA);
+    expect(onUpdateSubtaskTitle).toHaveBeenCalledWith("task-1", "sub-2", "子任务B-正在输入");
+    await act(async () => {
+      pendingRenames.get("sub-2")?.shift()?.(true);
+    });
+    await waitFor(() => {
+      expect(view.queryByLabelText("编辑子任务标题")).toBeNull();
+    });
+
+    // 5) Resumed typing in A before A's earlier blur save resolves MUST NOT close A
+    fireEvent.click(view.getByRole("button", { name: "编辑子任务：子任务A" }));
+    const editA2 = view.getByLabelText("编辑子任务标题") as HTMLInputElement;
+    fireEvent.change(editA2, { target: { value: "子任务A-草稿1" } });
+    fireEvent.blur(editA2);
+    expect(onUpdateSubtaskTitle).toHaveBeenCalledWith("task-1", "sub-1", "子任务A-草稿1");
+    const resolveA2 = pendingRenames.get("sub-1")?.shift();
+    expect(resolveA2).toBeDefined();
+    fireEvent.change(editA2, { target: { value: "子任务A-继续编辑2" } });
+    await act(async () => {
+      resolveA2!(true);
+    });
+    expect((view.getByLabelText("编辑子任务标题") as HTMLInputElement).value).toBe("子任务A-继续编辑2");
+
+    // 6) Unchanged or blank title blur exits edit mode cleanly without firing an extra RPC
+    const callsBeforeNoopBlur = onUpdateSubtaskTitle.mock.calls.length;
+    fireEvent.change(editA2, { target: { value: "   " } });
+    fireEvent.blur(editA2);
+    expect(view.queryByLabelText("编辑子任务标题")).toBeNull();
+    expect(onUpdateSubtaskTitle).toHaveBeenCalledTimes(callsBeforeNoopBlur);
+
+    fireEvent.click(view.getByRole("button", { name: "编辑子任务：子任务B" }));
+    fireEvent.blur(view.getByLabelText("编辑子任务标题"));
+    expect(view.queryByLabelText("编辑子任务标题")).toBeNull();
+    expect(onUpdateSubtaskTitle).toHaveBeenCalledTimes(callsBeforeNoopBlur);
+  });
+
+  test("TagPickerSection serializes rapid toggles, handles ON->OFF reverts, isolates inline-create outcomes, flushes on unmount, and recovers from rejections", async () => {
+    const tag2: Tag = { ...tagA, id: "tag-2", name: "设计" };
+    const tag3: Tag = { ...tagA, id: "tag-3", name: "后端" };
+    const createdTags: Record<string, Tag> = {
+      紧急: { ...tagA, id: "tag-new", name: "紧急" },
+      补救: { ...tagA, id: "tag-new2", name: "补救" },
+    };
+
+    const calls: Array<{ taskId: string; tagIds: string[]; resolve: (ok: boolean) => void; reject: (err: Error) => void }> = [];
+    const onSetTags = mock((taskId: string, tagIds: string[]) => {
+      return new Promise<boolean>((resolve, reject) => {
+        calls.push({ taskId, tagIds: [...tagIds], resolve, reject });
+      });
+    });
+    const onCreateTag = mock(async (name: string) => createdTags[name]);
+
+    const view = render(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3]}
+        assignedTagIds={["tag-1"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+
+    // 1) Rapid clicks on #设计 and #后端 coalesce single-flight; mid-flight RPC #1 prop echo MUST NOT flicker or clobber RPC #2
+    const tag4: Tag = { ...tagA, id: "tag-4", name: "测试" };
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={["tag-1"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+    const chip2 = view.getByRole("button", { name: "#设计" });
+    const chip3 = view.getByRole("button", { name: "#后端" });
+    fireEvent.click(chip2);
+    expect(chip2.getAttribute("aria-pressed")).toBe("true");
+    expect(calls.length).toBe(1);
+    expect(calls[0].tagIds).toEqual(["tag-1", "tag-2"]);
+
+    fireEvent.click(chip3);
+    expect(chip3.getAttribute("aria-pressed")).toBe("true");
+    expect(calls.length).toBe(1); // Strictly single-flight: no concurrent 2nd RPC yet
+
+    await act(async () => {
+      calls[0].resolve(true);
+    });
+    await waitFor(() => expect(calls.length).toBe(2));
+    expect(calls[1].tagIds).toEqual(["tag-1", "tag-2", "tag-3"]);
+
+    // Parent commits RPC #1's echo ["tag-1", "tag-2"] while RPC #2 is still in-flight
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={["tag-1", "tag-2"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+    // Mid-flight: #后端 stays pressed (kills deleting `if (q.inFlight) return;`)
+    expect(view.getByRole("button", { name: "#后端" }).getAttribute("aria-pressed")).toBe("true");
+
+    // Immediately after RPC #2 resolves true (before parent commits d2), #后端 MUST stay pressed (no flicker/rollback)
+    await act(async () => {
+      calls[1].resolve(true);
+    });
+    expect(view.getByRole("button", { name: "#后端" }).getAttribute("aria-pressed")).toBe("true");
+
+    // Follow-up click on #测试 before d2 commits MUST preserve "tag-3", and if RPC #3 fails, rollback keeps confirmed d2 (not stale d1)
+    fireEvent.click(view.getByRole("button", { name: "#测试" }));
+    expect(calls.length).toBe(3);
+    expect(calls[2].tagIds).toEqual(["tag-1", "tag-2", "tag-3", "tag-4"]);
+    await act(async () => {
+      calls[2].resolve(false);
+    });
+    await waitFor(() => {
+      expect(view.getByRole("button", { name: "#后端" }).getAttribute("aria-pressed")).toBe("true");
+      expect(view.getByRole("button", { name: "#测试" }).getAttribute("aria-pressed")).toBe("false");
+    });
+
+    // Simulate parent updating prop to d2, then external sync reverting to ["tag-1"]
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={["tag-1", "tag-2", "tag-3"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+
+    // 2) ON -> OFF while RPC #1 in-flight: when RPC #1 succeeds, RPC #2 reverts server cleanly
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={["tag-1"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // ON -> calls[3]
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // OFF while calls[3] in-flight
+    expect(calls.length).toBe(4);
+    expect(calls[3].tagIds).toEqual(["tag-1", "tag-2"]);
+    await act(async () => {
+      calls[3].resolve(true);
+    });
+    await waitFor(() => expect(calls.length).toBe(5));
+    expect(calls[4].tagIds).toEqual(["tag-1"]);
+    await act(async () => {
+      calls[4].resolve(true);
+    });
+
+    // 3a) ON -> OFF while RPC fails (no external change): skips redundant RPC because server is already at ["tag-1"]
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // ON -> calls[5]
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // OFF
+    await act(async () => {
+      calls[5].resolve(false);
+    });
+    expect(calls.length).toBe(6);
+
+    // 3b) External sync ["tag-1", "tag-3"] arriving during failed ON -> OFF no-op exit is reconciled instead of dropped
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // ON -> calls[6]
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={["tag-1", "tag-3"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // OFF
+    await act(async () => {
+      calls[6].resolve(false);
+    });
+    await waitFor(() => {
+      expect(view.getByRole("button", { name: "#后端" }).getAttribute("aria-pressed")).toBe("true");
+      expect(view.getByRole("button", { name: "#设计" }).getAttribute("aria-pressed")).toBe("false");
+    });
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={["tag-1"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+
+    // 4a) handleCreateInline overlapping prior FAILED toggle: succeeds on its own RPC #2 and clears form
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // calls[7]
+    fireEvent.click(view.getByRole("button", { name: "+ 新建标签" }));
+    const inlineInput = view.getByLabelText("新建并关联标签") as HTMLInputElement;
+    fireEvent.change(inlineInput, { target: { value: "紧急" } });
+    fireEvent.submit(inlineInput.closest("form")!);
+    await waitFor(() => expect(onCreateTag).toHaveBeenCalledWith("紧急"));
+    await act(async () => {
+      calls[7].resolve(false);
+    });
+    await waitFor(() => expect(calls.length).toBe(9));
+    expect(calls[8].tagIds).toEqual(["tag-1", "tag-2", "tag-new"]);
+    await act(async () => {
+      calls[8].resolve(true);
+    });
+    await waitFor(() => expect(view.queryByLabelText("新建并关联标签")).toBeNull());
+
+    // 4b) handleCreateInline overlapping prior SUCCEEDED toggle where RPC #2 FAILS: retains draft & keeps confirmed #设计
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={["tag-1", "tag-2", "tag-new"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={["tag-1"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // calls[9]
+    fireEvent.click(view.getByRole("button", { name: "+ 新建标签" }));
+    const inlineInput2 = view.getByLabelText("新建并关联标签") as HTMLInputElement;
+    fireEvent.change(inlineInput2, { target: { value: "补救" } });
+    fireEvent.submit(inlineInput2.closest("form")!);
+    await waitFor(() => expect(onCreateTag).toHaveBeenCalledWith("补救"));
+    await act(async () => {
+      calls[9].resolve(true);
+    });
+    await waitFor(() => expect(calls.length).toBe(11));
+    expect(calls[10].tagIds).toEqual(["tag-1", "tag-2", "tag-new2"]);
+    await act(async () => {
+      calls[10].resolve(false);
+    });
+    await waitFor(() => {
+      expect((view.getByLabelText("新建并关联标签") as HTMLInputElement).value).toBe("补救");
+      expect(view.getByRole("button", { name: "#设计" }).getAttribute("aria-pressed")).toBe("true");
+    });
+
+    // 4c) Re-creating an already-assigned canonical tag while idle closes inline form without redundant RPC
+    fireEvent.change(view.getByLabelText("新建并关联标签"), { target: { value: "设计" } });
+    createdTags["设计"] = tag2;
+    fireEvent.submit(view.getByLabelText("新建并关联标签").closest("form")!);
+    await waitFor(() => expect(view.queryByLabelText("新建并关联标签")).toBeNull());
+    expect(calls.length).toBe(11);
+
+    // 4d) Re-creating a tag whose ID is optimistically toggled IN-FLIGHT awaits that RPC (failure retains draft, success closes)
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={["tag-1", "tag-2"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={["tag-1"]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // calls[11] in-flight
+    fireEvent.click(view.getByRole("button", { name: "+ 新建标签" }));
+    fireEvent.change(view.getByLabelText("新建并关联标签"), { target: { value: "设计" } });
+    fireEvent.submit(view.getByLabelText("新建并关联标签").closest("form")!);
+    await waitFor(() => expect(onCreateTag).toHaveBeenCalledWith("设计"));
+    await act(async () => {
+      calls[11].resolve(false);
+    });
+    await waitFor(() => {
+      expect((view.getByLabelText("新建并关联标签") as HTMLInputElement).value).toBe("设计");
+    });
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // calls[12] in-flight
+    fireEvent.submit(view.getByLabelText("新建并关联标签").closest("form")!);
+    await act(async () => {
+      calls[12].resolve(true);
+    });
+    await waitFor(() => expect(view.queryByLabelText("新建并关联标签")).toBeNull());
+
+    // 5) Fresh empty [] prop reference MUST NOT clobber confirmed idle state (kills [assignedKey, q] -> [assignedTagIds, q]) AND rejection recovers without deadlock
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={[]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+    fireEvent.click(view.getByRole("button", { name: "#重要" })); // calls[13]
+    await act(async () => {
+      calls[13].resolve(true);
+    });
+    // Now IDLE (inFlight === false): rerender with a brand-new [] literal (like TaskDetailPane `detail.tagIds ?? []`)
+    view.rerender(
+      <TagPickerSection
+        taskId="task-1"
+        tags={[tagA, tag2, tag3, tag4]}
+        assignedTagIds={[]}
+        onSetTags={onSetTags}
+        onCreateTag={onCreateTag}
+      />
+    );
+    expect(view.getByRole("button", { name: "#重要" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // calls[14]
+    expect(calls[14].tagIds).toEqual(["tag-1", "tag-2"]);
+    await act(async () => {
+      calls[14].reject(new Error("boom"));
+    });
+    await waitFor(() => {
+      expect(view.getByRole("button", { name: "#重要" }).getAttribute("aria-pressed")).toBe("true");
+      expect(view.getByRole("button", { name: "#设计" }).getAttribute("aria-pressed")).toBe("false");
+    });
+
+    // 6) Unmount while queued still flushes latest desired tag set for task-1 without deadlock
+    fireEvent.click(view.getByRole("button", { name: "#设计" })); // calls[15]
+    fireEvent.click(view.getByRole("button", { name: "#后端" }));
+    view.unmount();
+    await act(async () => {
+      calls[15].resolve(true);
+    });
+    await waitFor(() => expect(calls.length).toBe(17));
+    expect(calls[16].taskId).toBe("task-1");
+    expect(calls[16].tagIds).toEqual(["tag-1", "tag-2", "tag-3"]);
+    await act(async () => {
+      calls[16].resolve(true);
+    });
+  });
+
+  test("useWorkspaceMutations.setTaskTags returns true on success and false on error", async () => {
+    const mutableTaskSvc = TaskService as unknown as {
+      setTags: (taskId: string, tagIds: string[]) => Promise<void>;
+    };
+    const origSetTags = mutableTaskSvc.setTags;
+    const setError = mock((_msg: string | null, _retryable?: boolean) => {});
+    const scheduleRefresh = mock(() => {});
+    const refreshDetailIfSelected = mock(async () => {});
+    let mutations!: ReturnType<typeof useWorkspaceMutations>;
+
+    function Harness() {
+      mutations = useWorkspaceMutations(
+        {
+          navMode: { kind: "tasks", view: "today" },
+          searchQuery: "",
+          tasks: [],
+          allActiveTasks: [],
+          searchTasks: [],
+          detail: null,
+          pomodoro: null,
+          selectedTaskIdRef: { current: "task-1" },
+          setError,
+          showToast: () => {},
+          dismissToast: () => {},
+          scheduleRefresh,
+          refreshDetailIfSelected,
+          selectTask: () => {},
+          setNavMode: () => {},
+          setPomodoro: () => {},
+          setSyncStatus: () => {},
+        } as unknown as WorkspaceState,
+        () => {}
+      );
+      return null;
+    }
+
+    const view = render(<Harness />);
+    try {
+      const setTagsMock = mock(async (_tid: string, _ids: string[]) => {});
+      mutableTaskSvc.setTags = setTagsMock;
+      const ok = await mutations.setTaskTags("task-1", ["tag-1"]);
+      expect(ok).toBe(true);
+      expect(setTagsMock).toHaveBeenCalledWith("task-1", ["tag-1"]);
+      expect(refreshDetailIfSelected).toHaveBeenCalledTimes(1);
+      expect(refreshDetailIfSelected).toHaveBeenCalledWith("task-1");
+
+      mutableTaskSvc.setTags = async () => {
+        throw new Error("db locked");
+      };
+      const fail = await mutations.setTaskTags("task-1", ["tag-1", "tag-2"]);
+      expect(fail).toBe(false);
+      expect(refreshDetailIfSelected).toHaveBeenCalledTimes(1);
+      const lastErrCall = setError.mock.calls[setError.mock.calls.length - 1];
+      expect(String(lastErrCall?.[0])).toContain("更新标签失败");
+      expect(lastErrCall?.[1]).toBe(false);
+    } finally {
+      mutableTaskSvc.setTags = origSetTags;
+      view.unmount();
+    }
   });
 });

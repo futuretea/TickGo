@@ -254,7 +254,7 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
     const onUpdateTask = mock(async () => true);
     const onRequestDeleteTask = mock(() => {});
     const onCreateTag = mock(async (name: string) => ({ ...sampleTag, id: "tag-new", name }));
-    const onSetTags = mock(async () => {});
+    const onSetTags = mock(async () => true);
 
     const view = render(
       <TaskDetailPane
@@ -520,7 +520,7 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
         onUpdateTask={onUpdateTask}
         onToggleComplete={async () => {}}
         onRequestDeleteTask={() => {}}
-        onSetTags={async () => {}}
+        onSetTags={async () => true}
         onCreateTag={async () => undefined}
         onCreateSubtask={async () => true}
         onToggleSubtask={async () => {}}
@@ -543,7 +543,7 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
         onUpdateTask={onUpdateTask}
         onToggleComplete={async () => {}}
         onRequestDeleteTask={() => {}}
-        onSetTags={async () => {}}
+        onSetTags={async () => true}
         onCreateTag={async () => undefined}
         onCreateSubtask={async () => true}
         onToggleSubtask={async () => {}}
@@ -608,7 +608,7 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
       onUpdateTask,
       onToggleComplete: async () => {},
       onRequestDeleteTask: () => {},
-      onSetTags: async () => {},
+      onSetTags: async () => true,
       onCreateTag: async () => undefined,
       onCreateSubtask: async () => true,
       onToggleSubtask: async () => {},

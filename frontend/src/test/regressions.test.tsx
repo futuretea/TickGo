@@ -73,7 +73,7 @@ function makeDetailProps(
     onUpdateTask,
     onToggleComplete: async () => {},
     onRequestDeleteTask: () => {},
-    onSetTags: async () => {},
+    onSetTags: async () => true,
     onCreateTag: async () => undefined,
     onCreateSubtask: async () => true,
     onToggleSubtask: async () => {},
