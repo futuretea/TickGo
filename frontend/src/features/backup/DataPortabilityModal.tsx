@@ -8,9 +8,54 @@ import {
 } from "../../generated/mygo";
 import { ArchiveBoxIcon, CloseIcon } from "../../components/Icons";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
+import { formatSyncTimestamp } from "../../lib/date";
 import { formatUserError } from "../../lib/errors";
 
 const MAX_IMPORT_FILE_BYTES = 32 * 1024 * 1024;
+const SUPPORTED_BACKUP_VERSION = 1;
+
+interface PendingImportPreview {
+  filename: string;
+  raw: string;
+  exportedAtMs?: number;
+  listsCount: number;
+  tagsCount: number;
+  tasksCount: number;
+  subtasksCount: number;
+  focusCount: number;
+}
+
+function arrayFieldLength(obj: Record<string, unknown>, key: string): number {
+  const val = obj[key];
+  return Array.isArray(val) ? val.length : 0;
+}
+
+export function parseBackupPreview(raw: string, filename: string): PendingImportPreview {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("invalid backup snapshot: decode JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("invalid backup snapshot: root must be a JSON object");
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.version !== SUPPORTED_BACKUP_VERSION) {
+    throw new Error(`unsupported snapshot version ${String(obj.version ?? "unknown")}`);
+  }
+  const exportedAtMs = typeof obj.exportedAtMs === "number" && obj.exportedAtMs > 0 ? obj.exportedAtMs : undefined;
+  return {
+    filename,
+    raw,
+    exportedAtMs,
+    listsCount: arrayFieldLength(obj, "lists"),
+    tagsCount: arrayFieldLength(obj, "tags"),
+    tasksCount: arrayFieldLength(obj, "tasks"),
+    subtasksCount: arrayFieldLength(obj, "subtasks"),
+    focusCount: arrayFieldLength(obj, "focusSessions"),
+  };
+}
 
 export interface PortabilityClient {
   exportData: () => Promise<ExportResult>;
@@ -143,54 +188,139 @@ function ExportSection({
   );
 }
 
+function PendingImportPreviewCard({
+  pending,
+  mode,
+  busy,
+  importing,
+  onCancel,
+  onConfirm,
+}: {
+  pending: PendingImportPreview;
+  mode: ImportConflictMode;
+  busy: boolean;
+  importing: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const isOverwrite = mode === "overwrite";
+  return (
+    <div className="tg-panel-enter space-y-2.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 text-xs">
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate font-semibold text-[var(--text-primary)]">{pending.filename}</span>
+          {pending.exportedAtMs && (
+            <span className="shrink-0 text-[11px] tabular-nums text-[var(--text-tertiary)]">
+              {formatSyncTimestamp(pending.exportedAtMs)}
+            </span>
+          )}
+        </div>
+        <p className="tabular-nums text-[var(--text-secondary)]">
+          包含 {pending.tasksCount} 条任务 · {pending.listsCount} 个清单 · {pending.tagsCount} 个标签 · {pending.subtasksCount} 条子任务 · {pending.focusCount} 条专注
+        </p>
+      </div>
+      {isOverwrite && (
+        <div
+          role="note"
+          className="rounded-lg border border-amber-500/30 bg-[var(--status-warning-soft)] px-2.5 py-2 leading-relaxed text-[var(--status-warning-text)]"
+        >
+          覆盖模式将直接覆盖本机同 ID 记录且无法一键撤销；备份文件之外的本地任务不会被删除。
+        </div>
+      )}
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onCancel}
+          className="tg-btn-secondary min-h-10 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onConfirm}
+          className={`min-h-10 rounded-lg px-3.5 text-xs font-semibold disabled:opacity-50 ${
+            isOverwrite
+              ? "bg-[var(--status-danger)] text-white transition-colors hover:bg-[var(--status-danger-hover)]"
+              : "tg-btn-primary"
+          }`}
+        >
+          {importing ? "导入中…" : isOverwrite ? "确认覆盖导入" : "确认导入"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ConflictModeToggle({
+  mode,
+  busy,
+  onChange,
+}: {
+  mode: ImportConflictMode;
+  busy: boolean;
+  onChange: (m: ImportConflictMode) => void;
+}) {
+  return (
+    <div role="group" aria-label="同 ID 冲突策略" className="grid grid-cols-2 gap-1.5 rounded-lg bg-[var(--bg-surface-muted)] p-1">
+      {(
+        [
+          { value: "skip", label: "保留本地已有（推荐）" },
+          { value: "overwrite", label: "覆盖同 ID 记录" },
+        ] as const
+      ).map((opt) => {
+        const active = mode === opt.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            disabled={busy}
+            aria-pressed={active}
+            onClick={() => onChange(opt.value)}
+            className={`min-h-10 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+              active
+                ? "bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-[var(--shadow-control)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function ImportSection({
   mode,
   busy,
   importing,
+  pendingImport,
   importNotice,
   fileInputRef,
   onModeChange,
   onFileSelected,
+  onCancelPending,
+  onConfirmImport,
 }: {
   mode: ImportConflictMode;
   busy: boolean;
   importing: boolean;
+  pendingImport: PendingImportPreview | null;
   importNotice: string | null;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   onModeChange: (m: ImportConflictMode) => void;
   onFileSelected: (e: ChangeEvent<HTMLInputElement>) => void;
+  onCancelPending: () => void;
+  onConfirmImport: () => void;
 }) {
   return (
     <section aria-label="导入 JSON 备份" className="space-y-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3.5">
       <h3 className="text-xs font-semibold text-[var(--text-primary)]">导入 JSON 备份</h3>
-      <div role="group" aria-label="同 ID 冲突策略" className="grid grid-cols-2 gap-1.5 rounded-lg bg-[var(--bg-surface-muted)] p-1">
-        {(
-          [
-            { value: "skip", label: "保留本地已有（推荐）" },
-            { value: "overwrite", label: "覆盖同 ID 记录" },
-          ] as const
-        ).map((opt) => {
-          const active = mode === opt.value;
-          return (
-            <button
-              key={opt.value}
-              type="button"
-              disabled={busy}
-              aria-pressed={active}
-              onClick={() => onModeChange(opt.value)}
-              className={`min-h-10 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                active
-                  ? "bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-[var(--shadow-control)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {opt.label}
-            </button>
-          );
-        })}
-      </div>
+      <ConflictModeToggle mode={mode} busy={busy} onChange={onModeChange} />
       <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-        导入前会先校验 JSON 完整性；不会删除备份文件之外的本地任务，导入的记录会自动进入云同步队列。
+        选择文件后会先校验格式并展示待导入摘要，确认后才会写入本地并加入云同步队列。
       </p>
       <input
         ref={fileInputRef}
@@ -208,8 +338,18 @@ function ImportSection({
         onClick={() => fileInputRef.current?.click()}
         className="tg-btn-secondary min-h-10 w-full rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
       >
-        {importing ? "导入中…" : "选择 JSON 文件并导入"}
+        {importing ? "导入中…" : pendingImport ? "重新选择 JSON 文件" : "选择 JSON 文件并导入"}
       </button>
+      {pendingImport && (
+        <PendingImportPreviewCard
+          pending={pendingImport}
+          mode={mode}
+          busy={busy}
+          importing={importing}
+          onCancel={onCancelPending}
+          onConfirm={onConfirmImport}
+        />
+      )}
       {importNotice && (
         <p role="status" aria-live="polite" className="text-xs leading-relaxed text-[var(--status-success-text)]">
           {importNotice}
@@ -217,6 +357,18 @@ function ImportSection({
       )}
     </section>
   );
+}
+
+async function readAndPreviewBackupFile(file: File): Promise<{ preview?: PendingImportPreview; error?: string }> {
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    return { error: "导入失败：备份文件超出 32 MB 上限。" };
+  }
+  try {
+    const text = await file.text();
+    return { preview: parseBackupPreview(text, file.name) };
+  } catch (parseErr) {
+    return { error: formatUserError("导入备份失败", parseErr) };
+  }
 }
 
 function usePortabilityController(
@@ -227,6 +379,7 @@ function usePortabilityController(
 ) {
   const [mode, setMode] = useState<ImportConflictMode>("skip");
   const [busyAction, setBusyAction] = useState<"export" | "import" | null>(null);
+  const [pendingImport, setPendingImport] = useState<PendingImportPreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [importNotice, setImportNotice] = useState<string | null>(null);
@@ -237,6 +390,7 @@ function usePortabilityController(
     setErr(null);
     setExportNotice(null);
     setImportNotice(null);
+    setPendingImport(null);
     setMode("skip");
   }, [open]);
 
@@ -261,18 +415,22 @@ function usePortabilityController(
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || busy) return;
-    if (file.size > MAX_IMPORT_FILE_BYTES) {
-      setImportNotice(null);
-      setErr("导入失败：备份文件超出 32 MB 上限。");
-      return;
-    }
+    setErr(null);
+    setImportNotice(null);
+    const outcome = await readAndPreviewBackupFile(file);
+    setPendingImport(outcome.preview ?? null);
+    if (outcome.error) setErr(outcome.error);
+  };
+
+  const handleConfirmImport = async () => {
+    if (!pendingImport || busy) return;
     setBusyAction("import");
     setErr(null);
     setImportNotice(null);
     try {
-      const text = await file.text();
-      const res = await client.importData(text, mode);
+      const res = await client.importData(pendingImport.raw, mode);
       const summary = formatImportSummary(res);
+      setPendingImport(null);
       setImportNotice(summary);
       onImported(summary);
     } catch (e) {
@@ -282,7 +440,12 @@ function usePortabilityController(
     }
   };
 
-  return { mode, setMode, busy, busyAction, err, exportNotice, importNotice, handleExport, handleFileSelected };
+  return {
+    mode, setMode, busy, busyAction, pendingImport,
+    clearPendingImport: () => setPendingImport(null),
+    err, exportNotice, importNotice,
+    handleExport, handleFileSelected, handleConfirmImport,
+  };
 }
 
 export function DataPortabilityModal({
@@ -331,10 +494,13 @@ export function DataPortabilityModal({
             mode={c.mode}
             busy={c.busy}
             importing={c.busyAction === "import"}
+            pendingImport={c.pendingImport}
             importNotice={c.importNotice}
             fileInputRef={fileInputRef}
             onModeChange={c.setMode}
             onFileSelected={(e) => void c.handleFileSelected(e)}
+            onCancelPending={c.clearPendingImport}
+            onConfirmImport={() => void c.handleConfirmImport()}
           />
         </div>
       </div>
