@@ -96,6 +96,9 @@ func importListsTx(tx *sqlite.Tx, s *Store, lists []domain.List, mode ImportConf
 }
 
 func importTagsTx(tx *sqlite.Tx, s *Store, tags []domain.Tag, mode ImportConflictMode, res *ImportResult) (map[string]string, error) {
+	if err := healDisambiguatedTagsTx(tx); err != nil {
+		return nil, err
+	}
 	remap := make(map[string]string, len(tags))
 	for _, item := range tags {
 		display, norm, err := domain.ValidateTagName(item.Name)
@@ -143,21 +146,13 @@ func importTagsTx(tx *sqlite.Tx, s *Store, tags []domain.Tag, mode ImportConflic
 		if err := enqueueOutboxTx(tx, syncproto.EntityTag, item.ID, item.UpdatedAtMs, item.UpdatedByDevice, nil, item); err != nil {
 			return nil, err
 		}
+		if err := healDisambiguatedTagsIfTx(tx, active); err != nil {
+			return nil, err
+		}
 		remap[item.ID] = item.ID
 		res.TagsImported++
 	}
 	return remap, nil
-}
-
-func findActiveTagByNormTx(tx *sqlite.Tx, norm, excludeID string) (string, error) {
-	rows, err := tx.Query(
-		`SELECT id FROM tags WHERE normalized_name = ? AND id != ? AND deleted_at_ms IS NULL LIMIT 1`,
-		norm, excludeID,
-	)
-	if err != nil || len(rows.Values) == 0 {
-		return "", err
-	}
-	return asString(rows.Values[0][0]), nil
 }
 
 func importTasksTx(tx *sqlite.Tx, s *Store, tasks []domain.Task, mode ImportConflictMode, res *ImportResult) error {

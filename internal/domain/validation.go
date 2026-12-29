@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // SmartView identifies the built-in and custom task filters.
@@ -40,7 +41,9 @@ func ValidateListName(raw string) (string, error) {
 
 // ValidateTagName normalizes a tag name and returns both display and normalized forms.
 func ValidateTagName(raw string) (display string, normalized string, err error) {
-	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+	trimmed := strings.TrimSpace(strings.TrimLeftFunc(raw, func(r rune) bool {
+		return r == '#' || unicode.IsSpace(r)
+	}))
 	if trimmed == "" {
 		return "", "", errors.New("tag name cannot be empty")
 	}

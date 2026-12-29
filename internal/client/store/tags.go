@@ -63,20 +63,24 @@ func createTagTx(tx *sqlite.Tx, s *Store, in TagInput) (domain.Tag, error) {
 	if err != nil {
 		return domain.Tag{}, err
 	}
+	if existing, found, err := queryActiveTagByNormTx(tx, norm); err != nil {
+		return domain.Tag{}, err
+	} else if found {
+		return existing, nil
+	}
+	// Self-heal any orphaned disambiguated or unnormalized active tag before creating a new row.
+	if err := healDisambiguatedTagsTx(tx); err != nil {
+		return domain.Tag{}, err
+	}
+	if existing, found, err := queryActiveTagByNormTx(tx, norm); err != nil {
+		return domain.Tag{}, err
+	} else if found {
+		return existing, nil
+	}
+
 	color := in.Color
 	if color == "" {
 		color = "#0ea5e9"
-	}
-	existingRows, err := tx.Query(
-		`SELECT id, name, color, updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-		FROM tags WHERE normalized_name = ? AND deleted_at_ms IS NULL`,
-		norm,
-	)
-	if err != nil {
-		return domain.Tag{}, err
-	}
-	if len(existingRows.Values) > 0 {
-		return scanTag(existingRows.Values[0]), nil
 	}
 
 	now := s.nextTimestampMs()
@@ -117,6 +121,10 @@ func (s *Store) UpdateTag(ctx context.Context, id string, in TagInput) (domain.T
 		if err != nil {
 			return err
 		}
+		targetNorm, err := resolveUpdateTagNormTx(tx, id, existing.Name, norm)
+		if err != nil {
+			return err
+		}
 		now := domain.NextMonotonicMs(s.nextTimestampMs(), existing.UpdatedAtMs)
 		existing.Name = display
 		if in.Color != "" {
@@ -128,12 +136,18 @@ func (s *Store) UpdateTag(ctx context.Context, id string, in TagInput) (domain.T
 		if _, err := tx.Execute(
 			`UPDATE tags SET name = ?, normalized_name = ?, color = ?, updated_at_ms = ?, updated_by_device = ?
 			WHERE id = ? AND deleted_at_ms IS NULL`,
-			existing.Name, norm, existing.Color, existing.UpdatedAtMs, existing.UpdatedByDevice, id,
+			existing.Name, targetNorm, existing.Color, existing.UpdatedAtMs, existing.UpdatedByDevice, id,
 		); err != nil {
 			return err
 		}
+		if err := enqueueOutboxTx(tx, syncproto.EntityTag, existing.ID, existing.UpdatedAtMs, existing.UpdatedByDevice, nil, existing); err != nil {
+			return err
+		}
+		if err := healDisambiguatedTagsTx(tx); err != nil {
+			return err
+		}
 		updated = existing
-		return enqueueOutboxTx(tx, syncproto.EntityTag, existing.ID, existing.UpdatedAtMs, existing.UpdatedByDevice, nil, existing)
+		return nil
 	})
 	if err != nil {
 		return domain.Tag{}, fmt.Errorf("update tag: %w", err)
@@ -182,7 +196,10 @@ func (s *Store) DeleteTag(ctx context.Context, id string) error {
 		); err != nil {
 			return err
 		}
-		return enqueueOutboxTx(tx, syncproto.EntityTag, existing.ID, existing.UpdatedAtMs, existing.UpdatedByDevice, existing.DeletedAtMs, existing)
+		if err := enqueueOutboxTx(tx, syncproto.EntityTag, existing.ID, existing.UpdatedAtMs, existing.UpdatedByDevice, existing.DeletedAtMs, existing); err != nil {
+			return err
+		}
+		return healDisambiguatedTagsTx(tx)
 	})
 }
 
@@ -306,4 +323,132 @@ func scanTag(r []any) domain.Tag {
 			ServerSeq:       asInt64(r[6]),
 		},
 	}
+}
+
+func queryActiveTagByNormTx(tx *sqlite.Tx, norm string) (domain.Tag, bool, error) {
+	rows, err := tx.Query(
+		`SELECT id, name, color, updated_at_ms, updated_by_device, deleted_at_ms, server_seq
+		FROM tags WHERE normalized_name = ? AND deleted_at_ms IS NULL`,
+		norm,
+	)
+	if err != nil {
+		return domain.Tag{}, false, err
+	}
+	if len(rows.Values) == 0 {
+		return domain.Tag{}, false, nil
+	}
+	return scanTag(rows.Values[0]), true, nil
+}
+
+func findActiveTagByNormTx(tx *sqlite.Tx, norm, excludeID string) (string, error) {
+	rows, err := tx.Query(
+		`SELECT id FROM tags WHERE normalized_name = ? AND id != ? AND deleted_at_ms IS NULL LIMIT 1`,
+		norm, excludeID,
+	)
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return asString(rows.Values[0][0]), nil
+}
+
+func resolveUpdateTagNormTx(tx *sqlite.Tx, id, existingName, norm string) (string, error) {
+	_, existingCanon, err := domain.ValidateTagName(existingName)
+	if err == nil && existingCanon == norm {
+		// Recolor or casing-only update on a possibly disambiguated tag: reclaim canonical slot if
+		// free, or keep a collision-safe disambiguated slot without tripping UNIQUE.
+		return allocateUniqueActiveTagNormTx(tx, id, norm)
+	}
+	// Changing canonical name: heal any orphaned disambiguated tag first so renaming into an
+	// already-active tag's canonical name is rejected by idx_tags_norm_name.
+	if err := healDisambiguatedTagsTx(tx); err != nil {
+		return "", err
+	}
+	return norm, nil
+}
+
+func resolveRemoteTagNormTx(tx *sqlite.Tx, item *domain.Tag, deleted bool) (string, error) {
+	display, canon, err := domain.ValidateTagName(item.Name)
+	baseNorm := item.ID
+	if err == nil {
+		item.Name = display
+		baseNorm = canon
+	}
+	if deleted {
+		return baseNorm, nil
+	}
+	return allocateUniqueActiveTagNormTx(tx, item.ID, baseNorm)
+}
+
+func allocateUniqueActiveTagNormTx(tx *sqlite.Tx, tagID, baseNorm string) (string, error) {
+	candidate := baseNorm
+	for attempt := 0; ; attempt++ {
+		if attempt == 1 {
+			// Append full primary-key ID so UUIDv7 timestamp-prefix collisions cannot violate uniqueness.
+			candidate = baseNorm + "#" + tagID
+		} else if attempt > 1 {
+			candidate = fmt.Sprintf("%s#%s#%d", baseNorm, tagID, attempt)
+		}
+		dupID, err := findActiveTagByNormTx(tx, candidate, tagID)
+		if err != nil {
+			return "", err
+		}
+		if dupID == "" {
+			return candidate, nil
+		}
+	}
+}
+
+func healDisambiguatedTagsIfTx(tx *sqlite.Tx, shouldHeal bool) error {
+	if !shouldHeal {
+		return nil
+	}
+	return healDisambiguatedTagsTx(tx)
+}
+
+// healDisambiguatedTagsTx promotes surviving active disambiguated/unnormalized tags back to their
+// canonical normalized_name in deterministic ID order once the canonical slot is vacant.
+// Because normalized_name is a local SQLite index column absent from sync payloads, healing never
+// mutates updated_at_ms or enqueues sync_outbox rows.
+func healDisambiguatedTagsTx(tx *sqlite.Tx) error {
+	rows, err := tx.Query(`SELECT id, name, normalized_name FROM tags WHERE deleted_at_ms IS NULL ORDER BY id ASC`)
+	if err != nil {
+		return err
+	}
+	type activeTagRow struct {
+		id      string
+		name    string
+		curNorm string
+	}
+	active := make([]activeTagRow, 0, len(rows.Values))
+	occupied := make(map[string]bool, len(rows.Values))
+	for _, r := range rows.Values {
+		row := activeTagRow{
+			id:      asString(r[0]),
+			name:    asString(r[1]),
+			curNorm: asString(r[2]),
+		}
+		active = append(active, row)
+		occupied[row.curNorm] = true
+	}
+	for progressed := true; progressed; {
+		progressed = false
+		for i := range active {
+			row := &active[i]
+			_, canon, err := domain.ValidateTagName(row.name)
+			if err != nil || row.curNorm == canon || occupied[canon] {
+				continue
+			}
+			if _, err := tx.Execute(
+				`UPDATE tags SET normalized_name = ? WHERE id = ? AND deleted_at_ms IS NULL`,
+				canon, row.id,
+			); err != nil {
+				return err
+			}
+			delete(occupied, row.curNorm)
+			row.curNorm = canon
+			occupied[canon] = true
+			progressed = true
+		}
+	}
+	return nil
 }

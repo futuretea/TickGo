@@ -101,8 +101,29 @@ func TestValidationHelpersAndStatus(t *testing.T) {
 	if err != nil || display != "Deep Work" || norm != "deep work" {
 		t.Errorf("ValidateTagName = (%q, %q, %v)", display, norm, err)
 	}
-	if _, _, err := ValidateTagName("#   "); err == nil {
-		t.Error("expected empty tag name error")
+	// Idempotency across multiple leading '#' and spaces while preserving embedded '#'.
+	for _, tc := range []struct {
+		raw, wantDisplay, wantNorm string
+	}{
+		{"##Work", "Work", "work"},
+		{"# # Deep   Work ", "Deep Work", "deep work"},
+		{"c#1", "c#1", "c#1"},
+		{"#c#1", "c#1", "c#1"},
+		{"work#01950000-0000-7000-8000-000000000002", "work#01950000-0000-7000-8000-000000000002", "work#01950000-0000-7000-8000-000000000002"},
+	} {
+		d, n, err := ValidateTagName(tc.raw)
+		if err != nil || d != tc.wantDisplay || n != tc.wantNorm {
+			t.Errorf("ValidateTagName(%q) = (%q, %q, %v), want (%q, %q, nil)", tc.raw, d, n, err, tc.wantDisplay, tc.wantNorm)
+		}
+		d2, n2, err2 := ValidateTagName(d)
+		if err2 != nil || d2 != d || n2 != n {
+			t.Errorf("ValidateTagName not idempotent on %q -> %q: got (%q, %q, %v)", tc.raw, d, d2, n2, err2)
+		}
+	}
+	for _, bad := range []string{"", "   ", "#   ", "##", "###", " # # "} {
+		if _, _, err := ValidateTagName(bad); err == nil {
+			t.Errorf("ValidateTagName(%q) expected empty tag name error", bad)
+		}
 	}
 	if got, err := ValidateSubtaskTitle("  Step 1 "); err != nil || got != "Step 1" {
 		t.Errorf("ValidateSubtaskTitle = (%q, %v)", got, err)

@@ -35,6 +35,7 @@ func (s *Store) ApplyRemoteChanges(ctx context.Context, changes []syncproto.Chan
 		if _, err := tx.Execute("PRAGMA defer_foreign_keys = ON"); err != nil {
 			return err
 		}
+		healTags := fullSnapshot
 		for _, c := range deduped {
 			ok, err := applySingleRemoteTx(tx, c)
 			if err != nil {
@@ -42,6 +43,9 @@ func (s *Store) ApplyRemoteChanges(ctx context.Context, changes []syncproto.Chan
 			}
 			if ok {
 				applied++
+				if c.EntityType == syncproto.EntityTag {
+					healTags = true
+				}
 				if _, err := tx.Execute(
 					`DELETE FROM sync_outbox WHERE entity_type = ? AND entity_id = ? AND updated_at_ms <= ?`,
 					string(c.EntityType), c.EntityID, c.UpdatedAtMs,
@@ -56,6 +60,9 @@ func (s *Store) ApplyRemoteChanges(ctx context.Context, changes []syncproto.Chan
 				return fmt.Errorf("reconcile full snapshot deletions: %w", err)
 			}
 			applied += pruned
+		}
+		if err := healDisambiguatedTagsIfTx(tx, healTags); err != nil {
+			return fmt.Errorf("heal disambiguated tags: %w", err)
 		}
 		if _, err := tx.Execute(
 			`INSERT INTO sync_meta (key, value) VALUES ('last_server_seq', ?)
@@ -311,19 +318,9 @@ func applyRemoteTagTx(tx *sqlite.Tx, c syncproto.ChangeRecord) (bool, error) {
 		}
 	}
 	item.ID = c.EntityID
-	norm := strings.ToLower(strings.TrimSpace(item.Name))
-	if norm == "" {
-		norm = item.ID
-	}
-	if c.DeletedAtMs == nil {
-		dupRows, err := tx.Query(`SELECT id FROM tags WHERE normalized_name = ? AND id != ? AND deleted_at_ms IS NULL`, norm, item.ID)
-		if err != nil {
-			return false, err
-		}
-		if len(dupRows.Values) > 0 {
-			// Append full primary-key ID so UUIDv7 timestamp-prefix collisions can never violate uniqueness.
-			norm = norm + "#" + item.ID
-		}
+	norm, err := resolveRemoteTagNormTx(tx, &item, c.DeletedAtMs != nil)
+	if err != nil {
+		return false, err
 	}
 	_, err = tx.Execute(
 		`INSERT INTO tags (
