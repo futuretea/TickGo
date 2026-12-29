@@ -129,7 +129,11 @@ func buildNewTaskFromOpTx(tx *sqlite.Tx, st *batchExecState, op ActionOp) (domai
 	if err != nil {
 		return domain.Task{}, nil, err
 	}
-	dueAtMs, dueAllDay, err := resolveDueValues(op, st.tzName)
+	sched, err := resolveCreateSchedule(op, st.tzName)
+	if err != nil {
+		return domain.Task{}, nil, err
+	}
+	status, completedAtMs, err := resolveCreateStatusAndCompletion(op, st.tzName, st.nowMs)
 	if err != nil {
 		return domain.Task{}, nil, err
 	}
@@ -147,12 +151,16 @@ func buildNewTaskFromOpTx(tx *sqlite.Tx, st *batchExecState, op ActionOp) (domai
 		ListID:         listID,
 		Title:          title,
 		Notes:          notes,
-		Status:         domain.StatusTodo,
+		Status:         status,
 		Priority:       priority,
-		DueAtMs:        dueAtMs,
-		DueAllDay:      dueAllDay,
+		DueAtMs:        sched.dueAtMs,
+		DueAllDay:      sched.dueAllDay,
 		DueTZ:          st.tzName,
+		StartAtMs:      sched.startAtMs,
+		DurationMin:    sched.durationMin,
+		RemindAtMs:     sched.remindAtMs,
 		RecurrenceRule: recur,
+		CompletedAtMs:  completedAtMs,
 		SortOrder:      now,
 		CreatedAtMs:    now,
 		SyncEnvelope: domain.SyncEnvelope{

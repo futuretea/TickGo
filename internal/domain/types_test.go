@@ -193,3 +193,33 @@ func TestParseLocalDueInput(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLocalDateTimeInput(t *testing.T) {
+	shanghai := ResolveLocation("Asia/Shanghai")
+	for _, raw := range []string{"2026-12-30 10:30", "2026-12-30T10:30", "  2026-12-30 10:30  "} {
+		ms, err := ParseLocalDateTimeInput(raw, "Asia/Shanghai")
+		if err != nil {
+			t.Fatalf("ParseLocalDateTimeInput(%q) failed: %v", raw, err)
+		}
+		got := time.UnixMilli(ms).In(shanghai)
+		want := time.Date(2026, 12, 30, 10, 30, 0, 0, shanghai)
+		if !got.Equal(want) {
+			t.Fatalf("ParseLocalDateTimeInput(%q) = %v, want %v", raw, got, want)
+		}
+	}
+
+	for _, bad := range []string{
+		"",
+		"   ",
+		"2026-12-30",
+		"2026-02-30 10:00",
+		"2026-12-30 25:00",
+		"2026-12-30 10:60",
+		"2026-12-30 10:30:00",
+		"tomorrow 10:00",
+	} {
+		if _, err := ParseLocalDateTimeInput(bad, "UTC"); err == nil {
+			t.Errorf("ParseLocalDateTimeInput(%q) expected error", bad)
+		}
+	}
+}

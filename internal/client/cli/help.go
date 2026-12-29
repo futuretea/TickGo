@@ -33,6 +33,14 @@ Flags:
   --max-per-bucket <n>  Max tasks per bucket before truncation (default: 30)
   --json                Output structured JSON
 `,
+	"lists": `Usage:
+  tickgo [global flags] lists [flags]
+
+List all non-deleted custom lists with IDs, archived flags, and active task counts alongside Inbox count.
+
+Flags:
+  --json                Output structured JSON ({"inboxCount": n, "lists": [...]})
+`,
 	"tasks": `Usage:
   tickgo [global flags] tasks <subcommand> [flags]
 
@@ -51,10 +59,10 @@ Flags:
   --tag <tag-id>        Filter by tag ID
   --query <text>        Full-text search across title and notes
   --include-completed   Include completed and wont_do archived tasks
-  --limit <n>           Maximum tasks returned (default: 50)
+  --limit <n>           Maximum tasks returned (default: 50; pass 0 for unlimited)
   --json                Output JSON array
   --fields <csv>        Comma-separated JSON field whitelist (requires --json):
-                        id,title,status,priority,quadrant,dueDate,dueAllDay,startAtMs,durationMin,timeBlock,remindAtMs,recurrenceRule,listId,tagIds,subtaskCount,subtaskDoneCount,notes
+                        id,title,status,priority,quadrant,dueDate,dueAtMs,dueAllDay,dueTz,startAtMs,durationMin,timeBlock,remindAtMs,completedAtMs,createdAtMs,updatedAtMs,recurrenceRule,listId,tagIds,subtaskCount,subtaskDoneCount,notes
 `,
 	"tasks view": `Usage:
   tickgo [global flags] tasks view <task-id> [--json]
@@ -100,9 +108,10 @@ Undo the latest non-undone batch or the specified batch-id.
 Pass --force to override post-batch modification conflict checks.
 `,
 	"review": `Usage:
-  tickgo [global flags] review [--days <n>] [--json]
+  tickgo [global flags] review [--days <n>] [--list <list-id>] [--json]
 
 Summarize completions, Pomodoro focus statistics, and stalled todo signals (default: 7 days).
+Pass --list <list-id> to isolate completions, focus sessions, and stalled tasks to one custom list.
 `,
 	"export": `Usage:
   tickgo [global flags] export [--out <path>] [--force] [--json]

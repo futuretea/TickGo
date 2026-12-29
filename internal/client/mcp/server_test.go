@@ -506,3 +506,133 @@ func TestMCPDefaultTimezoneAcrossAllFiveTools(t *testing.T) {
 		t.Fatalf("search_tasks view=today default tz (UTC): wantPresent=%v, got %s", wantInUTC, gotUTCDefaultSearch)
 	}
 }
+
+func TestMCPToolAnnotationsExplicitJSONAndReadOnlyGuard(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	resps, _ := runRPCRequests(t, st, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if len(resps) != 1 || resps[0].Error != nil {
+		t.Fatalf("tools/list failed: %+v", resps)
+	}
+	var raw struct {
+		Tools []map[string]any `json:"tools"`
+	}
+	if err := json.Unmarshal(resps[0].Result, &raw); err != nil {
+		t.Fatalf("unmarshal tools/list raw failed: %v", err)
+	}
+	if len(raw.Tools) != 7 {
+		t.Fatalf("expected 7 tools, got %d", len(raw.Tools))
+	}
+
+	wantReadOnly := map[string]bool{
+		"tickgo_workspace_context": true,
+		"tickgo_search_tasks":      true,
+		"tickgo_get_task":          true,
+		"tickgo_review_summary":    true,
+		"tickgo_quick_add":         false,
+		"tickgo_batch_actions":     false,
+		"tickgo_undo_batch":        false,
+	}
+	for _, tool := range raw.Tools {
+		name, _ := tool["name"].(string)
+		expectedRO, known := wantReadOnly[name]
+		if !known {
+			t.Fatalf("unexpected tool %q", name)
+		}
+		ann, ok := tool["annotations"].(map[string]any)
+		if !ok {
+			t.Fatalf("tool %q missing annotations object: %+v", name, tool)
+		}
+		for _, key := range []string{"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"} {
+			if _, exists := ann[key]; !exists {
+				t.Fatalf("tool %q annotations missing explicit key %q (must not omitempty): %+v", name, key, ann)
+			}
+		}
+		if ann["readOnlyHint"] != expectedRO {
+			t.Fatalf("tool %q readOnlyHint = %v, want %v", name, ann["readOnlyHint"], expectedRO)
+		}
+		if ann["destructiveHint"] != false {
+			t.Fatalf("tool %q destructiveHint = %v, want false", name, ann["destructiveHint"])
+		}
+		if ann["idempotentHint"] != expectedRO {
+			t.Fatalf("tool %q idempotentHint = %v, want %v", name, ann["idempotentHint"], expectedRO)
+		}
+		if ann["openWorldHint"] != false {
+			t.Fatalf("tool %q openWorldHint = %v, want false", name, ann["openWorldHint"])
+		}
+	}
+
+	// Verify schema specifically exposes listId on tickgo_review_summary and extended ActionOp fields on tickgo_batch_actions.
+	toolsByName := make(map[string]map[string]any, len(raw.Tools))
+	for _, tool := range raw.Tools {
+		if name, _ := tool["name"].(string); name != "" {
+			toolsByName[name] = tool
+		}
+	}
+	revSchema, _ := toolsByName["tickgo_review_summary"]["inputSchema"].(map[string]any)
+	revProps, _ := revSchema["properties"].(map[string]any)
+	if _, ok := revProps["listId"]; !ok {
+		t.Fatalf("tickgo_review_summary inputSchema.properties missing listId: %+v", revProps)
+	}
+	batchSchema, _ := toolsByName["tickgo_batch_actions"]["inputSchema"].(map[string]any)
+	batchProps, _ := batchSchema["properties"].(map[string]any)
+	opsProp, _ := batchProps["ops"].(map[string]any)
+	opsItems, _ := opsProp["items"].(map[string]any)
+	opProps, _ := opsItems["properties"].(map[string]any)
+	for _, field := range []string{"startDate", "startAtMs", "durationMin", "clearTimeBlock", "remindDate", "remindAtMs", "clearRemind", "appendNotes", "completedDate", "completedAtMs"} {
+		if _, ok := opProps[field]; !ok {
+			t.Fatalf("tickgo_batch_actions ops.items.properties missing %q: %+v", field, opProps)
+		}
+	}
+
+	// End-to-end MCP list-filtered review and extended batch_actions with appendNotes + timeblock.
+	workList, err := st.CreateList(ctx, store.ListInput{Name: "Work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	personalList, err := st.CreateList(ctx, store.ListInput{Name: "Personal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callResps, _ := runRPCRequests(t, st,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tickgo_batch_actions","arguments":{"summary":"work and personal","timezone":"UTC","ops":[{"op":"create_task","ref":"w1","title":"Work item","listId":"`+workList.ID+`","startDate":"2026-12-30 10:00","durationMin":90,"remindDate":"2026-12-30 09:55","notes":"base"},{"op":"update_task","taskId":"@w1","appendNotes":"extra"},{"op":"complete_task","taskId":"@w1"},{"op":"create_task","title":"Personal item","listId":"`+personalList.ID+`","status":"done"}]}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tickgo_review_summary","arguments":{"days":7,"listId":"`+workList.ID+`","timezone":"UTC"}}}`,
+	)
+	if len(callResps) != 2 || callResps[0].Error != nil || callResps[1].Error != nil {
+		t.Fatalf("unexpected MCP call responses: %+v", callResps)
+	}
+	var toolRes struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(callResps[1].Result, &toolRes); err != nil || toolRes.IsError || len(toolRes.Content) == 0 {
+		t.Fatalf("unexpected review_summary toolResult: %+v (err=%v)", toolRes, err)
+	}
+	revText := toolRes.Content[0].Text
+	if !strings.Contains(revText, `"Work item"`) || !strings.Contains(revText, `"listName":"Work"`) || strings.Contains(revText, `"Personal item"`) {
+		t.Fatalf("expected work-only review summary, got: %s", revText)
+	}
+	allTasks, err := st.ListTasks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundWork bool
+	for _, tk := range allTasks {
+		if tk.Title == "Work item" {
+			foundWork = true
+			if tk.Notes != "base\nextra" || tk.StartAtMs == nil || tk.DurationMin != 90 || tk.RemindAtMs == nil {
+				t.Fatalf("unexpected Work item after MCP batch: %+v", tk)
+			}
+		}
+	}
+	if !foundWork {
+		t.Fatalf("Work item not found in store")
+	}
+}

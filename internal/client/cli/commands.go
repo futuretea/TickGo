@@ -19,6 +19,8 @@ func dispatchCommand(ctx context.Context, g globalOpts, args []string, env Env) 
 	switch args[0] {
 	case "context":
 		return cmdContext(ctx, g, args[1:], env)
+	case "lists":
+		return cmdLists(ctx, g, args[1:], env)
 	case "tasks":
 		return cmdTasks(ctx, g, args[1:], env)
 	case "add":
@@ -401,9 +403,8 @@ func cmdBatchUndo(ctx context.Context, g globalOpts, args []string, env Env) err
 	return nil
 }
 
-func cmdReview(ctx context.Context, g globalOpts, args []string, env Env) error {
-	fs := newFlagSet("review")
-	days := fs.Int("days", 7, "rolling review window in days")
+func cmdLists(ctx context.Context, g globalOpts, args []string, env Env) error {
+	fs := newFlagSet("lists")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := parseFlagsNoArgs(fs, args, g.jsonErr, env.Stdout); err != nil {
 		return err
@@ -414,7 +415,55 @@ func cmdReview(ctx context.Context, g globalOpts, args []string, env Env) error 
 	}
 	defer st.Close()
 
-	rev, err := analytics.BuildReviewSummary(ctx, st, analytics.ReviewOptions{Timezone: g.tzFlag, Days: *days})
+	lists, err := st.ListLists(ctx)
+	if err != nil {
+		return err
+	}
+	counts, err := st.SidebarCounts(ctx, 0, g.tzFlag)
+	if err != nil {
+		return err
+	}
+	items := make([]cliListItem, 0, len(lists))
+	for _, l := range lists {
+		items = append(items, cliListItem{
+			ID:          l.ID,
+			Name:        l.Name,
+			Color:       l.Color,
+			Icon:        l.Icon,
+			Archived:    l.Archived,
+			ActiveCount: counts.ByList[l.ID],
+		})
+	}
+	report := listsReport{
+		InboxCount: counts.Inbox,
+		Lists:      items,
+	}
+	if *asJSON {
+		return writeJSON(env.Stdout, report)
+	}
+	writeListsText(env.Stdout, report)
+	return nil
+}
+
+func cmdReview(ctx context.Context, g globalOpts, args []string, env Env) error {
+	fs := newFlagSet("review")
+	days := fs.Int("days", 7, "rolling review window in days")
+	listID := fs.String("list", "", "optional list ID filter")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := parseFlagsNoArgs(fs, args, g.jsonErr, env.Stdout); err != nil {
+		return err
+	}
+	st, _, err := openReadOnlyDB(ctx, g, env)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	rev, err := analytics.BuildReviewSummary(ctx, st, analytics.ReviewOptions{
+		Timezone: g.tzFlag,
+		Days:     *days,
+		ListID:   *listID,
+	})
 	if err != nil {
 		return err
 	}

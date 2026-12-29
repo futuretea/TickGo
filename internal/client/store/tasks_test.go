@@ -874,3 +874,91 @@ func TestDeleteTaskPreventsZombieResurrectionOnBackupImport(t *testing.T) {
 		t.Fatalf("revived subtask/task_tag missing from sync_outbox: %v", seenRevived)
 	}
 }
+
+func TestListCompletedTasksInListSinceFiltersBeforeLimit(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer st.Close()
+
+	workList, err := st.CreateList(ctx, ListInput{Name: "Work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	personalList, err := st.CreateList(ctx, ListInput{Name: "Personal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	earlier := now.Add(-48 * time.Hour).UnixMilli()
+	later := now.Add(-1 * time.Hour).UnixMilli()
+
+	// Create 2 earlier completed tasks in Work and 5 newer completed tasks in Personal.
+	workDone := domain.StatusDone
+	for i := 0; i < 2; i++ {
+		ts := earlier + int64(i*1000)
+		title := "Work done " + string(rune('A'+i))
+		if _, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+			Source:  "cli",
+			Summary: "seed work done",
+			Ops: []ActionOp{{
+				Op:            OpCreateTask,
+				Title:         &title,
+				ListID:        &workList.ID,
+				Status:        &workDone,
+				CompletedAtMs: &ts,
+			}},
+		}); err != nil {
+			t.Fatalf("seed work done %d failed: %v", i, err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		ts := later + int64(i*1000)
+		title := "Personal done " + string(rune('A'+i))
+		if _, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+			Source:  "cli",
+			Summary: "seed personal done",
+			Ops: []ActionOp{{
+				Op:            OpCreateTask,
+				Title:         &title,
+				ListID:        &personalList.ID,
+				Status:        &workDone,
+				CompletedAtMs: &ts,
+			}},
+		}); err != nil {
+			t.Fatalf("seed personal done %d failed: %v", i, err)
+		}
+	}
+
+	// With limit=2, SQL must filter by workList.ID BEFORE applying LIMIT so both older Work tasks are returned.
+	gotWork, err := st.ListCompletedTasksInListSince(ctx, now.Add(-72*time.Hour).UnixMilli(), workList.ID, 2)
+	if err != nil {
+		t.Fatalf("ListCompletedTasksInListSince(work) failed: %v", err)
+	}
+	if len(gotWork) != 2 {
+		t.Fatalf("ListCompletedTasksInListSince(work, limit=2) len = %d, want 2", len(gotWork))
+	}
+	for _, item := range gotWork {
+		if item.ListID == nil || *item.ListID != workList.ID {
+			t.Fatalf("unexpected non-work task returned: %+v", item)
+		}
+	}
+
+	// Unknown list ID safely returns empty slice.
+	gotUnknown, err := st.ListCompletedTasksInListSince(ctx, now.Add(-72*time.Hour).UnixMilli(), "missing-list-id", 10)
+	if err != nil || len(gotUnknown) != 0 {
+		t.Fatalf("ListCompletedTasksInListSince(unknown) = (%+v, %v), want empty", gotUnknown, err)
+	}
+
+	// Soft-deleted list ID also returns empty slice.
+	if err := st.DeleteList(ctx, workList.ID); err != nil {
+		t.Fatal(err)
+	}
+	gotDeleted, err := st.ListCompletedTasksInListSince(ctx, now.Add(-72*time.Hour).UnixMilli(), workList.ID, 10)
+	if err != nil || len(gotDeleted) != 0 {
+		t.Fatalf("ListCompletedTasksInListSince(deleted) = (%+v, %v), want empty", gotDeleted, err)
+	}
+}

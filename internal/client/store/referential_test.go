@@ -633,6 +633,53 @@ func TestSoftDeleteReferentialExportFocusAndV3ReadOnlyCompat(t *testing.T) {
 		if err != nil || impRes.TasksImported != 1 || impRes.FocusImported != 2 {
 			t.Fatalf("ImportSnapshot = (%+v, %v), want 1 task and 2 focus sessions", impRes, err)
 		}
+
+		// Verify TaskListID projects active list and maps soft-deleted lists to nil.
+		activeList, err := st.CreateList(ctx, ListInput{Name: "FocusList"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		deletedList, err := st.CreateList(ctx, ListInput{Name: "DeletedFocusList"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		listTask, err := st.CreateTaskWithInput(ctx, TaskCreateInput{Title: "Active list focus", ListID: &activeList.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		delListTask, err := st.CreateTaskWithInput(ctx, TaskCreateInput{Title: "Deleted list focus", ListID: &deletedList.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteList(ctx, deletedList.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, tid := range []string{listTask.ID, delListTask.ID} {
+			id := tid
+			if _, err := st.SaveFocusSession(ctx, domain.FocusSession{
+				TaskID: &id, Mode: domain.FocusModePomodoro,
+				PlannedSec: 600, ActualSec: 600, StartedAtMs: nowMs, EndedAtMs: nowMs + 600_000,
+				Status: domain.FocusStatusCompleted,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		focusWithLists, err := st.ListFocusSessionsWithTitleSince(ctx, nowMs-2000_000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sawActiveList, sawNilDeletedList := false, false
+		for _, r := range focusWithLists {
+			if r.TaskID != nil && *r.TaskID == listTask.ID && r.TaskListID != nil && *r.TaskListID == activeList.ID {
+				sawActiveList = true
+			}
+			if r.TaskID != nil && *r.TaskID == delListTask.ID && r.TaskListID == nil {
+				sawNilDeletedList = true
+			}
+		}
+		if !sawActiveList || !sawNilDeletedList {
+			t.Fatalf("TaskListID projection failed: sawActiveList=%v sawNilDeletedList=%v rows=%+v", sawActiveList, sawNilDeletedList, focusWithLists)
+		}
 	})
 
 	t.Run("V3OpenReadOnlyProjectsActiveList", func(t *testing.T) {

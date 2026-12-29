@@ -12,6 +12,20 @@ import (
 	"github.com/futuretea/tickgo/internal/domain"
 )
 
+type cliListItem struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Icon        string `json:"icon"`
+	Archived    bool   `json:"archived"`
+	ActiveCount int64  `json:"activeCount"`
+}
+
+type listsReport struct {
+	InboxCount int64         `json:"inboxCount"`
+	Lists      []cliListItem `json:"lists"`
+}
+
 type doctorReport struct {
 	Version           string         `json:"version"`
 	ResolvedDBPath    ResolvedDBPath `json:"db"`
@@ -74,21 +88,22 @@ Usage:
 
 Commands:
   context       Show bounded workspace overview (overdue, today, unscheduled, upcoming load)
-  tasks list    List or search tasks (--view, --query, --list, --tag, --json, --fields)
+  lists         List custom lists with IDs, archived flags, and active task counts
+  tasks list    List or search tasks (--view, --query, --list, --tag, --limit, --json, --fields)
   tasks view    View full details and subtasks of a single task
   add           Quick-add a task using TickGo inline syntax (or '-' for stdin)
   batch preview Validate and dry-run a batch JSON plan without modifying SQLite
   batch apply   Atomically apply a reversible batch JSON plan (--dry-run supported)
   batch history List recent local AI/CLI batches
   batch undo    Undo the latest or specified batch (--force overrides conflicts)
-  review        Summarize recent completions, focus time, and stalled todo signals
+  review        Summarize recent completions, focus time, and stalled todo signals (--days, --list)
   export        Export a portable credential-free JSON backup (--out, --force, --json)
   import        Import a JSON backup safely (--file <path> | --stdin, --overwrite, --json)
   mcp           Start JSON-RPC 2.0 stdio MCP server
   doctor        Check database path resolution, SQLite driver, and MCP config
 
 Allowed --fields for tasks list --json:
-  id,title,status,priority,quadrant,dueDate,dueAllDay,startAtMs,durationMin,timeBlock,remindAtMs,recurrenceRule,listId,tagIds,subtaskCount,subtaskDoneCount,notes
+  id,title,status,priority,quadrant,dueDate,dueAtMs,dueAllDay,dueTz,startAtMs,durationMin,timeBlock,remindAtMs,completedAtMs,createdAtMs,updatedAtMs,recurrenceRule,listId,tagIds,subtaskCount,subtaskDoneCount,notes
 
 Run 'tickgo <command> --help' for command-specific flags.
 `)
@@ -112,12 +127,17 @@ var taskFieldExtractors = map[string]taskFieldExtractor{
 		return time.UnixMilli(*t.DueAtMs).In(loc).Format("2006-01-02 15:04")
 	},
 	"dueAllDay":   func(t store.TaskView, _ *time.Location) any { return t.DueAllDay },
+	"dueAtMs":     func(t store.TaskView, _ *time.Location) any { return t.DueAtMs },
+	"dueTz":       func(t store.TaskView, _ *time.Location) any { return t.DueTZ },
 	"startAtMs":   func(t store.TaskView, _ *time.Location) any { return t.StartAtMs },
 	"durationMin": func(t store.TaskView, _ *time.Location) any { return t.DurationMin },
 	"timeBlock": func(t store.TaskView, loc *time.Location) any {
 		return formatTaskTimeBlock(t.StartAtMs, t.DurationMin, loc)
 	},
 	"remindAtMs":       func(t store.TaskView, _ *time.Location) any { return t.RemindAtMs },
+	"completedAtMs":    func(t store.TaskView, _ *time.Location) any { return t.CompletedAtMs },
+	"createdAtMs":      func(t store.TaskView, _ *time.Location) any { return t.CreatedAtMs },
+	"updatedAtMs":      func(t store.TaskView, _ *time.Location) any { return t.UpdatedAtMs },
 	"recurrenceRule":   func(t store.TaskView, _ *time.Location) any { return t.RecurrenceRule },
 	"listId":           func(t store.TaskView, _ *time.Location) any { return t.ListID },
 	"tagIds":           func(t store.TaskView, _ *time.Location) any { return t.TagIDs },
@@ -134,7 +154,7 @@ func projectTaskFields(tasks []store.TaskView, rawFields, tzName string) ([]map[
 			continue
 		}
 		if _, ok := taskFieldExtractors[name]; !ok {
-			return nil, &cliError{exitCode: exitUsage, code: "invalid_field", message: fmt.Sprintf("unknown field %q", name), hint: "Allowed fields: id,title,status,priority,quadrant,dueDate,dueAllDay,startAtMs,durationMin,timeBlock,remindAtMs,recurrenceRule,listId,tagIds,subtaskCount,subtaskDoneCount,notes"}
+			return nil, &cliError{exitCode: exitUsage, code: "invalid_field", message: fmt.Sprintf("unknown field %q", name), hint: "Allowed fields: id,title,status,priority,quadrant,dueDate,dueAtMs,dueAllDay,dueTz,startAtMs,durationMin,timeBlock,remindAtMs,completedAtMs,createdAtMs,updatedAtMs,recurrenceRule,listId,tagIds,subtaskCount,subtaskDoneCount,notes"}
 		}
 		selected = append(selected, name)
 	}
@@ -314,8 +334,31 @@ func writeBatchesText(w io.Writer, batches []store.ActionBatchSummary) {
 	}
 }
 
+func writeListsText(w io.Writer, r listsReport) {
+	_, _ = fmt.Fprintf(w, "Inbox: %d active\n", r.InboxCount)
+	if len(r.Lists) == 0 {
+		_, _ = fmt.Fprintln(w, "No custom lists.")
+		return
+	}
+	for _, l := range r.Lists {
+		tag := ""
+		if l.Archived {
+			tag = " [archived]"
+		}
+		_, _ = fmt.Fprintf(w, "%s  %s (%d active)%s\n", l.ID, l.Name, l.ActiveCount, tag)
+	}
+}
+
 func writeReviewText(w io.Writer, r analytics.ReviewSummary) {
-	_, _ = fmt.Fprintf(w, "TickGo Review (%s .. %s, %s)\n", r.PeriodStartDate, r.PeriodEndDate, r.Timezone)
+	scope := ""
+	if r.ListID != "" {
+		label := r.ListID
+		if r.ListName != "" {
+			label = r.ListName
+		}
+		scope = fmt.Sprintf(", list=%s", label)
+	}
+	_, _ = fmt.Fprintf(w, "TickGo Review (%s .. %s, %s%s)\n", r.PeriodStartDate, r.PeriodEndDate, r.Timezone, scope)
 	_, _ = fmt.Fprintf(w, "Completed: %d tasks | Focus: %d min (%d sessions, %d completed, %d aborted)\n",
 		r.CompletedCount, r.FocusSummary.TotalMinutes, r.FocusSummary.TotalSessions, r.FocusSummary.CompletedSessions, r.FocusSummary.AbortedSessions)
 	_, _ = fmt.Fprintf(w, "Stalled todo signals: %d overdue, %d unscheduled\n",

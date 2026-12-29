@@ -70,12 +70,22 @@ type ActionOp struct {
 	ClearList      bool               `json:"clearList,omitempty"`
 	Title          *string            `json:"title,omitempty"`
 	Notes          *string            `json:"notes,omitempty"`
+	AppendNotes    *string            `json:"appendNotes,omitempty"`
 	Status         *domain.TaskStatus `json:"status,omitempty"`
 	Priority       *domain.Priority   `json:"priority,omitempty"`
 	DueDate        *string            `json:"dueDate,omitempty"`
 	DueAtMs        *int64             `json:"dueAtMs,omitempty"`
 	DueAllDay      *bool              `json:"dueAllDay,omitempty"`
 	ClearDue       bool               `json:"clearDue,omitempty"`
+	StartDate      *string            `json:"startDate,omitempty"`
+	StartAtMs      *int64             `json:"startAtMs,omitempty"`
+	DurationMin    *int               `json:"durationMin,omitempty"`
+	ClearTimeBlock bool               `json:"clearTimeBlock,omitempty"`
+	RemindDate     *string            `json:"remindDate,omitempty"`
+	RemindAtMs     *int64             `json:"remindAtMs,omitempty"`
+	ClearRemind    bool               `json:"clearRemind,omitempty"`
+	CompletedDate  *string            `json:"completedDate,omitempty"`
+	CompletedAtMs  *int64             `json:"completedAtMs,omitempty"`
 	RecurrenceRule *string            `json:"recurrenceRule,omitempty"`
 
 	// tag assignment fields: create_task uses TagIDs/TagNames; update_task uses SetTagIDs/SetTagNames/ClearTags

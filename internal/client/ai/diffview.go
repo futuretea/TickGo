@@ -188,6 +188,7 @@ func formatCreateTaskItem(idx int, op store.ActionOp, d *diffLookup) ProposalIte
 	if due := formatDueDetail(op.DueDate, op.DueAtMs, op.DueAllDay, d.loc); due != "" {
 		details = append(details, "截止: "+due)
 	}
+	details = appendCreateScheduleAndStatus(op, d, details)
 	if op.Priority != nil && *op.Priority != domain.PriorityNone {
 		details = append(details, "优先级: "+priorityLabel(*op.Priority))
 	}
@@ -254,6 +255,7 @@ func appendUpdatePlacementAndSchedule(
 		}
 	}
 	details, warnings = appendTimeBlockScheduleDiff(op, d, details, warnings)
+	details, warnings = appendRemindScheduleDiff(op, d, details, warnings)
 	if op.RecurrenceRule != nil {
 		rule := strings.TrimSpace(*op.RecurrenceRule)
 		if rule == "" {
@@ -297,6 +299,50 @@ func appendUpdateMetaAndTags(
 			details = append(details, "覆盖备注: "+truncateSnippet(trimmed, 80))
 			warnings = append(warnings, "将覆盖任务现有备注")
 		}
+	} else if op.AppendNotes != nil {
+		if trimmed := strings.TrimSpace(*op.AppendNotes); trimmed != "" {
+			details = append(details, "追加备注: "+truncateSnippet(trimmed, 80))
+		}
+	}
+	return details, warnings
+}
+
+func appendCreateScheduleAndStatus(op store.ActionOp, d *diffLookup, details []string) []string {
+	if hasTimeBlockOpInput(op) {
+		if startText := formatDateTimeDetail(op.StartDate, op.StartAtMs, d.loc); startText != "" {
+			dur := domain.DefaultTimeBlockMinutes
+			if op.DurationMin != nil {
+				dur = *op.DurationMin
+			}
+			details = append(details, fmt.Sprintf("时间块: %s（%d 分钟）", startText, dur))
+		}
+	}
+	if remind := formatDateTimeDetail(op.RemindDate, op.RemindAtMs, d.loc); remind != "" {
+		details = append(details, "提醒: "+remind)
+	}
+	if op.Status != nil && *op.Status != domain.StatusTodo {
+		if *op.Status == domain.StatusDone {
+			details = append(details, "状态: 已完成")
+		} else if *op.Status == domain.StatusWontDo {
+			details = append(details, "状态: 不做了")
+		}
+	}
+	if comp := formatDueDetail(op.CompletedDate, op.CompletedAtMs, nil, d.loc); comp != "" {
+		details = append(details, "完成时间: "+comp)
+	}
+	return details
+}
+
+func appendRemindScheduleDiff(
+	op store.ActionOp,
+	d *diffLookup,
+	details, warnings []string,
+) ([]string, []string) {
+	if op.ClearRemind {
+		details = append(details, "清空提醒")
+		warnings = append(warnings, "将清空任务现有提醒")
+	} else if remind := formatDateTimeDetail(op.RemindDate, op.RemindAtMs, d.loc); remind != "" {
+		details = append(details, "提醒 → "+remind)
 	}
 	return details, warnings
 }
@@ -307,6 +353,12 @@ func appendTimeBlockScheduleDiff(
 	details, warnings []string,
 ) ([]string, []string) {
 	tb, hasTB := d.taskTimeBlocks[strings.TrimSpace(op.TaskID)]
+	if hasTimeBlockOpInput(op) {
+		return appendExplicitTimeBlockDiff(op, tb, hasTB, d.loc, details), warnings
+	}
+	if op.ClearTimeBlock {
+		return appendClearTimeBlockDiff(tb, hasTB, d.loc, details, warnings)
+	}
 	if !hasTB {
 		return details, warnings
 	}
@@ -322,15 +374,61 @@ func appendTimeBlockScheduleDiff(
 	return details, warnings
 }
 
+func appendExplicitTimeBlockDiff(
+	op store.ActionOp,
+	tb taskTimeBlockInfo,
+	hasTB bool,
+	loc *time.Location,
+	details []string,
+) []string {
+	if startText := formatDateTimeDetail(op.StartDate, op.StartAtMs, loc); startText != "" {
+		dur := domain.DefaultTimeBlockMinutes
+		if op.DurationMin != nil {
+			dur = *op.DurationMin
+		} else if hasTB && tb.durationMin > 0 {
+			dur = tb.durationMin
+		}
+		return append(details, fmt.Sprintf("时间块 → %s（%d 分钟）", startText, dur))
+	}
+	if op.DurationMin != nil {
+		return append(details, fmt.Sprintf("时间块时长 → %d 分钟", *op.DurationMin))
+	}
+	return details
+}
+
+func appendClearTimeBlockDiff(
+	tb taskTimeBlockInfo,
+	hasTB bool,
+	loc *time.Location,
+	details, warnings []string,
+) ([]string, []string) {
+	if hasTB {
+		rangeLabel := formatTimeBlockRange(tb, loc)
+		details = append(details, fmt.Sprintf("清空时间块（原 %s）", rangeLabel))
+		warnings = append(warnings, fmt.Sprintf("将清空任务现有日历时间块（%s）", rangeLabel))
+		return details, warnings
+	}
+	details = append(details, "清空时间块")
+	warnings = append(warnings, "将清空任务现有日历时间块")
+	return details, warnings
+}
+
+func hasTimeBlockOpInput(op store.ActionOp) bool {
+	return op.StartDate != nil || op.StartAtMs != nil || op.DurationMin != nil
+}
+
 func isDateOnlyTimeBlockShift(op store.ActionOp) bool {
-	if op.ClearDue || op.DueDate == nil || op.DueAllDay != nil {
+	if op.ClearDue || op.ClearTimeBlock || hasTimeBlockOpInput(op) || op.DueDate == nil || op.DueAllDay != nil {
 		return false
 	}
 	return len(strings.TrimSpace(*op.DueDate)) == 10
 }
 
 func willUpdateClearTimeBlock(op store.ActionOp) bool {
-	if op.ClearDue {
+	if hasTimeBlockOpInput(op) {
+		return false
+	}
+	if op.ClearDue || op.ClearTimeBlock {
 		return true
 	}
 	if op.DueAllDay != nil && *op.DueAllDay {
@@ -340,6 +438,16 @@ func willUpdateClearTimeBlock(op store.ActionOp) bool {
 		return true
 	}
 	return op.DueDate != nil && !isDateOnlyTimeBlockShift(op)
+}
+
+func formatDateTimeDetail(dateStr *string, ms *int64, loc *time.Location) string {
+	if dateStr != nil && strings.TrimSpace(*dateStr) != "" {
+		return strings.TrimSpace(*dateStr)
+	}
+	if ms == nil {
+		return ""
+	}
+	return time.UnixMilli(*ms).In(loc).Format("2006-01-02 15:04")
 }
 
 func formatTimeBlockRange(tb taskTimeBlockInfo, fallbackLoc *time.Location) string {

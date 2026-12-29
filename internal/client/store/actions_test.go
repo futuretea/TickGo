@@ -996,3 +996,403 @@ func TestUndoActionBatchDeletedPreBatchTagConflictAndDedup(t *testing.T) {
 		}
 	})
 }
+
+func intPtr(v int) *int       { return &v }
+func int64Ptr(v int64) *int64 { return &v }
+
+func TestActionBatchTimeBlockAndRemindLifecycle(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	task, err := st.CreateTask(ctx, "Prepare weekly sync")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tz := "Asia/Shanghai"
+	loc := domain.ResolveLocation(tz)
+
+	// Preview must leave zero persistent trace.
+	plan := ActionBatchInput{
+		Source:   "mcp",
+		Summary:  "Schedule time block and reminder",
+		Timezone: tz,
+		Ops: []ActionOp{{
+			Op:          OpUpdateTask,
+			TaskID:      task.ID,
+			StartDate:   strPtr("2026-12-30 10:30"),
+			DurationMin: intPtr(90),
+			RemindDate:  strPtr("2026-12-30 10:25"),
+		}},
+	}
+	if prev, err := st.PreviewActionBatch(ctx, plan); err != nil || !prev.DryRun {
+		t.Fatalf("PreviewActionBatch = (%+v, %v), want dryRun=true", prev, err)
+	}
+	afterPreview, err := st.GetTaskDetail(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterPreview.StartAtMs != nil || afterPreview.DurationMin != 0 || afterPreview.RemindAtMs != nil {
+		t.Fatalf("preview mutated task: %+v", afterPreview.Task)
+	}
+
+	// Apply sets timeblock, non-all-day due, DueTZ, and reminder.
+	res, err := st.ApplyActionBatch(ctx, plan)
+	if err != nil {
+		t.Fatalf("ApplyActionBatch failed: %v", err)
+	}
+	wantStart := time.Date(2026, 12, 30, 10, 30, 0, 0, loc).UnixMilli()
+	wantDue := time.Date(2026, 12, 30, 12, 0, 0, 0, loc).UnixMilli()
+	wantRemind := time.Date(2026, 12, 30, 10, 25, 0, 0, loc).UnixMilli()
+	got, err := st.GetTaskDetail(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.StartAtMs == nil || *got.StartAtMs != wantStart || got.DurationMin != 90 {
+		t.Fatalf("timeblock = (%v, %d), want (%d, 90)", got.StartAtMs, got.DurationMin, wantStart)
+	}
+	if got.DueAtMs == nil || *got.DueAtMs != wantDue || got.DueAllDay || got.DueTZ != tz {
+		t.Fatalf("due = (%v, allDay=%v, tz=%q), want (%d, false, %q)", got.DueAtMs, got.DueAllDay, got.DueTZ, wantDue, tz)
+	}
+	if got.RemindAtMs == nil || *got.RemindAtMs != wantRemind {
+		t.Fatalf("remind = %v, want %d", got.RemindAtMs, wantRemind)
+	}
+
+	// Undo restores nil timeblock, due, and reminder.
+	if _, err := st.UndoActionBatch(ctx, res.BatchID, false); err != nil {
+		t.Fatalf("UndoActionBatch failed: %v", err)
+	}
+	undone, err := st.GetTaskDetail(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if undone.StartAtMs != nil || undone.DurationMin != 0 || undone.DueAtMs != nil || undone.RemindAtMs != nil {
+		t.Fatalf("after undo expected cleared schedule, got %+v", undone.Task)
+	}
+
+	// Default 60m on create_task when startDate given without durationMin, then preserve duration on start move,
+	// then duration-only update, then clearTimeBlock + pure-date dueDate skips shiftTaskTimeBlockToDate.
+	cRes, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Summary:  "Create timeblocked task",
+		Timezone: tz,
+		Ops: []ActionOp{{
+			Op:         OpCreateTask,
+			Title:      strPtr("Deep work"),
+			StartDate:  strPtr("2026-12-30 14:00"),
+			RemindDate: strPtr("2026-12-30 13:55"),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create_task with timeblock failed: %v", err)
+	}
+	createdID := cRes.Effects[0].TargetID
+	d1, err := st.GetTaskDetail(ctx, createdID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1.StartAtMs == nil || d1.DurationMin != domain.DefaultTimeBlockMinutes || d1.DueAllDay {
+		t.Fatalf("expected default 60m timeblock, got %+v", d1.Task)
+	}
+
+	// Update duration only -> 120m, recomputes dueAtMs.
+	if _, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Summary:  "Extend duration",
+		Timezone: tz,
+		Ops:      []ActionOp{{Op: OpUpdateTask, TaskID: createdID, DurationMin: intPtr(120)}},
+	}); err != nil {
+		t.Fatalf("duration-only update failed: %v", err)
+	}
+	d2, err := st.GetTaskDetail(ctx, createdID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDue2 := time.Date(2026, 12, 30, 16, 0, 0, 0, loc).UnixMilli()
+	if d2.DurationMin != 120 || d2.DueAtMs == nil || *d2.DueAtMs != wantDue2 {
+		t.Fatalf("duration-only update got (%d, %v), want (120, %d)", d2.DurationMin, d2.DueAtMs, wantDue2)
+	}
+
+	// Move startDate omitting durationMin -> preserves existing 120m.
+	if _, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Summary:  "Move start",
+		Timezone: tz,
+		Ops:      []ActionOp{{Op: OpUpdateTask, TaskID: createdID, StartDate: strPtr("2026-12-31 09:00")}},
+	}); err != nil {
+		t.Fatalf("start-only update failed: %v", err)
+	}
+	d3, err := st.GetTaskDetail(ctx, createdID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantStart3 := time.Date(2026, 12, 31, 9, 0, 0, 0, loc).UnixMilli()
+	wantDue3 := time.Date(2026, 12, 31, 11, 0, 0, 0, loc).UnixMilli()
+	if d3.StartAtMs == nil || *d3.StartAtMs != wantStart3 || d3.DurationMin != 120 || d3.DueAtMs == nil || *d3.DueAtMs != wantDue3 {
+		t.Fatalf("start-only update got (%v, %d, %v), want (%d, 120, %d)", d3.StartAtMs, d3.DurationMin, d3.DueAtMs, wantStart3, wantDue3)
+	}
+
+	// ClearTimeBlock + pure-date dueDate + ClearRemind must NOT preserve shifted timed due; sets all-day due.
+	if _, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Summary:  "Clear block and move to all-day",
+		Timezone: tz,
+		Ops: []ActionOp{{
+			Op:             OpUpdateTask,
+			TaskID:         createdID,
+			DueDate:        strPtr("2027-01-02"),
+			ClearTimeBlock: true,
+			ClearRemind:    true,
+		}},
+	}); err != nil {
+		t.Fatalf("clearTimeBlock+dueDate failed: %v", err)
+	}
+	d4, err := st.GetTaskDetail(ctx, createdID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAllDay := time.Date(2027, 1, 2, 23, 59, 59, 999_000_000, loc).UnixMilli()
+	if d4.StartAtMs != nil || d4.DurationMin != 0 || d4.RemindAtMs != nil || !d4.DueAllDay || d4.DueAtMs == nil || *d4.DueAtMs != wantAllDay {
+		t.Fatalf("clearTimeBlock+dueDate got %+v, want cleared block/remind and allDay due %d", d4.Task, wantAllDay)
+	}
+}
+
+func TestActionBatchAppendNotesAndHistoricalCreate(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	withNotes, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+		Title: "Design review",
+		Notes: "Ref: design doc\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyNotes, err := st.CreateTask(ctx, "No notes yet")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Summary: "Abandon with reason and append note",
+		Ops: []ActionOp{
+			{
+				Op:          OpUpdateTask,
+				TaskID:      withNotes.ID,
+				Status:      statusPtr(domain.StatusWontDo),
+				AppendNotes: strPtr("  abandoned: cut from release  "),
+			},
+			{
+				Op:          OpUpdateTask,
+				TaskID:      emptyNotes.ID,
+				AppendNotes: strPtr("from: notes/work.md"),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("appendNotes batch failed: %v", err)
+	}
+	dWith, err := st.GetTaskDetail(ctx, withNotes.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dWith.Status != domain.StatusWontDo || dWith.Notes != "Ref: design doc\nabandoned: cut from release" {
+		t.Fatalf("withNotes = (status=%q, notes=%q)", dWith.Status, dWith.Notes)
+	}
+	dEmpty, err := st.GetTaskDetail(ctx, emptyNotes.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dEmpty.Notes != "from: notes/work.md" {
+		t.Fatalf("emptyNotes = %q, want %q", dEmpty.Notes, "from: notes/work.md")
+	}
+
+	// Undo restores exact original notes and status.
+	if _, err := st.UndoActionBatch(ctx, res.BatchID, false); err != nil {
+		t.Fatalf("UndoActionBatch failed: %v", err)
+	}
+	restored, err := st.GetTaskDetail(ctx, withNotes.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Status != domain.StatusTodo || restored.Notes != "Ref: design doc\n" {
+		t.Fatalf("restored = (status=%q, notes=%q)", restored.Status, restored.Notes)
+	}
+
+	// Historical migration via create_task (done with date-only completedDate, wont_do with default nowMs, no recurrence spawn).
+	tz := "Asia/Shanghai"
+	loc := domain.ResolveLocation(tz)
+	fixedNow := time.Date(2026, 12, 29, 10, 0, 0, 0, loc).UnixMilli()
+	dailyRule := `{"freq":"daily","interval":1}`
+	mRes, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Summary:  "Import historical done.md entries",
+		Timezone: tz,
+		NowMs:    fixedNow,
+		Ops: []ActionOp{
+			{
+				Op:             OpCreateTask,
+				Title:          strPtr("Shipped report"),
+				Status:         statusPtr(domain.StatusDone),
+				CompletedDate:  strPtr("2026-12-20"),
+				RecurrenceRule: &dailyRule,
+			},
+			{
+				Op:     OpCreateTask,
+				Title:  strPtr("Dropped spike"),
+				Status: statusPtr(domain.StatusWontDo),
+				Notes:  strPtr("abandoned: superseded"),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("historical create_task failed: %v", err)
+	}
+	if len(mRes.Effects) != 2 || mRes.Effects[0].SpawnedID != "" {
+		t.Fatalf("unexpected historical import effects: %+v", mRes.Effects)
+	}
+	allTasks, err := st.ListTasks(ctx)
+	if err != nil || len(allTasks) != 4 {
+		t.Fatalf("expected 4 total tasks (no spawned recurrence), got %d (%v)", len(allTasks), err)
+	}
+	dDone, err := st.GetTaskDetail(ctx, mRes.Effects[0].TargetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantComp := time.Date(2026, 12, 20, 23, 59, 59, 999_000_000, loc).UnixMilli()
+	if dDone.Status != domain.StatusDone || dDone.CompletedAtMs == nil || *dDone.CompletedAtMs != wantComp {
+		t.Fatalf("historical done = (status=%q, completedAtMs=%v), want (done, %d)", dDone.Status, dDone.CompletedAtMs, wantComp)
+	}
+	dWont, err := st.GetTaskDetail(ctx, mRes.Effects[1].TargetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dWont.Status != domain.StatusWontDo || dWont.CompletedAtMs == nil || *dWont.CompletedAtMs != fixedNow {
+		t.Fatalf("historical wont_do = (status=%q, completedAtMs=%v), want (wont_do, %d)", dWont.Status, dWont.CompletedAtMs, fixedNow)
+	}
+}
+
+func TestActionBatchExtendedValidationRejections(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	task, err := st.CreateTask(ctx, "Unscheduled task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	validMs := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC).UnixMilli()
+
+	cases := []struct {
+		name string
+		op   ActionOp
+	}{
+		{"clearDue_with_startDate", ActionOp{Op: OpUpdateTask, TaskID: task.ID, ClearDue: true, StartDate: strPtr("2026-12-30 10:00")}},
+		{"clearDue_with_durationMin", ActionOp{Op: OpUpdateTask, TaskID: task.ID, ClearDue: true, DurationMin: intPtr(60)}},
+		{"clearTimeBlock_with_startDate", ActionOp{Op: OpUpdateTask, TaskID: task.ID, ClearTimeBlock: true, StartDate: strPtr("2026-12-30 10:00")}},
+		{"clearTimeBlock_with_durationMin", ActionOp{Op: OpUpdateTask, TaskID: task.ID, ClearTimeBlock: true, DurationMin: intPtr(60)}},
+		{"startDate_and_startAtMs", ActionOp{Op: OpCreateTask, Title: strPtr("X"), StartDate: strPtr("2026-12-30 10:00"), StartAtMs: int64Ptr(validMs)}},
+		{"startDate_pure_date", ActionOp{Op: OpCreateTask, Title: strPtr("X"), StartDate: strPtr("2026-12-30")}},
+		{"startAtMs_non_positive", ActionOp{Op: OpCreateTask, Title: strPtr("X"), StartAtMs: int64Ptr(0)}},
+		{"explicit_durationMin_zero_on_create", ActionOp{Op: OpCreateTask, Title: strPtr("X"), DurationMin: intPtr(0)}},
+		{"explicit_durationMin_zero_on_update", ActionOp{Op: OpUpdateTask, TaskID: task.ID, DurationMin: intPtr(0)}},
+		{"durationMin_below_min", ActionOp{Op: OpCreateTask, Title: strPtr("X"), StartDate: strPtr("2026-12-30 10:00"), DurationMin: intPtr(10)}},
+		{"durationMin_above_max", ActionOp{Op: OpCreateTask, Title: strPtr("X"), StartDate: strPtr("2026-12-30 10:00"), DurationMin: intPtr(800)}},
+		{"durationMin_only_without_start_create", ActionOp{Op: OpCreateTask, Title: strPtr("X"), DurationMin: intPtr(60)}},
+		{"durationMin_only_without_start_update", ActionOp{Op: OpUpdateTask, TaskID: task.ID, DurationMin: intPtr(60)}},
+		{"dueAllDay_true_with_timeblock", ActionOp{Op: OpCreateTask, Title: strPtr("X"), DueAllDay: boolPtr(true), StartDate: strPtr("2026-12-30 10:00")}},
+		{"pure_dueDate_with_timeblock", ActionOp{Op: OpCreateTask, Title: strPtr("X"), DueDate: strPtr("2026-12-30"), StartDate: strPtr("2026-12-30 10:00")}},
+		{"clearRemind_with_remindDate", ActionOp{Op: OpUpdateTask, TaskID: task.ID, ClearRemind: true, RemindDate: strPtr("2026-12-30 09:55")}},
+		{"remindDate_and_remindAtMs", ActionOp{Op: OpCreateTask, Title: strPtr("X"), RemindDate: strPtr("2026-12-30 09:55"), RemindAtMs: int64Ptr(validMs)}},
+		{"remindDate_pure_date", ActionOp{Op: OpCreateTask, Title: strPtr("X"), RemindDate: strPtr("2026-12-30")}},
+		{"remindAtMs_non_positive", ActionOp{Op: OpCreateTask, Title: strPtr("X"), RemindAtMs: int64Ptr(-1)}},
+		{"notes_and_appendNotes", ActionOp{Op: OpUpdateTask, TaskID: task.ID, Notes: strPtr("a"), AppendNotes: strPtr("b")}},
+		{"appendNotes_blank", ActionOp{Op: OpUpdateTask, TaskID: task.ID, AppendNotes: strPtr("   \n  ")}},
+		{"appendNotes_on_create_task", ActionOp{Op: OpCreateTask, Title: strPtr("X"), AppendNotes: strPtr("note")}},
+		{"completedDate_and_completedAtMs", ActionOp{Op: OpCreateTask, Title: strPtr("X"), Status: statusPtr(domain.StatusDone), CompletedDate: strPtr("2026-12-20"), CompletedAtMs: int64Ptr(validMs)}},
+		{"completedDate_on_todo_status", ActionOp{Op: OpCreateTask, Title: strPtr("X"), CompletedDate: strPtr("2026-12-20")}},
+		{"completedAtMs_non_positive", ActionOp{Op: OpCreateTask, Title: strPtr("X"), Status: statusPtr(domain.StatusDone), CompletedAtMs: int64Ptr(0)}},
+		{"completedDate_on_update_task", ActionOp{Op: OpUpdateTask, TaskID: task.ID, CompletedDate: strPtr("2026-12-20")}},
+		{"update_task_status_done", ActionOp{Op: OpUpdateTask, TaskID: task.ID, Status: statusPtr(domain.StatusDone)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := st.PreviewActionBatch(ctx, ActionBatchInput{Summary: tc.name, Timezone: "UTC", Ops: []ActionOp{tc.op}}); !errors.Is(err, ErrActionValidation) {
+				t.Fatalf("PreviewActionBatch(%s) err = %v, want ErrActionValidation", tc.name, err)
+			}
+			if _, err := st.ApplyActionBatch(ctx, ActionBatchInput{Summary: tc.name, Timezone: "UTC", Ops: []ActionOp{tc.op}}); !errors.Is(err, ErrActionValidation) {
+				t.Fatalf("ApplyActionBatch(%s) err = %v, want ErrActionValidation", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestActionBatchExtendedFieldsPreviewRollbackUndoConflict(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	task, err := st.CreateTaskWithInput(ctx, TaskCreateInput{Title: "Target", Notes: "initial"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Op 1 mutates timeblock/remind/appendNotes; Op 2 fails dynamically (missing taskId) -> full rollback.
+	if _, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Summary:  "Mid-batch failure rollback",
+		Timezone: "UTC",
+		Ops: []ActionOp{
+			{
+				Op:          OpUpdateTask,
+				TaskID:      task.ID,
+				StartDate:   strPtr("2026-12-30 10:00"),
+				DurationMin: intPtr(45),
+				RemindDate:  strPtr("2026-12-30 09:50"),
+				AppendNotes: strPtr("appended"),
+			},
+			{Op: OpUpdateTask, TaskID: "missing-task-id", Priority: prioPtr(domain.PriorityHigh)},
+		},
+	}); err == nil {
+		t.Fatal("expected error for missing task in op 2")
+	}
+	afterRollback, err := st.GetTaskDetail(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterRollback.StartAtMs != nil || afterRollback.RemindAtMs != nil || afterRollback.Notes != "initial" {
+		t.Fatalf("rollback leaked mutations: %+v", afterRollback.Task)
+	}
+
+	// Apply valid extended update, then externally edit task -> non-forced UndoActionBatch must return UndoConflictError.
+	res, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Summary:  "Valid extended update",
+		Timezone: "UTC",
+		Ops: []ActionOp{{
+			Op:          OpUpdateTask,
+			TaskID:      task.ID,
+			StartDate:   strPtr("2026-12-30 10:00"),
+			DurationMin: intPtr(45),
+			RemindDate:  strPtr("2026-12-30 09:50"),
+			AppendNotes: strPtr("appended"),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("ApplyActionBatch failed: %v", err)
+	}
+	if _, err := st.UpdateTask(ctx, task.ID, TaskUpdateInput{Title: strPtr("Externally edited")}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.UndoActionBatch(ctx, res.BatchID, false)
+	var conflictErr *UndoConflictError
+	if !errors.As(err, &conflictErr) {
+		t.Fatalf("UndoActionBatch(force=false) err = %v, want *UndoConflictError", err)
+	}
+}

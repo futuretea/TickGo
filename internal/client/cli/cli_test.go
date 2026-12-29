@@ -261,6 +261,7 @@ func TestCLISubcommandHelpAndRichTaskOutput(t *testing.T) {
 	// 1. Every subcommand MUST accept --help / -h with exitOK (0) and zero DB side effects.
 	helpCases := [][]string{
 		{"context", "--help"},
+		{"lists", "--help"},
 		{"tasks", "--help"},
 		{"tasks", "list", "--help"},
 		{"tasks", "view", "-h"},
@@ -634,6 +635,7 @@ func TestCLIFlagParsingAndStrictPositionalArgs(t *testing.T) {
 	t.Run("FlagOnlySubcommandsRejectPositionalArgsAndAllowHelp", func(t *testing.T) {
 		strictCmds := [][]string{
 			{"context", "extra"},
+			{"lists", "extra"},
 			{"tasks", "list", "all"},
 			{"batch", "preview", "--stdin", "extra"},
 			{"batch", "apply", "--stdin", "extra"},
@@ -749,5 +751,160 @@ func TestCLIMCPAndDoctorTimezoneForwarding(t *testing.T) {
 	}
 	if text := decodeToolText(lines[2]); !strings.Contains(text, `"dueTz":"Pacific/Kiritimati"`) {
 		t.Fatalf("default --tz Pacific/Kiritimati not applied to tickgo_quick_add: got %s", text)
+	}
+}
+
+func TestCLIListsReviewListFilterAndUnlimitedFields(t *testing.T) {
+	cfgDir := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "cli-lists-review.db")
+
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workList, err := st.CreateList(context.Background(), store.ListInput{Name: "工作", Color: "#3b82f6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivedList, err := st.CreateList(context.Background(), store.ListInput{Name: "旧项目"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archived := true
+	if _, err := st.UpdateList(context.Background(), archivedList.ID, store.ListInput{Name: archivedList.Name, Archived: &archived}); err != nil {
+		t.Fatal(err)
+	}
+	personalList, err := st.CreateList(context.Background(), store.ListInput{Name: "个人"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inbox task + 55 work tasks (52 active + 2 done + 1 wont_do) + 1 personal done task.
+	if _, err := st.CreateTask(context.Background(), "收件箱事项"); err != nil {
+		t.Fatal(err)
+	}
+	doneStatus := domain.StatusDone
+	wontStatus := domain.StatusWontDo
+	ops := make([]store.ActionOp, 0, 56)
+	for i := 0; i < 52; i++ {
+		title := "工作待办"
+		ops = append(ops, store.ActionOp{Op: store.OpCreateTask, Title: &title, ListID: &workList.ID})
+	}
+	for i := 0; i < 2; i++ {
+		title := "工作已完成"
+		ops = append(ops, store.ActionOp{Op: store.OpCreateTask, Title: &title, ListID: &workList.ID, Status: &doneStatus})
+	}
+	wontTitle := "工作已放弃"
+	ops = append(ops, store.ActionOp{Op: store.OpCreateTask, Title: &wontTitle, ListID: &workList.ID, Status: &wontStatus})
+	persTitle := "个人已完成"
+	ops = append(ops, store.ActionOp{Op: store.OpCreateTask, Title: &persTitle, ListID: &personalList.ID, Status: &doneStatus})
+	if _, err := st.ApplyActionBatch(context.Background(), store.ActionBatchInput{Summary: "seed", Timezone: "UTC", Ops: ops}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	// 1. tickgo lists --json contract: {"inboxCount", "lists": [{"id","name","color","icon","archived","activeCount"}]}.
+	code, listsJSON, errOut := execCLI(t, []string{"--db", dbPath, "lists", "--json"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tickgo lists --json failed: code=%d err=%s", code, errOut)
+	}
+	var listsResp struct {
+		InboxCount int64 `json:"inboxCount"`
+		Lists      []struct {
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			Color       string `json:"color"`
+			Icon        string `json:"icon"`
+			Archived    bool   `json:"archived"`
+			ActiveCount int64  `json:"activeCount"`
+		} `json:"lists"`
+	}
+	if err := json.Unmarshal([]byte(listsJSON), &listsResp); err != nil {
+		t.Fatalf("decode lists JSON failed: %v\n%s", err, listsJSON)
+	}
+	if listsResp.InboxCount != 1 || len(listsResp.Lists) != 3 {
+		t.Fatalf("unexpected listsResp: %+v", listsResp)
+	}
+	foundArchived := false
+	for _, l := range listsResp.Lists {
+		if l.ID == archivedList.ID && l.Archived {
+			foundArchived = true
+		}
+		if l.ID == workList.ID && l.ActiveCount != 52 {
+			t.Fatalf("workList activeCount = %d, want 52", l.ActiveCount)
+		}
+	}
+	if !foundArchived {
+		t.Fatalf("expected archived list flagged archived=true in %+v", listsResp.Lists)
+	}
+
+	// Text output marks [archived].
+	code, listsText, errOut := execCLI(t, []string{"--db", dbPath, "lists"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(listsText, "[archived]") || !strings.Contains(listsText, "工作") {
+		t.Fatalf("tickgo lists text unexpected: code=%d out=%q err=%q", code, listsText, errOut)
+	}
+
+	// Empty-lists DB must serialize "lists": [] (never null).
+	emptyPath := filepath.Join(t.TempDir(), "empty-lists.db")
+	stEmpty, err := store.Open(context.Background(), emptyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stEmpty.Close()
+	code, emptyJSON, errOut := execCLI(t, []string{"--db", emptyPath, "lists", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(emptyJSON, `"lists": []`) {
+		t.Fatalf("expected empty lists array [], got code=%d out=%q err=%q", code, emptyJSON, errOut)
+	}
+
+	// 2. tasks list --list <work> --include-completed --limit 0 --fields with new timestamp fields returns all 55.
+	code, tasksOut, errOut := execCLI(t, []string{
+		"--db", dbPath, "--tz", "UTC", "tasks", "list",
+		"--list", workList.ID, "--include-completed", "--limit", "0", "--json",
+		"--fields", "id,title,status,dueAtMs,completedAtMs,createdAtMs,updatedAtMs,dueTz,notes",
+	}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tasks list --limit 0 --fields failed: code=%d err=%s", code, errOut)
+	}
+	var projected []map[string]any
+	if err := json.Unmarshal([]byte(tasksOut), &projected); err != nil {
+		t.Fatalf("decode projected tasks failed: %v", err)
+	}
+	if len(projected) != 55 {
+		t.Fatalf("expected all 55 work tasks with --limit 0, got %d", len(projected))
+	}
+	for _, key := range []string{"dueAtMs", "completedAtMs", "createdAtMs", "updatedAtMs", "dueTz"} {
+		if _, ok := projected[0][key]; !ok {
+			t.Fatalf("projected row missing key %q: %+v", key, projected[0])
+		}
+	}
+
+	// 3. review --list <work> isolates completed tasks from personal list (both JSON and text output).
+	code, revOut, errOut := execCLI(t, []string{"--db", dbPath, "--tz", "UTC", "review", "--list", workList.ID, "--json"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("review --list failed: code=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(revOut, `"工作已完成"`) || strings.Contains(revOut, `"个人已完成"`) {
+		t.Fatalf("review --list leaked personal tasks: %s", revOut)
+	}
+	code, revTextOut, errOut := execCLI(t, []string{"--db", dbPath, "--tz", "UTC", "review", "--list", workList.ID}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("review --list text failed: code=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(revTextOut, "list=工作") || !strings.Contains(revTextOut, "Completed: 2 tasks") {
+		t.Fatalf("review --list text output unexpected: %s", revTextOut)
+	}
+
+	// 4. Read-only zero-create on missing DB path for lists and review --list.
+	missingPath := filepath.Join(t.TempDir(), "does-not-exist.db")
+	for _, args := range [][]string{
+		{"--db", missingPath, "lists"},
+		{"--db", missingPath, "review", "--list", workList.ID},
+	} {
+		code, _, _ := execCLI(t, args, "", nil, cfgDir)
+		if code == exitOK {
+			t.Fatalf("expected non-zero exit for missing DB on %v", args)
+		}
+		if _, statErr := os.Stat(missingPath); !os.IsNotExist(statErr) {
+			t.Fatalf("read-only command %v created missing DB file", args)
+		}
 	}
 }

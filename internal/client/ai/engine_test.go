@@ -935,3 +935,212 @@ func TestFormatQuickAddItemNilAndExplicitNonePriority(t *testing.T) {
 		})
 	}
 }
+
+func TestDiffViewTimeBlockRemindAppendNotesAndHistoricalCreate(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+
+	startMs := time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC).UnixMilli()
+	tbTask, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{
+		Title:       "架构评审",
+		Notes:       "原有设计稿链接",
+		DueTZ:       "UTC",
+		StartAtMs:   &startMs,
+		DurationMin: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbTask2, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{
+		Title:       "周报整理",
+		DueTZ:       "UTC",
+		StartAtMs:   &startMs,
+		DurationMin: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reply := fmt.Sprintf(`{
+		"assistantMessage": "Updated schedule and notes",
+		"summary": "Extended ActionOp diff audit",
+		"ops": [
+			{"op":"create_task","title":"历史导入项","status":"done","completedDate":"2026-12-20","startDate":"2026-12-20 10:00","durationMin":45,"remindDate":"2026-12-20 09:50"},
+			{"op":"update_task","taskId":"%s","dueDate":"2026-12-30 16:00","startDate":"2026-12-30 14:00","durationMin":90,"remindDate":"2026-12-30 13:55"},
+			{"op":"update_task","taskId":"%s","durationMin":120},
+			{"op":"update_task","taskId":"%s","clearTimeBlock":true},
+			{"op":"update_task","taskId":"%s","dueDate":"2026-12-30","clearTimeBlock":true,"clearRemind":true},
+			{"op":"update_task","taskId":"%s","status":"wont_do","appendNotes":"abandoned: 评审砍掉本期范围"}
+		]
+	}`, tbTask.ID, tbTask.ID, tbTask.ID, tbTask2.ID, tbTask.ID)
+
+	srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeChatSSE(w, reply)
+	})
+	eng := NewEngine(st, sec, nil)
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOllama,
+		BaseURL: srv.URL + "/v1",
+		Model:   "qwen3:8b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	prop, err := eng.ProposeSchedule(ctx, ScheduleRequest{HorizonDays: 7, Timezone: "UTC"})
+	if err != nil {
+		t.Fatalf("ProposeSchedule failed: %v", err)
+	}
+	if len(prop.Items) != 6 {
+		t.Fatalf("expected 6 preview items, got %d", len(prop.Items))
+	}
+
+	// 0: create_task with historical status/completion, time block, and reminder.
+	d0 := strings.Join(prop.Items[0].Details, " | ")
+	for _, want := range []string{"2026-12-20 10:00", "45 分钟", "2026-12-20 09:50", "已完成", "2026-12-20"} {
+		if !strings.Contains(d0, want) {
+			t.Fatalf("create_task details missing %q: %s", want, d0)
+		}
+	}
+
+	// 1: timed dueDate + new time block + reminder must show new time block & reminder with NO clear-time-block warning.
+	d1 := strings.Join(prop.Items[1].Details, " | ")
+	w1 := strings.Join(prop.Items[1].HighImpactWarnings, " | ")
+	for _, want := range []string{"2026-12-30 14:00", "90 分钟", "2026-12-30 13:55"} {
+		if !strings.Contains(d1, want) {
+			t.Fatalf("update_task[1] details missing %q: %s", want, d1)
+		}
+	}
+	if strings.Contains(w1, "时间块") {
+		t.Fatalf("update_task[1] must not emit clear-time-block warning when setting a new time block, got warnings: %s", w1)
+	}
+
+	// 2: duration-only update shows duration without clearing time block.
+	d2 := strings.Join(prop.Items[2].Details, " | ")
+	w2 := strings.Join(prop.Items[2].HighImpactWarnings, " | ")
+	if !strings.Contains(d2, "120 分钟") || strings.Contains(w2, "时间块") {
+		t.Fatalf("update_task[2] unexpected duration-only diff: details=%q warnings=%q", d2, w2)
+	}
+
+	// 3: explicit clearTimeBlock alone reports clearing existing time block with warning.
+	d3 := strings.Join(prop.Items[3].Details, " | ")
+	w3 := strings.Join(prop.Items[3].HighImpactWarnings, " | ")
+	if !strings.Contains(d3, "清空时间块") || !strings.Contains(w3, "时间块") {
+		t.Fatalf("update_task[3] expected clear time block diff & warning, details=%q warnings=%q", d3, w3)
+	}
+
+	// 4: pure-date dueDate + explicit clearTimeBlock + clearRemind must report clearing (NOT date-only shift).
+	d4 := strings.Join(prop.Items[4].Details, " | ")
+	w4 := strings.Join(prop.Items[4].HighImpactWarnings, " | ")
+	if strings.Contains(d4, "平移") {
+		t.Fatalf("update_task[4] must not misreport date-only shift when clearTimeBlock=true: %s", d4)
+	}
+	for _, want := range []string{"清空时间块", "清空提醒"} {
+		if !strings.Contains(d4, want) {
+			t.Fatalf("update_task[4] details missing %q: %s", want, d4)
+		}
+	}
+	for _, wantWarn := range []string{"时间块", "提醒"} {
+		if !strings.Contains(w4, wantWarn) {
+			t.Fatalf("update_task[4] warnings missing %q: %s", wantWarn, w4)
+		}
+	}
+
+	// 5: appendNotes renders non-overwriting append detail and MUST NOT trigger overwrite-notes warning.
+	d5 := strings.Join(prop.Items[5].Details, " | ")
+	w5 := strings.Join(prop.Items[5].HighImpactWarnings, " | ")
+	if !strings.Contains(d5, "追加备注: abandoned: 评审砍掉本期范围") {
+		t.Fatalf("update_task[5] details missing appendNotes entry: %s", d5)
+	}
+	if !strings.Contains(w5, "不做了") {
+		t.Fatalf("update_task[5] expected wont_do warning, got: %s", w5)
+	}
+	if strings.Contains(w5, "覆盖任务现有备注") {
+		t.Fatalf("update_task[5] must not emit overwrite-notes warning for appendNotes, got: %s", w5)
+	}
+}
+
+func TestAISchemaExposesScheduleAppendNotesAndHidesHistoricalDone(t *testing.T) {
+	schema := actionOpItemSchema()
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("actionOpItemSchema missing properties: %+v", schema)
+	}
+	for _, key := range []string{"appendNotes", "startDate", "durationMin", "clearTimeBlock", "remindDate", "clearRemind"} {
+		if _, exists := props[key]; !exists {
+			t.Fatalf("actionOpItemSchema missing expected property %q", key)
+		}
+	}
+	for _, forbidden := range []string{"completedDate", "completedAtMs"} {
+		if _, exists := props[forbidden]; exists {
+			t.Fatalf("actionOpItemSchema must not expose historical completion field %q to embedded LLM", forbidden)
+		}
+	}
+	statusProp, _ := props["status"].(map[string]any)
+	statusEnum, _ := statusProp["enum"].([]string)
+	if len(statusEnum) != 2 || statusEnum[0] != "todo" || statusEnum[1] != "wont_do" {
+		t.Fatalf("status.enum = %v, want [todo wont_do] without done", statusEnum)
+	}
+	for _, needle := range []string{"appendNotes", "startDate", "durationMin", "clearTimeBlock", "remindDate", "clearRemind"} {
+		if !strings.Contains(sharedOpsRules, needle) {
+			t.Fatalf("sharedOpsRules missing %q", needle)
+		}
+	}
+}
+
+func TestGenerateReviewForwardsListID(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+
+	workList, err := st.CreateList(ctx, store.ListInput{Name: "Work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	personalList, err := st.CreateList(ctx, store.ListInput{Name: "Personal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workTask, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{Title: "Work milestone", ListID: &workList.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	personalTask, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{Title: "Personal errand", ListID: &personalList.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ToggleTaskComplete(ctx, workTask.ID, "UTC"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ToggleTaskComplete(ctx, personalTask.ID, "UTC"); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedBody atomic.Value
+	srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		capturedBody.Store(string(b))
+		writeChatSSE(w, `{"headline":"Work review","highlights":["Shipped work milestone"],"procrastinationNotes":[],"nextActions":[]}`)
+	})
+	eng := NewEngine(st, sec, nil)
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOllama,
+		BaseURL: srv.URL + "/v1",
+		Model:   "qwen3:8b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := eng.GenerateReview(ctx, ReviewRequest{Days: 7, Timezone: "UTC", ListID: workList.ID}); err != nil {
+		t.Fatalf("GenerateReview(listId) failed: %v", err)
+	}
+	body, _ := capturedBody.Load().(string)
+	if !strings.Contains(body, "Work milestone") || !strings.Contains(body, workList.ID) {
+		t.Fatalf("expected review prompt to contain Work milestone and listId %s, got: %s", workList.ID, body)
+	}
+	if strings.Contains(body, "Personal errand") {
+		t.Fatalf("expected review prompt to exclude Personal errand when filtered by listId, got: %s", body)
+	}
+}

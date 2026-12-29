@@ -54,6 +54,7 @@ type BreakdownRequest struct {
 type ReviewRequest struct {
 	Days     int    `json:"days,omitempty"`
 	Timezone string `json:"timezone,omitempty"`
+	ListID   string `json:"listId,omitempty"`
 }
 
 // ProposalItemView presents field-level diff details and high-impact warnings for one planned op.
@@ -283,7 +284,11 @@ func (e *Engine) GenerateReviewStream(ctx context.Context, req ReviewRequest, em
 	if err != nil {
 		return AIReviewReport{}, err
 	}
-	rev, err := analytics.BuildReviewSummary(ctx, e.store, analytics.ReviewOptions{Timezone: req.Timezone, Days: req.Days})
+	rev, err := analytics.BuildReviewSummary(ctx, e.store, analytics.ReviewOptions{
+		Timezone: req.Timezone,
+		Days:     req.Days,
+		ListID:   req.ListID,
+	})
 	if err != nil {
 		return AIReviewReport{}, err
 	}

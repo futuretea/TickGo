@@ -49,6 +49,7 @@ type SidebarCounts struct {
 // FocusSessionRow carries a read-only focus session projection joined with its task title.
 type FocusSessionRow struct {
 	TaskID      *string
+	TaskListID  *string
 	TaskTitle   string
 	ActualSec   int64
 	StartedAtMs int64
@@ -57,17 +58,30 @@ type FocusSessionRow struct {
 
 // ListCompletedTasksSince returns non-deleted completed tasks since startMs (capped at 200 rows).
 func (s *Store) ListCompletedTasksSince(ctx context.Context, startMs int64, limit int) ([]domain.Task, error) {
+	return s.ListCompletedTasksInListSince(ctx, startMs, "", limit)
+}
+
+// ListCompletedTasksInListSince returns non-deleted completed tasks since startMs, optionally filtered by active listID before limit.
+func (s *Store) ListCompletedTasksInListSince(ctx context.Context, startMs int64, listID string, limit int) ([]domain.Task, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 200
 	}
+	listID = strings.TrimSpace(listID)
+	whereList := ""
+	args := []any{startMs}
+	if listID != "" {
+		whereList = " AND l.id = ?"
+		args = append(args, listID)
+	}
+	args = append(args, limit)
 	rows, err := s.db.Query(ctx, `
 		SELECT t.id, l.id, t.title, t.priority, t.due_at_ms, t.due_all_day, COALESCE(t.completed_at_ms, t.updated_at_ms)
 		FROM tasks t
 		`+activeListJoinSQL+`
-		WHERE t.deleted_at_ms IS NULL AND t.status = 'done' AND COALESCE(t.completed_at_ms, t.updated_at_ms) >= ?
+		WHERE t.deleted_at_ms IS NULL AND t.status = 'done' AND COALESCE(t.completed_at_ms, t.updated_at_ms) >= ?`+whereList+`
 		ORDER BY COALESCE(t.completed_at_ms, t.updated_at_ms) DESC, t.id DESC
 		LIMIT ?
-	`, startMs, limit)
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query completed tasks for review: %w", err)
 	}
@@ -91,9 +105,10 @@ func (s *Store) ListCompletedTasksSince(ctx context.Context, startMs int64, limi
 // ListFocusSessionsWithTitleSince returns non-deleted focus sessions with positive duration since startMs.
 func (s *Store) ListFocusSessionsWithTitleSince(ctx context.Context, startMs int64) ([]FocusSessionRow, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT f.task_id, COALESCE(t.title, ''), f.actual_sec, f.started_at_ms, f.status
+		SELECT f.task_id, l.id, COALESCE(t.title, ''), f.actual_sec, f.started_at_ms, f.status
 		FROM focus_sessions f
 		LEFT JOIN tasks t ON t.id = f.task_id
+		`+activeListJoinSQL+`
 		WHERE f.deleted_at_ms IS NULL AND f.started_at_ms >= ? AND f.actual_sec > 0
 		ORDER BY f.started_at_ms DESC
 	`, startMs)
@@ -104,10 +119,11 @@ func (s *Store) ListFocusSessionsWithTitleSince(ctx context.Context, startMs int
 	for _, r := range rows.Values {
 		out = append(out, FocusSessionRow{
 			TaskID:      asStringPtr(r[0]),
-			TaskTitle:   asString(r[1]),
-			ActualSec:   asInt64(r[2]),
-			StartedAtMs: asInt64(r[3]),
-			Status:      domain.FocusStatus(asString(r[4])),
+			TaskListID:  asStringPtr(r[1]),
+			TaskTitle:   asString(r[2]),
+			ActualSec:   asInt64(r[3]),
+			StartedAtMs: asInt64(r[4]),
+			Status:      domain.FocusStatus(asString(r[5])),
 		})
 	}
 	return out, nil

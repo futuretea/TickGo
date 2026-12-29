@@ -161,21 +161,6 @@ func validateSingleActionOp(op ActionOp, tzName string, seenRefs map[string]bool
 	return nil
 }
 
-func validateScheduleInputs(op ActionOp, tzName string) error {
-	if op.ClearDue && (op.DueDate != nil || op.DueAtMs != nil) {
-		return fmt.Errorf("%w: clearDue cannot be combined with dueDate or dueAtMs", ErrActionValidation)
-	}
-	if op.DueDate != nil && op.DueAtMs != nil {
-		return fmt.Errorf("%w: dueDate and dueAtMs are mutually exclusive", ErrActionValidation)
-	}
-	if op.DueDate != nil {
-		if _, _, err := domain.ParseLocalDueInput(*op.DueDate, tzName); err != nil {
-			return fmt.Errorf("%w: %v", ErrActionValidation, err)
-		}
-	}
-	return nil
-}
-
 func validateUpdateOpStatic(op ActionOp) error {
 	if op.Status != nil && *op.Status == domain.StatusDone {
 		return fmt.Errorf("%w: update_task cannot set status=done; use complete_task instead", ErrActionValidation)

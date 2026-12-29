@@ -77,12 +77,22 @@ export interface ActionOp {
   clearList?: boolean;
   title?: string;
   notes?: string;
+  appendNotes?: string;
   status?: TaskStatus;
   priority?: Priority;
   dueDate?: string;
   dueAtMs?: number;
   dueAllDay?: boolean;
   clearDue?: boolean;
+  startDate?: string;
+  startAtMs?: number;
+  durationMin?: number;
+  clearTimeBlock?: boolean;
+  remindDate?: string;
+  remindAtMs?: number;
+  clearRemind?: boolean;
+  completedDate?: string;
+  completedAtMs?: number;
   recurrenceRule?: string;
   /** tag assignment fields: create_task uses TagIDs/TagNames; update_task uses SetTagIDs/SetTagNames/ClearTags */
   tagIds?: string[];
@@ -329,6 +339,7 @@ export interface QuickAddContextInput {
 export interface ReviewRequest {
   days?: number;
   timezone?: string;
+  listId?: string;
 }
 
 /** SaveConfigInput carries user-edited AI settings; APIKey is stored only in SecretStore. */

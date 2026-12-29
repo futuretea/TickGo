@@ -22,6 +22,7 @@ type ReviewOptions struct {
 	NowMs    int64  `json:"nowMs,omitempty"`
 	Timezone string `json:"timezone,omitempty"`
 	Days     int    `json:"days,omitempty"`
+	ListID   string `json:"listId,omitempty"`
 }
 
 // ReviewCompletedTask summarizes a task completed within the review period.
@@ -83,6 +84,8 @@ type ReviewSummary struct {
 	PeriodEndDate   string                `json:"periodEndDate"`
 	Timezone        string                `json:"timezone"`
 	Days            int                   `json:"days"`
+	ListID          string                `json:"listId,omitempty"`
+	ListName        string                `json:"listName,omitempty"`
 	CompletedCount  int                   `json:"completedCount"`
 	CompletedTasks  []ReviewCompletedTask `json:"completedTasks"`
 	FocusSummary    ReviewFocusSummary    `json:"focusSummary"`
@@ -93,6 +96,7 @@ type ReviewSummary struct {
 func BuildReviewSummary(ctx context.Context, st *store.Store, opts ReviewOptions) (ReviewSummary, error) {
 	nowMs, tzName, loc := resolveClock(opts.NowMs, opts.Timezone)
 	days := clampInt(opts.Days, defaultReviewDays, 1, maxReviewDays)
+	listID := strings.TrimSpace(opts.ListID)
 
 	now := time.UnixMilli(nowMs).In(loc)
 	startTime := time.Date(now.Year(), now.Month(), now.Day()-(days-1), 0, 0, 0, 0, loc)
@@ -108,15 +112,15 @@ func BuildReviewSummary(ctx context.Context, st *store.Store, opts ReviewOptions
 		listNames[l.ID] = l.Name
 	}
 
-	completed, err := loadCompletedInWindow(ctx, st, startMs, loc, listNames)
+	completed, err := loadCompletedInWindow(ctx, st, startMs, listID, loc, listNames)
 	if err != nil {
 		return ReviewSummary{}, err
 	}
-	focus, err := loadReviewFocusSummary(ctx, st, startMs, loc)
+	focus, err := loadReviewFocusSummary(ctx, st, startMs, listID, loc)
 	if err != nil {
 		return ReviewSummary{}, err
 	}
-	stalled, err := loadStalledSignals(ctx, st, nowMs, todayDate, loc, listNames)
+	stalled, err := loadStalledSignals(ctx, st, nowMs, todayDate, listID, loc, listNames)
 	if err != nil {
 		return ReviewSummary{}, err
 	}
@@ -126,6 +130,8 @@ func BuildReviewSummary(ctx context.Context, st *store.Store, opts ReviewOptions
 		PeriodEndDate:   todayDate,
 		Timezone:        tzName,
 		Days:            days,
+		ListID:          listID,
+		ListName:        listNames[listID],
 		CompletedCount:  len(completed),
 		CompletedTasks:  completed,
 		FocusSummary:    focus,
@@ -137,10 +143,11 @@ func loadCompletedInWindow(
 	ctx context.Context,
 	st *store.Store,
 	startMs int64,
+	listID string,
 	loc *time.Location,
 	listNames map[string]string,
 ) ([]ReviewCompletedTask, error) {
-	tasks, err := st.ListCompletedTasksSince(ctx, startMs, maxReviewCompletedTasks)
+	tasks, err := st.ListCompletedTasksInListSince(ctx, startMs, listID, maxReviewCompletedTasks)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +187,7 @@ type focusDayAcc struct {
 	sec   int64
 }
 
-func loadReviewFocusSummary(ctx context.Context, st *store.Store, startMs int64, loc *time.Location) (ReviewFocusSummary, error) {
+func loadReviewFocusSummary(ctx context.Context, st *store.Store, startMs int64, listID string, loc *time.Location) (ReviewFocusSummary, error) {
 	rows, err := st.ListFocusSessionsWithTitleSince(ctx, startMs)
 	if err != nil {
 		return ReviewFocusSummary{}, err
@@ -192,6 +199,9 @@ func loadReviewFocusSummary(ctx context.Context, st *store.Store, startMs int64,
 	var totalSec int64
 
 	for _, r := range rows {
+		if listID != "" && (r.TaskListID == nil || *r.TaskListID != listID) {
+			continue
+		}
 		totalSec += accumulateFocusRow(&summary, byTask, byDay, r, loc)
 	}
 	summary.TotalMinutes = int(totalSec / 60)
@@ -279,6 +289,7 @@ func loadStalledSignals(
 	st *store.Store,
 	nowMs int64,
 	todayDate string,
+	listID string,
 	loc *time.Location,
 	listNames map[string]string,
 ) (ReviewStalledSignals, error) {
@@ -291,6 +302,9 @@ func loadStalledSignals(
 	unscheduled := make([]StalledTaskSignal, 0)
 
 	for _, t := range tasks {
+		if listID != "" && (t.ListID == nil || *t.ListID != listID) {
+			continue
+		}
 		sig, isOverdue, isUnscheduled := buildStalledSignal(t, nowMs, todayDate, todayMidnight, loc, listNames)
 		if isUnscheduled {
 			unscheduled = append(unscheduled, sig)

@@ -145,6 +145,8 @@ func applyBatchTaskUpdateTx(tx *sqlite.Tx, st *batchExecState, task *domain.Task
 	}
 	if op.Notes != nil {
 		task.Notes = *op.Notes
+	} else if op.AppendNotes != nil {
+		task.Notes = applyBatchAppendNotes(task.Notes, *op.AppendNotes)
 	}
 	if op.Priority != nil {
 		p, err := validateOptionalPriority(op.Priority)
@@ -179,71 +181,6 @@ func applyBatchStatusPatch(task *domain.Task, st *batchExecState, status *domain
 	return nil
 }
 
-func applyBatchSchedulePatch(task *domain.Task, op ActionOp, tzName string) error {
-	if op.ClearDue {
-		task.DueAtMs = nil
-		task.DueAllDay = false
-		task.StartAtMs = nil
-		task.DurationMin = 0
-	} else if op.DueDate != nil || op.DueAtMs != nil {
-		ms, allDay, err := resolveDueValues(op, tzName)
-		if err != nil {
-			return err
-		}
-		if op.DueDate != nil && op.DueAllDay == nil && allDay && shiftTaskTimeBlockToDate(task, *op.DueDate, tzName) {
-			// Preserved existing time block shifted to the new calendar date.
-		} else {
-			task.DueAtMs = ms
-			task.DueAllDay = allDay
-			task.DueTZ = tzName
-			task.StartAtMs = nil
-			task.DurationMin = 0
-		}
-	} else if op.DueAllDay != nil {
-		task.DueAllDay = *op.DueAllDay
-		if *op.DueAllDay {
-			task.StartAtMs = nil
-			task.DurationMin = 0
-		}
-	}
-	if op.RecurrenceRule != nil {
-		recur, err := validateOptionalRecurrence(op.RecurrenceRule)
-		if err != nil {
-			return err
-		}
-		task.RecurrenceRule = recur
-	}
-	return nil
-}
-
-func shiftTaskTimeBlockToDate(task *domain.Task, rawDate, fallbackTZ string) bool {
-	if task.StartAtMs == nil || task.DurationMin <= 0 {
-		return false
-	}
-	effTZ := strings.TrimSpace(task.DueTZ)
-	if effTZ == "" {
-		effTZ = strings.TrimSpace(fallbackTZ)
-	}
-	loc := domain.ResolveLocation(effTZ)
-	targetDate, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(rawDate), loc)
-	if err != nil {
-		return false
-	}
-	origStart := time.UnixMilli(*task.StartAtMs).In(loc)
-	shiftedStart := time.Date(
-		targetDate.Year(), targetDate.Month(), targetDate.Day(),
-		origStart.Hour(), origStart.Minute(), origStart.Second(), origStart.Nanosecond(), loc,
-	).UnixMilli()
-	dueMs := domain.TimeBlockDueAtMs(shiftedStart, task.DurationMin, effTZ)
-	task.StartAtMs = &shiftedStart
-	task.DueAtMs = &dueMs
-	task.DueAllDay = false
-	if effTZ != "" {
-		task.DueTZ = effTZ
-	}
-	return true
-}
-
 func applyBatchTagReplacementTx(tx *sqlite.Tx, s *Store, taskID string, op ActionOp) error {
 	var desired []string
 	if !op.ClearTags {
@@ -274,25 +211,6 @@ func validateOptionalRecurrence(r *string) (string, error) {
 		return "", fmt.Errorf("%w: %v", ErrActionValidation, err)
 	}
 	return *r, nil
-}
-
-func resolveDueValues(op ActionOp, tzName string) (*int64, bool, error) {
-	if op.DueDate != nil {
-		ms, allDay, err := domain.ParseLocalDueInput(*op.DueDate, tzName)
-		if err != nil {
-			return nil, false, fmt.Errorf("%w: %v", ErrActionValidation, err)
-		}
-		if op.DueAllDay != nil {
-			allDay = *op.DueAllDay
-		}
-		return &ms, allDay, nil
-	}
-	if op.DueAtMs != nil {
-		v := *op.DueAtMs
-		allDay := op.DueAllDay != nil && *op.DueAllDay
-		return &v, allDay, nil
-	}
-	return nil, false, nil
 }
 
 func resolveActiveListIDTx(tx *sqlite.Tx, st *batchExecState, raw *string) (*string, error) {

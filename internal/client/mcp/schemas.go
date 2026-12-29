@@ -1,9 +1,37 @@
 package mcp
 
+// toolAnnotations carries explicit MCP ToolAnnotations hints without omitempty so
+// host guardrails (such as read-only modes) never treat false values as unannotated.
+type toolAnnotations struct {
+	ReadOnlyHint    bool `json:"readOnlyHint"`
+	DestructiveHint bool `json:"destructiveHint"`
+	IdempotentHint  bool `json:"idempotentHint"`
+	OpenWorldHint   bool `json:"openWorldHint"`
+}
+
 type toolDefinition struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Annotations toolAnnotations `json:"annotations"`
+	InputSchema map[string]any  `json:"inputSchema"`
+}
+
+func readOnlyAnnotations() toolAnnotations {
+	return toolAnnotations{
+		ReadOnlyHint:    true,
+		DestructiveHint: false,
+		IdempotentHint:  true,
+		OpenWorldHint:   false,
+	}
+}
+
+func writeAnnotations() toolAnnotations {
+	return toolAnnotations{
+		ReadOnlyHint:    false,
+		DestructiveHint: false,
+		IdempotentHint:  false,
+		OpenWorldHint:   false,
+	}
 }
 
 func toolDefinitions() []toolDefinition {
@@ -22,6 +50,7 @@ func workspaceContextToolDef() toolDefinition {
 	return toolDefinition{
 		Name:        "tickgo_workspace_context",
 		Description: "Read a compact, bounded snapshot of TickGo workspace tasks (overdue, today, unscheduled, upcoming calendar day loads, Eisenhower quadrant counts, lists, tags, and recent undoable batches).",
+		Annotations: readOnlyAnnotations(),
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -38,6 +67,7 @@ func searchTasksToolDef() toolDefinition {
 	return toolDefinition{
 		Name:        "tickgo_search_tasks",
 		Description: "Query or full-text search TickGo tasks by smart view, list, tag, or FTS5 search query.",
+		Annotations: readOnlyAnnotations(),
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -57,6 +87,7 @@ func getTaskToolDef() toolDefinition {
 	return toolDefinition{
 		Name:        "tickgo_get_task",
 		Description: "Fetch full details of a single TickGo task including full notes, tag IDs, and ordered subtasks.",
+		Annotations: readOnlyAnnotations(),
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"taskId"},
@@ -70,11 +101,13 @@ func getTaskToolDef() toolDefinition {
 func reviewSummaryToolDef() toolDefinition {
 	return toolDefinition{
 		Name:        "tickgo_review_summary",
-		Description: "Summarize completed tasks, Pomodoro focus breakdown (by task and by day), and stalled procrastination signals (excluding wont_do) for the last N days.",
+		Description: "Summarize completed tasks, Pomodoro focus breakdown (by task and by day), and stalled procrastination signals (excluding wont_do) for the last N days, optionally scoped to one listId.",
+		Annotations: readOnlyAnnotations(),
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"days":     map[string]any{"type": "integer", "description": "Rolling review window in days (1-90, default 7)."},
+				"listId":   map[string]any{"type": "string", "description": "Optional active list ID filter isolating completions, focus sessions, and stalled signals."},
 				"timezone": map[string]any{"type": "string"},
 			},
 		},
@@ -85,6 +118,7 @@ func quickAddToolDef() toolDefinition {
 	return toolDefinition{
 		Name:        "tickgo_quick_add",
 		Description: "Capture one task quickly using TickGo inline syntax (e.g. '明天 评审方案 !高 #工作') and return both the created task and an undoable batchId.",
+		Annotations: writeAnnotations(),
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"rawText"},
@@ -101,6 +135,7 @@ func batchActionsToolDef() toolDefinition {
 	return toolDefinition{
 		Name:        "tickgo_batch_actions",
 		Description: "Preview (dryRun=true) or atomically apply a reversible batch of non-destructive TickGo actions (create_list, create_task, quick_add, update_task, complete_task, add_subtasks, set_subtask_done). Permanent delete actions are forbidden.",
+		Annotations: writeAnnotations(),
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"summary", "ops"},
@@ -122,11 +157,23 @@ func batchActionsToolDef() toolDefinition {
 							"listId":         map[string]any{"type": "string"},
 							"clearList":      map[string]any{"type": "boolean"},
 							"title":          map[string]any{"type": "string"},
-							"notes":          map[string]any{"type": "string"},
-							"status":         map[string]any{"type": "string", "enum": []string{"todo", "wont_do"}},
+							"notes":          map[string]any{"type": "string", "description": "Replace task notes (mutually exclusive with appendNotes)."},
+							"appendNotes":    map[string]any{"type": "string", "description": "Append non-empty text to existing notes in update_task without overwriting."},
+							"status":         map[string]any{"type": "string", "enum": []string{"todo", "done", "wont_do"}, "description": "done is allowed only in create_task for historical migration; update_task accepts todo or wont_do."},
 							"priority":       map[string]any{"type": "integer", "minimum": 0, "maximum": 3},
 							"dueDate":        map[string]any{"type": "string", "description": "Local YYYY-MM-DD or YYYY-MM-DD HH:MM"},
+							"dueAtMs":        map[string]any{"type": "integer", "description": "Due timestamp in Unix milliseconds (mutually exclusive with dueDate)."},
+							"dueAllDay":      map[string]any{"type": "boolean"},
 							"clearDue":       map[string]any{"type": "boolean"},
+							"startDate":      map[string]any{"type": "string", "description": "Local time-block start YYYY-MM-DD HH:MM (mutually exclusive with startAtMs)."},
+							"startAtMs":      map[string]any{"type": "integer", "description": "Time-block start timestamp in Unix milliseconds."},
+							"durationMin":    map[string]any{"type": "integer", "minimum": 15, "maximum": 720, "description": "Time-block duration in minutes (15-720; defaults to 60 when starting a new block)."},
+							"clearTimeBlock": map[string]any{"type": "boolean", "description": "Clear time block without clearing due date."},
+							"remindDate":     map[string]any{"type": "string", "description": "Local reminder timestamp YYYY-MM-DD HH:MM (mutually exclusive with remindAtMs)."},
+							"remindAtMs":     map[string]any{"type": "integer", "description": "Reminder timestamp in Unix milliseconds."},
+							"clearRemind":    map[string]any{"type": "boolean"},
+							"completedDate":  map[string]any{"type": "string", "description": "Historical completion YYYY-MM-DD or YYYY-MM-DD HH:MM (create_task with status=done|wont_do only)."},
+							"completedAtMs":  map[string]any{"type": "integer", "description": "Historical completion timestamp in Unix milliseconds (create_task with status=done|wont_do only)."},
 							"recurrenceRule": map[string]any{"type": "string"},
 							"tagIds":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 							"tagNames":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -149,6 +196,7 @@ func undoBatchToolDef() toolDefinition {
 	return toolDefinition{
 		Name:        "tickgo_undo_batch",
 		Description: "Atomically undo a previously applied AI/CLI batch (defaults to the latest active batch). Refuses to overwrite post-batch edits unless force=true.",
+		Annotations: writeAnnotations(),
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

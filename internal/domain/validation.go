@@ -106,3 +106,18 @@ func ParseLocalDueInput(raw, tzName string) (dueAtMs int64, allDay bool, err err
 	}
 	return 0, false, errors.New("invalid due date format, expected YYYY-MM-DD or YYYY-MM-DD HH:MM")
 }
+
+// ParseLocalDateTimeInput parses a strict local date-time ("YYYY-MM-DD HH:MM" or "YYYY-MM-DDTHH:MM")
+// in tzName into Unix milliseconds, rejecting date-only strings.
+func ParseLocalDateTimeInput(raw, tzName string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if len(s) != 16 || (s[10] != ' ' && s[10] != 'T') {
+		return 0, errors.New("invalid date-time format, expected YYYY-MM-DD HH:MM")
+	}
+	normalized := s[:10] + " " + s[11:]
+	t, err := time.ParseInLocation("2006-01-02 15:04", normalized, ResolveLocation(tzName))
+	if err != nil {
+		return 0, errors.New("invalid date-time, expected YYYY-MM-DD HH:MM")
+	}
+	return t.UnixMilli(), nil
+}

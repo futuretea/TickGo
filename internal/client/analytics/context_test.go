@@ -285,3 +285,129 @@ func TestBuildWorkspaceContextIncludesTimeBlock(t *testing.T) {
 		t.Fatalf("expected WorkspaceContext JSON to expose timeBlock for scheduled block, got: %s", string(raw))
 	}
 }
+
+func TestReviewListIsolationLimitAndDeletedTaskFocusPreserved(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	workList, err := st.CreateList(ctx, store.ListInput{Name: "Work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	personalList, err := st.CreateList(ctx, store.ListInput{Name: "Personal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nowMs := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC).UnixMilli()
+	twoDaysAgo := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC).UnixMilli()
+	threeDaysAgo := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC).UnixMilli()
+	doneStatus := domain.StatusDone
+
+	// 2 work completed tasks created earlier so newer personal tasks would crowd them out if LIMIT ran before list filter.
+	for _, title := range []string{"Work done 1", "Work done 2"} {
+		tWork, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{Title: title, ListID: &workList.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.ApplyActionBatch(ctx, store.ActionBatchInput{
+			Summary: "complete work", NowMs: threeDaysAgo,
+			Ops: []store.ActionOp{{Op: store.OpCompleteTask, TaskID: tWork.ID}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 210 newer personal completed tasks (exceeds maxReviewCompletedTasks = 200).
+	for batchIdx := 0; batchIdx < 3; batchIdx++ {
+		ops := make([]store.ActionOp, 0, 70)
+		for j := 0; j < 70; j++ {
+			comp := twoDaysAgo + int64(batchIdx*70+j)*1000
+			title := "Personal done"
+			ops = append(ops, store.ActionOp{
+				Op:            store.OpCreateTask,
+				Title:         &title,
+				ListID:        &personalList.ID,
+				Status:        &doneStatus,
+				CompletedAtMs: &comp,
+			})
+		}
+		if _, err := st.ApplyActionBatch(ctx, store.ActionBatchInput{Summary: "bulk personal done", Ops: ops}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Active overdue tasks in both lists.
+	workOverdue, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{
+		Title: "Work overdue", ListID: &workList.ID, DueAtMs: &twoDaysAgo, DueAllDay: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{
+		Title: "Personal overdue", ListID: &personalList.ID, DueAtMs: &twoDaysAgo, DueAllDay: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Deleted work task with historical focus session (title must be preserved).
+	deletedWork, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{
+		Title: "Deleted work task", ListID: &workList.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteTask(ctx, deletedWork.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Focus sessions: 45m active work, 15m deleted work, 30m free focus.
+	for _, fs := range []domain.FocusSession{
+		{TaskID: &workOverdue.ID, Mode: domain.FocusModePomodoro, PlannedSec: 2700, ActualSec: 2700, StartedAtMs: nowMs - 4*3600*1000, EndedAtMs: nowMs - 3*3600*1000, Status: domain.FocusStatusCompleted},
+		{TaskID: &deletedWork.ID, Mode: domain.FocusModePomodoro, PlannedSec: 900, ActualSec: 900, StartedAtMs: nowMs - 2*3600*1000, EndedAtMs: nowMs - 2*3600*1000 + 900*1000, Status: domain.FocusStatusCompleted},
+		{Mode: domain.FocusModePomodoro, PlannedSec: 1800, ActualSec: 1800, StartedAtMs: nowMs - 3600*1000, EndedAtMs: nowMs - 1800*1000, Status: domain.FocusStatusCompleted},
+	} {
+		if _, err := st.SaveFocusSession(ctx, fs); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rev, err := BuildReviewSummary(ctx, st, ReviewOptions{NowMs: nowMs, Timezone: "UTC", Days: 7, ListID: " " + workList.ID + " "})
+	if err != nil {
+		t.Fatalf("BuildReviewSummary(work) failed: %v", err)
+	}
+	if rev.ListID != workList.ID || rev.ListName != "Work" {
+		t.Fatalf("review list header = (%q, %q), want (%q, Work)", rev.ListID, rev.ListName, workList.ID)
+	}
+	if rev.CompletedCount != 2 || len(rev.CompletedTasks) != 2 {
+		t.Fatalf("work CompletedCount = %d (len=%d), want 2", rev.CompletedCount, len(rev.CompletedTasks))
+	}
+	if rev.FocusSummary.TotalMinutes != 60 || rev.FocusSummary.TotalSessions != 2 {
+		t.Fatalf("work FocusSummary = %+v, want 60m across 2 sessions (excluding 30m free focus)", rev.FocusSummary)
+	}
+	foundDeletedTitle := false
+	for _, bt := range rev.FocusSummary.ByTask {
+		if bt.TaskTitle == "Deleted work task" && bt.Minutes == 15 {
+			foundDeletedTitle = true
+		}
+	}
+	if !foundDeletedTitle {
+		t.Fatalf("expected deleted work task historical focus title preserved, got %+v", rev.FocusSummary.ByTask)
+	}
+	if len(rev.StalledSignals.MostOverdue) != 1 || rev.StalledSignals.MostOverdue[0].Title != "Work overdue" {
+		t.Fatalf("work MostOverdue = %+v, want only Work overdue", rev.StalledSignals.MostOverdue)
+	}
+
+	// Unknown listId returns clean empty summary without error.
+	emptyRev, err := BuildReviewSummary(ctx, st, ReviewOptions{NowMs: nowMs, Timezone: "UTC", Days: 7, ListID: "no-such-list"})
+	if err != nil {
+		t.Fatalf("BuildReviewSummary(unknown) failed: %v", err)
+	}
+	if emptyRev.CompletedCount != 0 || emptyRev.FocusSummary.TotalSessions != 0 || len(emptyRev.StalledSignals.MostOverdue) != 0 {
+		t.Fatalf("expected empty summary for unknown listId, got %+v", emptyRev)
+	}
+}
