@@ -64,11 +64,19 @@ type Callbacks struct {
 	OnComplete func(phase Phase, taskTitle string)
 }
 
+// clockSample captures a single wall-clock and monotonic offset reading.
+// Separating the two fields keeps production on a single time.Now() call while enabling
+// deterministic tests for OS sleep (wall advances, mono pauses) and NTP backward steps.
+type clockSample struct {
+	wall time.Time
+	mono time.Duration
+}
+
 // Engine implements a drift-free Pomodoro state machine driven by wall/monotonic deadlines.
 type Engine struct {
 	mu      sync.Mutex
 	cfg     Config
-	nowFn   func() time.Time
+	clockFn func() clockSample
 	cb      Callbacks
 	stopCh  chan struct{}
 	stopped bool
@@ -80,24 +88,37 @@ type Engine struct {
 	plannedSec      int64
 	remainingSec    int64
 	startedAtMs     int64
-	deadline        time.Time
+	runStartedAt    clockSample
+	runBaseSec      int64
 	completedCycles int
 }
 
 // NewEngine creates an idle Pomodoro engine with the supplied config, clock, and callbacks.
 func NewEngine(cfg Config, nowFn func() time.Time, cb Callbacks) *Engine {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	var (
+		originOnce sync.Once
+		origin     time.Time
+	)
+	return newEngineWithClock(cfg, func() clockSample {
+		t := nowFn()
+		originOnce.Do(func() { origin = t })
+		return clockSample{wall: t.Round(0), mono: t.Sub(origin)}
+	}, cb)
+}
+
+func newEngineWithClock(cfg Config, clockFn func() clockSample, cb Callbacks) *Engine {
 	if cfg.FocusSec <= 0 {
 		cfg = DefaultConfig()
 	}
 	if cfg.LongBreakEvery <= 0 {
 		cfg.LongBreakEvery = 4
 	}
-	if nowFn == nil {
-		nowFn = time.Now
-	}
 	return &Engine{
 		cfg:          cfg,
-		nowFn:        nowFn,
+		clockFn:      clockFn,
 		cb:           cb,
 		stopCh:       make(chan struct{}),
 		phase:        PhaseFocus,
@@ -135,7 +156,7 @@ func (e *Engine) Close() {
 func (e *Engine) Snapshot() Snapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.snapshotLocked(e.nowFn())
+	return e.snapshotLocked(e.clockFn())
 }
 
 // StartFocus starts a focus countdown, optionally linked to a task.
@@ -145,15 +166,16 @@ func (e *Engine) StartFocus(taskID, taskTitle string, durationMin int) Snapshot 
 	if durationMin > 0 && durationMin <= 180 {
 		sec = int64(durationMin) * 60
 	}
-	now := e.nowFn()
+	now := e.clockFn()
 	e.phase = PhaseFocus
 	e.state = StateRunning
 	e.taskID = taskID
 	e.taskTitle = taskTitle
 	e.plannedSec = sec
 	e.remainingSec = sec
-	e.startedAtMs = now.UnixMilli()
-	e.deadline = now.Add(time.Duration(sec) * time.Second)
+	e.startedAtMs = now.wall.UnixMilli()
+	e.runStartedAt = now
+	e.runBaseSec = sec
 	snap := e.snapshotLocked(now)
 	e.mu.Unlock()
 
@@ -164,7 +186,7 @@ func (e *Engine) StartFocus(taskID, taskTitle string, durationMin int) Snapshot 
 // StartBreak starts a short or long break countdown.
 func (e *Engine) StartBreak(longBreak bool) Snapshot {
 	e.mu.Lock()
-	now := e.nowFn()
+	now := e.clockFn()
 	if longBreak {
 		e.phase = PhaseLongBreak
 		e.plannedSec = e.cfg.LongBreakSec
@@ -174,8 +196,9 @@ func (e *Engine) StartBreak(longBreak bool) Snapshot {
 	}
 	e.state = StateRunning
 	e.remainingSec = e.plannedSec
-	e.startedAtMs = now.UnixMilli()
-	e.deadline = now.Add(time.Duration(e.plannedSec) * time.Second)
+	e.startedAtMs = now.wall.UnixMilli()
+	e.runStartedAt = now
+	e.runBaseSec = e.plannedSec
 	snap := e.snapshotLocked(now)
 	e.mu.Unlock()
 
@@ -184,16 +207,30 @@ func (e *Engine) StartBreak(longBreak bool) Snapshot {
 }
 
 // Pause freezes the active countdown while preserving remaining seconds.
+// If the active phase has already reached its deadline, Pause completes it cleanly
+// instead of freezing at 00:00.
 func (e *Engine) Pause() Snapshot {
+	var (
+		completedPhase Phase
+		completedTitle string
+		record         *domain.FocusSession
+	)
+
 	e.mu.Lock()
-	now := e.nowFn()
+	now := e.clockFn()
 	if e.state == StateRunning {
-		e.remainingSec = remainingSeconds(e.deadline, now)
-		e.state = StatePaused
+		rem := e.runningRemainingLocked(now)
+		if rem <= 0 {
+			completedPhase, completedTitle, record = e.completeLocked(now)
+		} else {
+			e.remainingSec = rem
+			e.state = StatePaused
+		}
 	}
 	snap := e.snapshotLocked(now)
 	e.mu.Unlock()
 
+	e.emitCompletion(completedPhase, completedTitle, record)
 	e.emitChange(snap)
 	return snap
 }
@@ -201,10 +238,11 @@ func (e *Engine) Pause() Snapshot {
 // Resume restarts a paused countdown from its frozen remaining seconds.
 func (e *Engine) Resume() Snapshot {
 	e.mu.Lock()
-	now := e.nowFn()
+	now := e.clockFn()
 	if e.state == StatePaused && e.remainingSec > 0 {
 		e.state = StateRunning
-		e.deadline = now.Add(time.Duration(e.remainingSec) * time.Second)
+		e.runStartedAt = now
+		e.runBaseSec = e.remainingSec
 	}
 	snap := e.snapshotLocked(now)
 	e.mu.Unlock()
@@ -218,11 +256,11 @@ func (e *Engine) Stop() Snapshot {
 	var record *domain.FocusSession
 
 	e.mu.Lock()
-	now := e.nowFn()
+	now := e.clockFn()
 	if e.state != StateIdle {
 		rem := e.remainingSec
 		if e.state == StateRunning {
-			rem = remainingSeconds(e.deadline, now)
+			rem = e.runningRemainingLocked(now)
 		}
 		elapsed := max(e.plannedSec-rem, 0)
 		if e.phase == PhaseFocus && elapsed >= 60 {
@@ -237,7 +275,7 @@ func (e *Engine) Stop() Snapshot {
 				PlannedSec:  e.plannedSec,
 				ActualSec:   elapsed,
 				StartedAtMs: e.startedAtMs,
-				EndedAtMs:   now.UnixMilli(),
+				EndedAtMs:   max(now.wall.UnixMilli(), e.startedAtMs),
 				Status:      domain.FocusStatusAborted,
 			}
 		}
@@ -246,6 +284,7 @@ func (e *Engine) Stop() Snapshot {
 	e.state = StateIdle
 	e.plannedSec = e.cfg.FocusSec
 	e.remainingSec = e.cfg.FocusSec
+	e.runBaseSec = 0
 	snap := e.snapshotLocked(now)
 	e.mu.Unlock()
 
@@ -267,41 +306,11 @@ func (e *Engine) Tick() Snapshot {
 	)
 
 	e.mu.Lock()
-	now := e.nowFn()
+	now := e.clockFn()
 	if e.state == StateRunning {
-		rem := remainingSeconds(e.deadline, now)
+		rem := e.runningRemainingLocked(now)
 		if rem <= 0 {
-			completedPhase = e.phase
-			completedTitle = e.taskTitle
-			if e.phase == PhaseFocus {
-				var tid *string
-				if e.taskID != "" {
-					id := e.taskID
-					tid = &id
-				}
-				record = &domain.FocusSession{
-					TaskID:      tid,
-					Mode:        domain.FocusModePomodoro,
-					PlannedSec:  e.plannedSec,
-					ActualSec:   e.plannedSec,
-					StartedAtMs: e.startedAtMs,
-					EndedAtMs:   now.UnixMilli(),
-					Status:      domain.FocusStatusCompleted,
-				}
-				e.completedCycles++
-				if e.completedCycles%e.cfg.LongBreakEvery == 0 {
-					e.phase = PhaseLongBreak
-					e.plannedSec = e.cfg.LongBreakSec
-				} else {
-					e.phase = PhaseShortBreak
-					e.plannedSec = e.cfg.ShortBreakSec
-				}
-			} else {
-				e.phase = PhaseFocus
-				e.plannedSec = e.cfg.FocusSec
-			}
-			e.state = StateIdle
-			e.remainingSec = e.plannedSec
+			completedPhase, completedTitle, record = e.completeLocked(now)
 			changed = true
 		} else if rem != e.remainingSec {
 			e.remainingSec = rem
@@ -311,22 +320,67 @@ func (e *Engine) Tick() Snapshot {
 	snap = e.snapshotLocked(now)
 	e.mu.Unlock()
 
-	if record != nil && e.cb.OnRecord != nil {
-		e.cb.OnRecord(*record)
-	}
-	if completedPhase != "" && e.cb.OnComplete != nil {
-		e.cb.OnComplete(completedPhase, completedTitle)
-	}
+	e.emitCompletion(completedPhase, completedTitle, record)
 	if changed {
 		e.emitChange(snap)
 	}
 	return snap
 }
 
-func (e *Engine) snapshotLocked(now time.Time) Snapshot {
+func (e *Engine) completeLocked(now clockSample) (Phase, string, *domain.FocusSession) {
+	completedPhase := e.phase
+	completedTitle := e.taskTitle
+	var record *domain.FocusSession
+	if e.phase == PhaseFocus {
+		var tid *string
+		if e.taskID != "" {
+			id := e.taskID
+			tid = &id
+		}
+		record = &domain.FocusSession{
+			TaskID:      tid,
+			Mode:        domain.FocusModePomodoro,
+			PlannedSec:  e.plannedSec,
+			ActualSec:   e.plannedSec,
+			StartedAtMs: e.startedAtMs,
+			EndedAtMs:   max(now.wall.UnixMilli(), e.startedAtMs),
+			Status:      domain.FocusStatusCompleted,
+		}
+		e.completedCycles++
+		if e.completedCycles%e.cfg.LongBreakEvery == 0 {
+			e.phase = PhaseLongBreak
+			e.plannedSec = e.cfg.LongBreakSec
+		} else {
+			e.phase = PhaseShortBreak
+			e.plannedSec = e.cfg.ShortBreakSec
+		}
+	} else {
+		e.phase = PhaseFocus
+		e.plannedSec = e.cfg.FocusSec
+	}
+	e.state = StateIdle
+	e.remainingSec = e.plannedSec
+	e.runBaseSec = 0
+	return completedPhase, completedTitle, record
+}
+
+func (e *Engine) emitCompletion(completedPhase Phase, completedTitle string, record *domain.FocusSession) {
+	if record != nil && e.cb.OnRecord != nil {
+		e.cb.OnRecord(*record)
+	}
+	if completedPhase != "" && e.cb.OnComplete != nil {
+		e.cb.OnComplete(completedPhase, completedTitle)
+	}
+}
+
+func (e *Engine) runningRemainingLocked(now clockSample) int64 {
+	return min(remainingSeconds(e.runStartedAt, e.runBaseSec, now), e.remainingSec)
+}
+
+func (e *Engine) snapshotLocked(now clockSample) Snapshot {
 	rem := e.remainingSec
 	if e.state == StateRunning {
-		rem = remainingSeconds(e.deadline, now)
+		rem = e.runningRemainingLocked(now)
 	}
 	return Snapshot{
 		Phase:           e.phase,
@@ -346,12 +400,28 @@ func (e *Engine) emitChange(snap Snapshot) {
 	}
 }
 
-func remainingSeconds(deadline, now time.Time) int64 {
-	diff := deadline.Sub(now).Seconds()
-	if diff <= 0 {
+// effectiveElapsed returns the larger of monotonic and wall-clock elapsed duration (clamped >= 0).
+// Wall-clock elapsed advances across OS sleep when Go's monotonic clock pauses, while monotonic
+// elapsed guards against backward NTP wall-clock steps.
+func effectiveElapsed(start, now clockSample) time.Duration {
+	mono := now.mono - start.mono
+	wall := now.wall.Sub(start.wall)
+	elapsed := max(mono, wall)
+	if elapsed < 0 {
 		return 0
 	}
-	return int64(math.Ceil(diff))
+	return elapsed
+}
+
+func remainingSeconds(runStartedAt clockSample, runBaseSec int64, now clockSample) int64 {
+	if runBaseSec <= 0 {
+		return 0
+	}
+	rem := time.Duration(runBaseSec)*time.Second - effectiveElapsed(runStartedAt, now)
+	if rem <= 0 {
+		return 0
+	}
+	return int64(math.Ceil(rem.Seconds()))
 }
 
 func formatTrayText(state State, remSec int64) string {
