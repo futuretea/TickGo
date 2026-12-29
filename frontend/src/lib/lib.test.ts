@@ -1,13 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   dateInputToMs,
+  dateTimeLocalToMs,
   endOfDayMs,
   formatClock,
   formatDueBadge,
   formatFocusMinutes,
   formatSyncTimestamp,
   msToDateInput,
+  msToDateTimeLocal,
+  parseLocalDateParts,
 } from "./date";
+import { buildTimeBlockPatch } from "./timeBlock";
 import { formatSyncError, formatUserError } from "./errors";
 import { preventIMEFormSubmit } from "./keyboard";
 import { runWithMyGoChannel } from "./mygoChannel";
@@ -85,11 +89,80 @@ describe("lib helpers", () => {
     expect(nextYearBadge?.text).toContain("2027");
   });
 
-  test("dateInputToMs and msToDateInput round-trip local calendar dates", () => {
+  test("parseLocalDateParts, dateInputToMs, dateTimeLocalToMs, and ms formatters validate bounds and 4-digit years", () => {
+    expect(parseLocalDateParts(" 1970-01-01 ")).toEqual({ year: 1970, month: 1, day: 1 });
+    expect(parseLocalDateParts("2024-02-29")).toEqual({ year: 2024, month: 2, day: 29 });
+    expect(parseLocalDateParts("9999-12-31")).toEqual({ year: 9999, month: 12, day: 31 });
+    for (const bad of [
+      "",
+      "0002-12-28",
+      "0000-12-28",
+      "1969-12-31",
+      "10000-01-01",
+      "2026-02-29",
+      "2026-02-31",
+      "2026-04-31",
+      "2026-13-01",
+      "2026-00-10",
+      "2026-1-5",
+    ]) {
+      expect(parseLocalDateParts(bad)).toBeNull();
+      expect(dateInputToMs(bad)).toBeUndefined();
+    }
+
     const ms = dateInputToMs("2026-08-21");
     expect(ms).toBeDefined();
     expect(msToDateInput(ms)).toBe("2026-08-21");
-    expect(dateInputToMs("")).toBeUndefined();
+    const epochDay = dateInputToMs("1970-01-01");
+    expect(epochDay).toBeDefined();
+    expect((epochDay ?? 0) > 0).toBe(true);
+
+    const dtMs = dateTimeLocalToMs("2026-12-28T09:30");
+    expect(dtMs).toBe(new Date(2026, 11, 28, 9, 30, 0, 0).getTime());
+    expect(msToDateTimeLocal(dtMs)).toBe("2026-12-28T09:30");
+    expect(dateTimeLocalToMs("2026-12-28T09:30:45.5")).toBe(new Date(2026, 11, 28, 9, 30, 45, 500).getTime());
+    expect(dateTimeLocalToMs("2026-12-28T09:30:45.05")).toBe(new Date(2026, 11, 28, 9, 30, 45, 50).getTime());
+    for (const badDt of [
+      "",
+      "0002-12-28T09:00",
+      "1969-12-31T23:59",
+      "10000-01-01T00:00",
+      "2026-02-31T09:00",
+      "2026-12-28T24:00",
+      "2026-12-28T09:60",
+      "2026-12-28T09:30:60",
+      "2026-12-28",
+    ]) {
+      expect(dateTimeLocalToMs(badDt)).toBeUndefined();
+    }
+
+    // 4-digit year padding prevents blanked inputs if legacy rows hold pre-1000 years; out-of-range/invalid returns "".
+    const year2 = new Date(2000, 11, 28, 9, 5, 0, 0);
+    year2.setFullYear(2);
+    expect(msToDateInput(year2.getTime())).toBe("0002-12-28");
+    expect(msToDateTimeLocal(year2.getTime())).toBe("0002-12-28T09:05");
+
+    const year0 = new Date(2000, 0, 1, 0, 0, 0, 0);
+    year0.setFullYear(0);
+    expect(msToDateInput(year0.getTime())).toBe("");
+    expect(msToDateTimeLocal(year0.getTime())).toBe("");
+    expect(msToDateInput(Date.UTC(10000, 0, 2))).toBe("");
+    expect(msToDateTimeLocal(Date.UTC(10000, 0, 2))).toBe("");
+    expect(msToDateInput(Number.NaN)).toBe("");
+    expect(msToDateTimeLocal(Number.POSITIVE_INFINITY)).toBe("");
+
+    // buildTimeBlockPatch rejects pre-1970/rollover dates and enforces positive startAtMs matching Go ValidateTimeBlock.
+    expect(buildTimeBlockPatch("0002-12-28", 9, 0, 60)).toBeNull();
+    expect(buildTimeBlockPatch("1969-12-31", 9, 0, 60)).toBeNull();
+    expect(buildTimeBlockPatch("2026-02-31", 9, 0, 60)).toBeNull();
+    const epoch1970Midnight = new Date(1970, 0, 1, 0, 0, 0, 0).getTime();
+    if (epoch1970Midnight <= 0) {
+      expect(buildTimeBlockPatch("1970-01-01", 0, 0, 60)).toBeNull();
+      expect(dateTimeLocalToMs("1970-01-01T00:00")).toBeUndefined();
+    }
+    const valid1970 = buildTimeBlockPatch("1970-01-02", 0, 0, 60);
+    expect(valid1970).not.toBeNull();
+    expect((valid1970!.startAtMs ?? 0) > 0).toBe(true);
   });
 
   test("recurrence parse/encode/format clamps interval and preserves weekdays and untilMs", () => {

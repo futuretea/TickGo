@@ -1,7 +1,12 @@
 import { describe, expect, mock, test } from "bun:test";
-import { fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import type { TaskDetail, TaskUpdateInput } from "../../generated/mygo";
-import { ScheduleRecurrenceSection } from "./ScheduleRecurrenceSection";
+import { classifyTemporalChange } from "../../hooks/useBufferedTemporalInput";
+import {
+  buildDetailTimeBlockPatch,
+  buildDueDateChangePatch,
+  ScheduleRecurrenceSection,
+} from "./ScheduleRecurrenceSection";
 
 function makeDetail(overrides: Partial<TaskDetail> = {}): TaskDetail {
   return {
@@ -105,5 +110,196 @@ describe("ScheduleRecurrenceSection time block editing", () => {
     const inboxDetail = makeDetail({ dueAtMs: undefined, dueAllDay: false, startAtMs: undefined, durationMin: 0 });
     const view = render(<ScheduleRecurrenceSection detail={inboxDetail} onUpdateTask={async () => true} />);
     expect(view.getByText(/先选择开始时间/)).toBeTruthy();
+  });
+
+  test("buffers partial year typing without 1902 corruption or time-block wipe and reverts on blur", async () => {
+    const onUpdate = mock(async (_id: string, _patch: TaskUpdateInput) => true);
+    const startMs = new Date(2026, 11, 28, 10, 30, 0, 0).getTime();
+    const detail = makeDetail({
+      startAtMs: startMs,
+      durationMin: 60,
+      dueAtMs: startMs + 60 * 60_000,
+      dueAllDay: false,
+      remindAtMs: new Date(2026, 11, 28, 9, 0, 0, 0).getTime(),
+    });
+    const view = render(<ScheduleRecurrenceSection detail={detail} onUpdateTask={onUpdate} />);
+
+    const dueInput = view.getByLabelText("截止日期") as HTMLInputElement;
+    expect(dueInput.min).toBe("1970-01-01");
+    expect(dueInput.max).toBe("9999-12-31");
+
+    // Typing '2' -> '0' -> '2' emits intermediate years < 1970; MUST NOT commit 1902 or wipe time block.
+    fireEvent.change(dueInput, { target: { value: "0002-12-28" } });
+    expect(dueInput.value).toBe("0002-12-28");
+    fireEvent.change(dueInput, { target: { value: "0020-12-28" } });
+    expect(dueInput.value).toBe("0020-12-28");
+    fireEvent.change(dueInput, { target: { value: "0202-12-28" } });
+    expect(dueInput.value).toBe("0202-12-28");
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    // Debounced notes/updatedAtMs prop churn MUST NOT clobber an open year draft.
+    view.rerender(<ScheduleRecurrenceSection detail={{ ...detail, notes: "草稿更新", updatedAtMs: 9999 }} onUpdateTask={onUpdate} />);
+    expect(dueInput.value).toBe("0202-12-28");
+
+    // Abandoning partial draft on blur reverts cleanly back to persisted date without saving.
+    fireEvent.blur(dueInput);
+    expect(dueInput.value).toBe("2026-12-28");
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    // Completing valid 4-digit year '2027' commits immediately without blur and preserves 10:30 + 60m time block.
+    fireEvent.change(dueInput, { target: { value: "0002-12-28" } });
+    await act(async () => {
+      fireEvent.change(dueInput, { target: { value: "2027-12-28" } });
+      await Promise.resolve();
+    });
+    const wantStart = new Date(2027, 11, 28, 10, 30, 0, 0).getTime();
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onUpdate).toHaveBeenCalledWith("task-1", {
+      startAtMs: wantStart,
+      durationMin: 60,
+      dueAtMs: wantStart + 60 * 60_000,
+      dueAllDay: false,
+    });
+
+    // RemindField rejects partial year '0002-12-28T09:00' without persisting Year-2 AD and commits valid 2027.
+    onUpdate.mockClear();
+    const remindInput = view.getByLabelText("本地提醒时间") as HTMLInputElement;
+    expect(remindInput.min).toBe("1970-01-01T00:00");
+    expect(remindInput.max).toBe("9999-12-31T23:59");
+    fireEvent.change(remindInput, { target: { value: "0002-12-28T09:00" } });
+    expect(remindInput.value).toBe("0002-12-28T09:00");
+    expect(onUpdate).not.toHaveBeenCalled();
+    fireEvent.blur(remindInput);
+    expect(remindInput.value).toBe("2026-12-28T09:00");
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.change(remindInput, { target: { value: "2027-12-28T09:00" } });
+      await Promise.resolve();
+    });
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onUpdate).toHaveBeenCalledWith("task-1", {
+      remindAtMs: new Date(2027, 11, 28, 9, 0, 0, 0).getTime(),
+    });
+  });
+
+  test("guards single-segment badInput Backspace across due, remind, and time-block inputs while allowing explicit clear", async () => {
+    const onUpdate = mock(async (_id: string, _patch: TaskUpdateInput) => true);
+    const startMs = new Date(2026, 11, 28, 10, 30, 0, 0).getTime();
+    const detail = makeDetail({
+      startAtMs: startMs,
+      durationMin: 60,
+      dueAtMs: startMs + 60 * 60_000,
+      dueAllDay: false,
+      remindAtMs: new Date(2026, 11, 28, 9, 0, 0, 0).getTime(),
+    });
+    const view = render(<ScheduleRecurrenceSection detail={detail} onUpdateTask={onUpdate} />);
+
+    const setBadInput = (el: HTMLInputElement, badInput: boolean) => {
+      Object.defineProperty(el, "validity", {
+        configurable: true,
+        value: { badInput },
+      });
+    };
+
+    const dueInput = view.getByLabelText("截止日期") as HTMLInputElement;
+    const remindInput = view.getByLabelText("本地提醒时间") as HTMLInputElement;
+    const timeInput = view.getByLabelText("时间块开始时间") as HTMLInputElement;
+
+    // Single-segment Backspace (value="", validity.badInput=true) MUST NOT clear persisted fields.
+    for (const [el, committed] of [
+      [dueInput, "2026-12-28"],
+      [remindInput, "2026-12-28T09:00"],
+      [timeInput, "10:30"],
+    ] as const) {
+      setBadInput(el, true);
+      fireEvent.change(el, { target: { value: "" } });
+      expect(el.value).toBe("");
+      expect(onUpdate).not.toHaveBeenCalled();
+
+      // Blurring while badInput=true resets DOM value back to persisted value without firing any update.
+      fireEvent.blur(el);
+      expect(el.value).toBe(committed);
+      setBadInput(el, false);
+    }
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    // Pure patch builders reject malformed times and invalid dates without falling through to all-day or clearDue.
+    expect(buildDetailTimeBlockPatch("2026-12-28", "10:", 60)).toBeNull();
+    expect(buildDetailTimeBlockPatch("2026-12-28", "25:00", 60)).toBeNull();
+    expect(buildDueDateChangePatch(detail, "0002-12-28")).toBeNull();
+    expect(buildDueDateChangePatch(makeDetail(), "0002-12-28")).toBeNull();
+    expect(buildDueDateChangePatch(makeDetail(), "2026-02-31")).toBeNull();
+
+    // Explicit native Clear (value="", validity.badInput=false) clears cleanly on all three inputs.
+    await act(async () => {
+      fireEvent.change(dueInput, { target: { value: "" } });
+      fireEvent.change(remindInput, { target: { value: "" } });
+      fireEvent.change(timeInput, { target: { value: "" } });
+      await Promise.resolve();
+    });
+    expect(onUpdate).toHaveBeenCalledWith("task-1", { clearDue: true });
+    expect(onUpdate).toHaveBeenCalledWith("task-1", { clearRemind: true });
+    expect(onUpdate).toHaveBeenCalledWith("task-1", {
+      clearTimeBlock: true,
+      dueAtMs: new Date(2026, 11, 28, 23, 59, 59, 999).getTime(),
+      dueAllDay: true,
+    });
+  });
+
+  test("prevents cross-task draft bleed, preserves failed draft until blur, and reverts blur-while-in-flight failures", async () => {
+    // 1. Direct classifier unit coverage across all 5 states.
+    const isValid = (s: string) => s === "2027-01-01";
+    expect(classifyTemporalChange("", true, "2026-12-28", false, isValid)).toBe("draft_empty");
+    expect(classifyTemporalChange("", false, "", false, isValid)).toBe("noop_reset");
+    expect(classifyTemporalChange("", false, "", true, isValid)).toBe("commit_clear");
+    expect(classifyTemporalChange("", false, "2026-12-28", false, isValid)).toBe("commit_clear");
+    expect(classifyTemporalChange("0002-12-28", false, "2026-12-28", false, isValid)).toBe("draft_invalid");
+    expect(classifyTemporalChange("2027-01-01", false, "2027-01-01", false, isValid)).toBe("noop_reset");
+    expect(classifyTemporalChange("2027-01-01", false, "2027-01-01", true, isValid)).toBe("commit_valid");
+    expect(classifyTemporalChange("2027-01-01", false, "2026-12-28", false, isValid)).toBe("commit_valid");
+
+    // 2. Switching Task A -> Task B -> Task A never resurrects Task A's abandoned partial draft.
+    const taskA = makeDetail({ id: "task-a", dueAtMs: new Date(2026, 11, 28, 23, 59, 59, 999).getTime() });
+    const taskB = makeDetail({ id: "task-b", dueAtMs: new Date(2026, 11, 29, 23, 59, 59, 999).getTime() });
+    let resolveCommit!: (ok: boolean) => void;
+    const onUpdate = mock(
+      (_id: string, _patch: TaskUpdateInput) =>
+        new Promise<boolean>((resolve) => {
+          resolveCommit = resolve;
+        })
+    );
+
+    const view = render(<ScheduleRecurrenceSection detail={taskA} onUpdateTask={onUpdate} />);
+    const dueInput = view.getByLabelText("截止日期") as HTMLInputElement;
+    fireEvent.change(dueInput, { target: { value: "0002-12-28" } });
+    expect(dueInput.value).toBe("0002-12-28");
+
+    view.rerender(<ScheduleRecurrenceSection detail={taskB} onUpdateTask={onUpdate} />);
+    expect(dueInput.value).toBe("2026-12-29");
+    view.rerender(<ScheduleRecurrenceSection detail={taskA} onUpdateTask={onUpdate} />);
+    expect(dueInput.value).toBe("2026-12-28");
+
+    // 3. Failed write while focused keeps draft until blur; blurring reverts to persisted value.
+    fireEvent.change(dueInput, { target: { value: "2027-01-05" } });
+    expect(dueInput.value).toBe("2027-01-05");
+    await act(async () => {
+      resolveCommit(false);
+      await Promise.resolve();
+    });
+    expect(dueInput.value).toBe("2027-01-05");
+    fireEvent.blur(dueInput);
+    expect(dueInput.value).toBe("2026-12-28");
+
+    // 4. Blurring while in flight and then failing reverts cleanly to persisted value instead of sticking.
+    fireEvent.change(dueInput, { target: { value: "2027-01-06" } });
+    expect(dueInput.value).toBe("2027-01-06");
+    fireEvent.blur(dueInput);
+    expect(dueInput.value).toBe("2027-01-06");
+    await act(async () => {
+      resolveCommit(false);
+      await Promise.resolve();
+    });
+    expect(dueInput.value).toBe("2026-12-28");
   });
 });

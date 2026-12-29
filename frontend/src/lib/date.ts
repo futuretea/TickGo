@@ -1,3 +1,15 @@
+export const MIN_VALID_YEAR = 1970;
+export const MAX_VALID_YEAR = 9999;
+
+export interface LocalDateParts {
+  year: number;
+  month: number;
+  day: number;
+}
+
+const DATE_INPUT_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DATETIME_LOCAL_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+
 export function localTimezone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -12,25 +24,61 @@ export function endOfDayMs(addDays = 0, now: Date = new Date()): number {
   return d.getTime();
 }
 
+/** Strictly parses YYYY-MM-DD within [MIN_VALID_YEAR, MAX_VALID_YEAR] without calendar rollover or 2-digit year coercion. */
+export function parseLocalDateParts(val: string): LocalDateParts | null {
+  const m = DATE_INPUT_RE.exec(val.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < MIN_VALID_YEAR || year > MAX_VALID_YEAR || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const d = new Date(year, month - 1, day, 12, 0, 0, 0);
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+    return null;
+  }
+  return { year, month, day };
+}
+
 export function dateInputToMs(val: string): number | undefined {
-  if (!val) return undefined;
-  const [y, m, d] = val.split("-").map(Number);
-  if (!y || !m || !d) return undefined;
-  return new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+  const parts = parseLocalDateParts(val);
+  if (!parts) return undefined;
+  const ms = new Date(parts.year, parts.month - 1, parts.day, 23, 59, 59, 999).getTime();
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+}
+
+/** Strictly parses YYYY-MM-DDTHH:mm(:ss(.SSS)) local datetime strings into positive epoch ms. */
+export function dateTimeLocalToMs(val: string): number | undefined {
+  const m = DATETIME_LOCAL_RE.exec(val.trim());
+  if (!m) return undefined;
+  const parts = parseLocalDateParts(`${m[1]}-${m[2]}-${m[3]}`);
+  if (!parts) return undefined;
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = m[6] ? Number(m[6]) : 0;
+  const millis = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
+  if (hour > 23 || minute > 59 || second > 59) return undefined;
+  const ms = new Date(parts.year, parts.month - 1, parts.day, hour, minute, second, millis).getTime();
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined;
 }
 
 export function msToDateInput(ms?: number): string {
-  if (!ms) return "";
+  if (!ms || !Number.isFinite(ms)) return "";
   const d = new Date(ms);
+  const year = d.getFullYear();
+  if (!Number.isFinite(year) || year < 1 || year > MAX_VALID_YEAR) return "";
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `${String(year).padStart(4, "0")}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 export function msToDateTimeLocal(ms?: number): string {
-  if (!ms) return "";
+  if (!ms || !Number.isFinite(ms)) return "";
   const d = new Date(ms);
+  const year = d.getFullYear();
+  if (!Number.isFinite(year) || year < 1 || year > MAX_VALID_YEAR) return "";
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${String(year).padStart(4, "0")}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function formatDueBadge(

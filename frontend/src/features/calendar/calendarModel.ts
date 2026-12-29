@@ -1,5 +1,5 @@
 import type { TaskUpdateInput, TaskView } from "../../generated/mygo";
-import { dateInputToMs } from "../../lib/date";
+import { dateInputToMs, parseLocalDateParts } from "../../lib/date";
 import { buildTimeBlockPatch, getTaskScheduleDateKey, hasTimeBlock } from "./timeBlockModel";
 
 export interface CalendarCell {
@@ -18,25 +18,16 @@ export interface CalendarTaskBuckets {
 
 export const WEEKDAY_HEADERS = ["一", "二", "三", "四", "五", "六", "日"] as const;
 
-const DATE_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-
 export function toDateKey(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `${String(d.getFullYear()).padStart(4, "0")}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 /** Parses YYYY-MM-DD into local midday (12:00) so day stepping is immune to DST shifts. */
 export function parseDateKey(key: string): Date | null {
-  const match = DATE_KEY_RE.exec(key.trim());
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const d = new Date(year, month - 1, day, 12, 0, 0, 0);
-  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
-    return null;
-  }
-  return d;
+  const parts = parseLocalDateParts(key);
+  if (!parts) return null;
+  return new Date(parts.year, parts.month - 1, parts.day, 12, 0, 0, 0);
 }
 
 function makeCell(d: Date, currentMonth: number, todayKey: string): CalendarCell {
@@ -164,6 +155,7 @@ export function buildReschedulePatch(
       orig.getSeconds(),
       orig.getMilliseconds()
     ).getTime();
+    if (!Number.isFinite(nextMs) || nextMs <= 0) return null;
     return { dueAtMs: nextMs, dueAllDay: false };
   }
 

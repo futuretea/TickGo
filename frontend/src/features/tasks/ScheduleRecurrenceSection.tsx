@@ -2,9 +2,11 @@ import { useEffect, useId, useState } from "react";
 import type { TaskDetail, TaskUpdateInput } from "../../generated/mygo";
 import { ClockIcon, RepeatIcon } from "../../components/Icons";
 import { SlidingPill } from "../../components/SlidingIndicator";
+import { useBufferedTemporalInput } from "../../hooks/useBufferedTemporalInput";
 import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import {
   dateInputToMs,
+  dateTimeLocalToMs,
   endOfDayMs,
   msToDateInput,
   msToDateTimeLocal,
@@ -38,9 +40,20 @@ const QUICK_DATES = [
 function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
   const dueDateId = useId();
   const activeBlock = hasTimeBlock(detail);
-  const activeDateStr = msToDateInput(activeBlock ? detail.startAtMs : detail.dueAtMs);
+  const sourceMs = activeBlock ? detail.startAtMs : detail.dueAtMs;
+  const activeDateStr = msToDateInput(sourceMs);
   const activeQuick = QUICK_DATES.find((btn) => activeDateStr === msToDateInput(endOfDayMs(btn.offset)))?.label ?? null;
   const slider = useSlidingIndicator(activeQuick, detail.id);
+  const dueInput = useBufferedTemporalInput({
+    committedValue: activeDateStr,
+    syncKey: `${detail.id}:${sourceMs ?? ""}`,
+    isValid: (raw) => buildDueDateChangePatch(detail, raw) !== null,
+    onCommit: (raw) => {
+      if (!raw) return onUpdateTask(detail.id, { clearDue: true });
+      const patch = buildDueDateChangePatch(detail, raw);
+      return patch ? onUpdateTask(detail.id, patch) : false;
+    },
+  });
 
   return (
     <div className="space-y-1.5">
@@ -49,7 +62,14 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
           截止日期
         </label>
         {(detail.dueAtMs || activeBlock) && (
-          <button type="button" onClick={() => void onUpdateTask(detail.id, { clearDue: true })} className="tg-pressable min-h-10 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] lg:min-h-8 lg:px-2">
+          <button
+            type="button"
+            onClick={() => {
+              dueInput.reset();
+              void onUpdateTask(detail.id, { clearDue: true });
+            }}
+            className="tg-pressable min-h-10 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] lg:min-h-8 lg:px-2"
+          >
             清除
           </button>
         )}
@@ -66,8 +86,10 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
                 data-segment-key={btn.label}
                 aria-pressed={selected}
                 onClick={() => {
+                  dueInput.reset();
                   const targetKey = msToDateInput(endOfDayMs(btn.offset));
-                  void onUpdateTask(detail.id, buildDueDateChangePatch(detail, targetKey));
+                  const patch = buildDueDateChangePatch(detail, targetKey);
+                  if (patch) void onUpdateTask(detail.id, patch);
                 }}
                 className={`relative z-10 min-h-10 rounded-md px-3 py-1 text-xs font-medium transition-colors duration-[var(--duration-fast)] lg:min-h-8 lg:px-2.5 ${
                   selected
@@ -84,10 +106,11 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
           id={dueDateId}
           type="date"
           name="dueDate"
-          value={activeDateStr}
-          onChange={(e) => {
-            void onUpdateTask(detail.id, e.target.value ? buildDueDateChangePatch(detail, e.target.value) : { clearDue: true });
-          }}
+          min="1970-01-01"
+          max="9999-12-31"
+          value={dueInput.value}
+          onChange={dueInput.onChange}
+          onBlur={dueInput.onBlur}
           className="tg-input min-h-10 min-w-0 flex-1 rounded-lg px-2 py-1 text-xs tabular-nums lg:min-h-9"
         />
       </div>
@@ -97,6 +120,17 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
 
 function RemindField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
   const remindId = useId();
+  const remindInput = useBufferedTemporalInput({
+    committedValue: msToDateTimeLocal(detail.remindAtMs),
+    syncKey: `${detail.id}:${detail.remindAtMs ?? ""}`,
+    isValid: (raw) => dateTimeLocalToMs(raw) !== undefined,
+    onCommit: (raw) => {
+      if (!raw) return onUpdateTask(detail.id, { clearRemind: true });
+      const ms = dateTimeLocalToMs(raw);
+      return ms !== undefined ? onUpdateTask(detail.id, { remindAtMs: ms }) : false;
+    },
+  });
+
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
@@ -104,7 +138,14 @@ function RemindField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
           本地提醒时间
         </label>
         {detail.remindAtMs && (
-          <button type="button" onClick={() => void onUpdateTask(detail.id, { clearRemind: true })} className="min-h-10 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] lg:min-h-8 lg:px-2">
+          <button
+            type="button"
+            onClick={() => {
+              remindInput.reset();
+              void onUpdateTask(detail.id, { clearRemind: true });
+            }}
+            className="min-h-10 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] lg:min-h-8 lg:px-2"
+          >
             清除
           </button>
         )}
@@ -113,15 +154,11 @@ function RemindField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
         id={remindId}
         type="datetime-local"
         name="remindAt"
-        value={msToDateTimeLocal(detail.remindAtMs)}
-        onChange={(e) => {
-          if (!e.target.value) {
-            void onUpdateTask(detail.id, { clearRemind: true });
-            return;
-          }
-          const ms = new Date(e.target.value).getTime();
-          if (!Number.isNaN(ms)) void onUpdateTask(detail.id, { remindAtMs: ms });
-        }}
+        min="1970-01-01T00:00"
+        max="9999-12-31T23:59"
+        value={remindInput.value}
+        onChange={remindInput.onChange}
+        onBlur={remindInput.onBlur}
         className="tg-input min-h-10 w-full rounded-lg px-2.5 py-1.5 text-xs tabular-nums lg:min-h-9"
       />
     </div>
@@ -216,26 +253,40 @@ function RecurrenceField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProp
   );
 }
 
-function buildDetailTimeBlockPatch(dateKey: string, timeStr: string, durationMin: number): TaskUpdateInput | null {
-  const [hStr, mStr] = timeStr.split(":");
-  const h = Number(hStr);
-  const m = Number(mStr);
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
-  return buildTimeBlockPatch(dateKey, h, m, durationMin);
+const TIME_INPUT_RE = /^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/;
+
+export function buildDetailTimeBlockPatch(dateKey: string, timeStr: string, durationMin: number): TaskUpdateInput | null {
+  const m = TIME_INPUT_RE.exec(timeStr.trim());
+  if (!m) return null;
+  return buildTimeBlockPatch(dateKey, Number(m[1]), Number(m[2]), durationMin);
 }
 
-function buildDueDateChangePatch(detail: TaskDetail, targetDateKey: string): TaskUpdateInput {
+export function buildDueDateChangePatch(detail: TaskDetail, targetDateKey: string): TaskUpdateInput | null {
   if (hasTimeBlock(detail) && detail.startAtMs) {
-    const shifted = buildDetailTimeBlockPatch(targetDateKey, msToTimeInput(detail.startAtMs), detail.durationMin ?? DEFAULT_TIME_BLOCK_MINUTES);
-    if (shifted) return shifted;
+    return buildDetailTimeBlockPatch(targetDateKey, msToTimeInput(detail.startAtMs), detail.durationMin ?? DEFAULT_TIME_BLOCK_MINUTES);
   }
   const ms = dateInputToMs(targetDateKey);
-  return ms ? { dueAtMs: ms, dueAllDay: true } : { clearDue: true };
+  return ms !== undefined ? { dueAtMs: ms, dueAllDay: true } : null;
 }
 
 function buildClearTimeBlockPatch(dateKey: string): TaskUpdateInput {
   const dueAtMs = dateInputToMs(dateKey);
   return dueAtMs ? { clearTimeBlock: true, dueAtMs, dueAllDay: true } : { clearTimeBlock: true };
+}
+
+function commitTimeBlockChange(
+  detailId: string,
+  activeBlock: boolean,
+  dateKey: string,
+  durationMin: number,
+  raw: string,
+  onUpdateTask: ScheduleRecurrenceSectionProps["onUpdateTask"]
+): Promise<boolean> | boolean {
+  if (!raw) {
+    return activeBlock ? onUpdateTask(detailId, buildClearTimeBlockPatch(dateKey)) : true;
+  }
+  const patch = buildDetailTimeBlockPatch(dateKey, raw, durationMin);
+  return patch ? onUpdateTask(detailId, patch) : false;
 }
 
 function TimeBlockField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
@@ -246,16 +297,12 @@ function TimeBlockField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps
   const timeValue = activeBlock ? msToTimeInput(detail.startAtMs) : "";
   const currentDur = detail.durationMin || DEFAULT_TIME_BLOCK_MINUTES;
   const hasCustomDur = activeBlock && !TIME_BLOCK_DURATION_OPTIONS.some((o) => o.minutes === currentDur);
-  const clearTimeBlock = () => void onUpdateTask(detail.id, buildClearTimeBlockPatch(dateKey));
-
-  const handleTimeChange = (raw: string) => {
-    if (!raw) {
-      if (activeBlock) clearTimeBlock();
-      return;
-    }
-    const patch = buildDetailTimeBlockPatch(dateKey, raw, currentDur);
-    if (patch) void onUpdateTask(detail.id, patch);
-  };
+  const timeInput = useBufferedTemporalInput({
+    committedValue: timeValue,
+    syncKey: `${detail.id}:${activeBlock ? (detail.startAtMs ?? "") : ""}`,
+    isValid: (raw) => buildDetailTimeBlockPatch(dateKey, raw, currentDur) !== null,
+    onCommit: (raw) => commitTimeBlockChange(detail.id, activeBlock, dateKey, currentDur, raw, onUpdateTask),
+  });
 
   const handleDurationChange = (raw: string) => {
     const nextDur = Number(raw);
@@ -274,7 +321,10 @@ function TimeBlockField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps
         {activeBlock && (
           <button
             type="button"
-            onClick={clearTimeBlock}
+            onClick={() => {
+              timeInput.reset();
+              void onUpdateTask(detail.id, buildClearTimeBlockPatch(dateKey));
+            }}
             className="tg-pressable min-h-10 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] lg:min-h-8 lg:px-2"
           >
             清除时段
@@ -287,8 +337,9 @@ function TimeBlockField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps
           type="time"
           name="timeBlockStart"
           aria-label="时间块开始时间"
-          value={timeValue}
-          onChange={(e) => handleTimeChange(e.target.value)}
+          value={timeInput.value}
+          onChange={timeInput.onChange}
+          onBlur={timeInput.onBlur}
           className="tg-input min-h-10 w-full rounded-lg px-2.5 py-1.5 text-xs tabular-nums lg:min-h-9"
         />
         <select

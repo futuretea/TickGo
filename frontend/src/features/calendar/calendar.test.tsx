@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import type { List, TaskUpdateInput, TaskView } from "../../generated/mygo";
 import { CalendarView } from "./CalendarView";
+import { buildReschedulePatch, parseDateKey, toDateKey } from "./calendarModel";
 
 const workList: List = {
   id: "list-work",
@@ -552,5 +553,14 @@ describe("CalendarView interactions, rescheduling, quick-add, and fault invarian
     // Desktop month chip shows start clock and compact/expanded agenda row shows full time range.
     expect(view.getAllByText(/09:30/).length >= 2).toBe(true);
     expect(view.getByText("09:30 – 10:30")).toBeTruthy();
+  });
+
+  test("calendarModel parseDateKey and buildReschedulePatch reject pre-1970 keys and pad 4-digit years", () => {
+    expect(parseDateKey("0002-12-28")).toBeNull();
+    expect(parseDateKey("1969-12-31")).toBeNull();
+    expect(buildReschedulePatch({ dueAtMs: localEndMs(2026, 12, 27), dueAllDay: false }, "0002-12-28")).toBeNull();
+    const year2 = new Date(2000, 11, 28, 12, 0, 0, 0);
+    year2.setFullYear(2);
+    expect(toDateKey(year2)).toBe("0002-12-28");
   });
 });

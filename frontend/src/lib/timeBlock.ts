@@ -1,5 +1,5 @@
 import type { TaskUpdateInput, TaskView } from "../generated/mygo";
-import { dateInputToMs, msToDateInput } from "./date";
+import { dateInputToMs, msToDateInput, parseLocalDateParts } from "./date";
 
 export const DEFAULT_TIME_BLOCK_MINUTES = 60;
 export const MIN_TIME_BLOCK_MINUTES = 15;
@@ -16,19 +16,6 @@ export const TIME_BLOCK_DURATION_OPTIONS = [
   { minutes: 240, label: "4 小时" },
   { minutes: 360, label: "6 小时" },
 ] as const;
-
-const DATE_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-function parseLocalDateParts(dateKey: string): { year: number; month: number; day: number } | null {
-  const m = DATE_KEY_RE.exec(dateKey.trim());
-  if (!m) return null;
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  const d = new Date(year, month - 1, day, 12, 0, 0, 0);
-  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
-  return { year, month, day };
-}
 
 export function hasTimeBlock(task: Pick<TaskView, "startAtMs" | "durationMin">): boolean {
   return Boolean(task.startAtMs && task.durationMin && task.durationMin >= MIN_TIME_BLOCK_MINUTES);
@@ -73,6 +60,9 @@ export function buildTimeBlockPatch(
   const startAtMs = new Date(parts.year, parts.month - 1, parts.day, startH, startM, 0, 0).getTime();
   const dayEndMs = new Date(parts.year, parts.month - 1, parts.day, 23, 59, 59, 999).getTime();
   const dueAtMs = Math.min(startAtMs + clamped.durationMin * 60_000, dayEndMs);
+  if (!Number.isFinite(startAtMs) || startAtMs <= 0 || !Number.isFinite(dueAtMs) || dueAtMs <= 0) {
+    return null;
+  }
   return {
     startAtMs,
     durationMin: clamped.durationMin,
