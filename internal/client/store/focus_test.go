@@ -48,6 +48,24 @@ func TestFocusStatsAndPendingReminders(t *testing.T) {
 		t.Fatalf("PendingDueReminders after reschedule = (%+v, %v), want 1", dueRescheduled, err)
 	}
 
+	// Marking a task wont_do suppresses its due reminder; restoring to todo re-enables it.
+	wontStatus := domain.StatusWontDo
+	if _, err := st.UpdateTask(ctx, task.ID, TaskUpdateInput{Status: &wontStatus}); err != nil {
+		t.Fatalf("UpdateTask wont_do failed: %v", err)
+	}
+	dueWhileWontDo, err := st.PendingDueReminders(ctx, newRemind+1000)
+	if err != nil || len(dueWhileWontDo) != 0 {
+		t.Fatalf("PendingDueReminders for wont_do = (%+v, %v), want 0", dueWhileWontDo, err)
+	}
+	todoStatus := domain.StatusTodo
+	if _, err := st.UpdateTask(ctx, task.ID, TaskUpdateInput{Status: &todoStatus}); err != nil {
+		t.Fatalf("UpdateTask restore todo failed: %v", err)
+	}
+	dueAfterRestore, err := st.PendingDueReminders(ctx, newRemind+1000)
+	if err != nil || len(dueAfterRestore) != 1 {
+		t.Fatalf("PendingDueReminders after restore = (%+v, %v), want 1", dueAfterRestore, err)
+	}
+
 	// Focus session stats
 	todayStart := now.Add(-30 * time.Minute).UnixMilli()
 	if _, err := st.SaveFocusSession(ctx, domain.FocusSession{

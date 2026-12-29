@@ -50,7 +50,7 @@ Flags:
   --list <list-id>      Filter by custom list ID
   --tag <tag-id>        Filter by tag ID
   --query <text>        Full-text search across title and notes
-  --include-completed   Include completed tasks
+  --include-completed   Include completed and wont_do archived tasks
   --limit <n>           Maximum tasks returned (default: 50)
   --json                Output JSON array
   --fields <csv>        Comma-separated JSON field whitelist (requires --json):

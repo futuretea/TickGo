@@ -76,7 +76,7 @@ const VIEW_HEADERS: Record<string, { title: string; subtitle: string }> = {
   next7: { title: "最近 7 天", subtitle: "未来 7 天日程安排" },
   inbox: { title: "收集箱", subtitle: "尚未归类清单的快速收集任务" },
   all: { title: "全部任务", subtitle: "所有活跃清单与收集箱任务" },
-  completed: { title: "已完成", subtitle: "已归档完成的任务记录" },
+  completed: { title: "已完成", subtitle: "已完成与不做的归档记录" },
 };
 
 function computeViewHeader(

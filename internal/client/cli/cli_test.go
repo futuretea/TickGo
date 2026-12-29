@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/futuretea/tickgo/internal/client/store"
+	"github.com/futuretea/tickgo/internal/domain"
 )
 
 func execCLI(t *testing.T, args []string, stdin string, envMap map[string]string, cfgDir string) (int, string, string) {
@@ -341,5 +342,58 @@ func TestCLISubcommandHelpAndRichTaskOutput(t *testing.T) {
 		if !strings.Contains(projOut, want) {
 			t.Fatalf("tasks list --fields JSON missing %q in:\n%s", want, projOut)
 		}
+	}
+}
+
+func TestCLITasksListExcludesWontDoByDefaultAndShowsInCompleted(t *testing.T) {
+	cfgDir := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "cli-wontdo.db")
+
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueMs := time.Date(2026, 12, 28, 15, 0, 0, 0, time.UTC).UnixMilli()
+	if _, err := st.CreateTaskWithInput(context.Background(), store.TaskCreateInput{
+		Title:   "活跃待办项",
+		DueAtMs: &dueMs,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wontTask, err := st.CreateTaskWithInput(context.Background(), store.TaskCreateInput{
+		Title:   "已放弃项",
+		DueAtMs: &dueMs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wontStatus := domain.StatusWontDo
+	if _, err := st.UpdateTask(context.Background(), wontTask.ID, store.TaskUpdateInput{Status: &wontStatus}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	code, activeOut, errOut := execCLI(t, []string{"--db", dbPath, "--tz", "UTC", "tasks", "list", "--view", "all"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tasks list active failed: code=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(activeOut, "活跃待办项") || strings.Contains(activeOut, "已放弃项") {
+		t.Fatalf("default tasks list should include only todo task, got:\n%s", activeOut)
+	}
+
+	code, completedOut, errOut := execCLI(t, []string{"--db", dbPath, "--tz", "UTC", "tasks", "list", "--view", "completed"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tasks list completed failed: code=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(completedOut, "[-]") || !strings.Contains(completedOut, "已放弃项") {
+		t.Fatalf("completed view should include wont_do task with [-] marker, got:\n%s", completedOut)
+	}
+
+	code, allOut, errOut := execCLI(t, []string{"--db", dbPath, "--tz", "UTC", "tasks", "list", "--view", "all", "--include-completed"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tasks list --include-completed failed: code=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(allOut, "活跃待办项") || !strings.Contains(allOut, "已放弃项") {
+		t.Fatalf("tasks list --include-completed should include both todo and wont_do, got:\n%s", allOut)
 	}
 }

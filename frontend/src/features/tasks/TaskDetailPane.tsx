@@ -402,6 +402,41 @@ function ListAndPriorityRow({
   );
 }
 
+function DetailFooter({
+  status,
+  onMarkWontDo,
+  onRequestDelete,
+}: {
+  status: TaskStatus;
+  onMarkWontDo: () => void;
+  onRequestDelete: () => void;
+}) {
+  const canMarkWontDo = status === "todo";
+  return (
+    <div className={`border-t border-[var(--border-subtle)] px-4 py-2.5 ${canMarkWontDo ? "flex items-center gap-2" : ""}`}>
+      {canMarkWontDo && (
+        <button
+          type="button"
+          onClick={onMarkWontDo}
+          className="tg-btn-secondary tg-pressable flex min-h-10 flex-1 items-center justify-center whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium"
+        >
+          不做了
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={onRequestDelete}
+        className={`tg-pressable flex min-h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs font-medium text-[var(--status-danger-text)] hover:bg-[var(--status-danger)] hover:text-white ${
+          canMarkWontDo ? "flex-1" : "w-full"
+        }`}
+      >
+        <TrashIcon className="h-4 w-4 shrink-0" />
+        <span>删除任务</span>
+      </button>
+    </div>
+  );
+}
+
 export function TaskDetailPane(props: TaskDetailPaneProps) {
   const { detail } = props;
   const draft = useTaskDraftSync(detail, props.onUpdateTask);
@@ -455,16 +490,11 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
         </div>
       </div>
 
-      <div className="border-t border-[var(--border-subtle)] px-4 py-2.5">
-        <button
-          type="button"
-          onClick={() => props.onRequestDeleteTask(detail.id, detail.title, detail.subtaskCount)}
-          className="tg-pressable flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs font-medium text-[var(--status-danger-text)] hover:bg-[var(--status-danger)] hover:text-white"
-        >
-          <TrashIcon className="h-4 w-4" />
-          <span>删除任务</span>
-        </button>
-      </div>
+      <DetailFooter
+        status={detail.status}
+        onMarkWontDo={() => void props.onUpdateTask(detail.id, { status: "wont_do" })}
+        onRequestDelete={() => props.onRequestDeleteTask(detail.id, detail.title, detail.subtaskCount)}
+      />
     </aside>
   );
 }

@@ -452,7 +452,7 @@ function EmptyTasksState({
       <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
         <CheckCircleIcon className="h-8 w-8 text-[var(--text-tertiary)]/60" />
         <p className="text-sm font-medium text-[var(--text-primary)]">还没有已完成的任务</p>
-        <p className="text-xs text-[var(--text-secondary)]">勾选完成任务后，会按完成时间集中记录在这里</p>
+        <p className="text-xs text-[var(--text-secondary)]">勾选完成或标为不做的任务，会按归档时间集中记录在这里</p>
       </div>
     );
   }

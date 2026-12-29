@@ -45,7 +45,7 @@ func searchTasksToolDef() toolDefinition {
 				"query":            map[string]any{"type": "string", "description": "Full-text search query matching titles and notes."},
 				"listId":           map[string]any{"type": "string"},
 				"tagId":            map[string]any{"type": "string"},
-				"includeCompleted": map[string]any{"type": "boolean"},
+				"includeCompleted": map[string]any{"type": "boolean", "description": "Include completed and wont_do archived tasks."},
 				"limit":            map[string]any{"type": "integer", "description": "Max results to return (1-200, default 50)."},
 				"timezone":         map[string]any{"type": "string"},
 			},

@@ -194,3 +194,159 @@ func TestRecurringTaskCompletionSpawnsNextOccurrence(t *testing.T) {
 		t.Fatalf("expected 1 unchecked copied subtask, got %+v", detail.Subtasks)
 	}
 }
+
+func TestWontDoTerminalLifecycleQueriesCountsAndArchiveOrder(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer st.Close()
+
+	workList, err := st.CreateList(ctx, ListInput{Name: "工作", Color: "#6366f1"})
+	if err != nil {
+		t.Fatalf("CreateList failed: %v", err)
+	}
+	tagUrgent, err := st.CreateTag(ctx, TagInput{Name: "紧急"})
+	if err != nil {
+		t.Fatalf("CreateTag failed: %v", err)
+	}
+
+	now := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)
+	todayDue := domain.EndOfDayMs(now.UnixMilli(), "UTC", 0)
+	ruleStr, err := (&domain.Recurrence{Freq: domain.FreqWeekly, Interval: 1}).Encode()
+	if err != nil {
+		t.Fatalf("Encode recurrence failed: %v", err)
+	}
+
+	tTodo, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+		Title:    "收集箱待办",
+		Priority: domain.PriorityLow,
+		DueAtMs:  &todayDue,
+		TagIDs:   []string{tagUrgent.ID},
+	})
+	if err != nil {
+		t.Fatalf("create todo task failed: %v", err)
+	}
+	tWont, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+		ListID:         &workList.ID,
+		Title:          "工作周例会",
+		Priority:       domain.PriorityHigh,
+		DueAtMs:        &todayDue,
+		DueTZ:          "UTC",
+		RecurrenceRule: ruleStr,
+		TagIDs:         []string{tagUrgent.ID},
+	})
+	if err != nil {
+		t.Fatalf("create wont_do candidate failed: %v", err)
+	}
+	tDone, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+		Title:   "已完成项",
+		DueAtMs: &todayDue,
+	})
+	if err != nil {
+		t.Fatalf("create done candidate failed: %v", err)
+	}
+	if _, err := st.ToggleTaskComplete(ctx, tDone.ID, "UTC"); err != nil {
+		t.Fatalf("complete done candidate failed: %v", err)
+	}
+
+	wontStatus := domain.StatusWontDo
+	updated, err := st.UpdateTask(ctx, tWont.ID, TaskUpdateInput{Status: &wontStatus})
+	if err != nil {
+		t.Fatalf("UpdateTask wont_do failed: %v", err)
+	}
+	if updated.Status != domain.StatusWontDo || updated.CompletedAtMs == nil {
+		t.Fatalf("expected status=wont_do with non-nil CompletedAtMs, got status=%q completedAtMs=%v", updated.Status, updated.CompletedAtMs)
+	}
+	origArchivedAt := *updated.CompletedAtMs
+
+	// Subsequent note edit preserves original archive timestamp and triggers outbox write.
+	note := "改期取消"
+	reEdited, err := st.UpdateTask(ctx, tWont.ID, TaskUpdateInput{Notes: &note})
+	if err != nil {
+		t.Fatalf("UpdateTask notes on wont_do failed: %v", err)
+	}
+	if reEdited.CompletedAtMs == nil || *reEdited.CompletedAtMs != origArchivedAt {
+		t.Fatalf("archive timestamp drifted on edit: got %v, want %d", reEdited.CompletedAtMs, origArchivedAt)
+	}
+
+	// Marking recurring task wont_do must not spawn a next occurrence (still 3 tasks total).
+	allWithClosed, err := st.QueryTasks(ctx, TaskFilter{View: domain.ViewAll, IncludeCompleted: true, NowMs: now.UnixMilli(), Timezone: "UTC"})
+	if err != nil || len(allWithClosed) != 3 {
+		t.Fatalf("allWithClosed = %d (err=%v), want 3 (no spawned recurrence)", len(allWithClosed), err)
+	}
+	// With IncludeCompleted=true, active todo sorts ahead of both done and wont_do even with lower priority.
+	if allWithClosed[0].ID != tTodo.ID {
+		t.Fatalf("expected active todo (%s) sorted ahead of done/wont_do, got first=%s (status=%s)", tTodo.ID, allWithClosed[0].ID, allWithClosed[0].Status)
+	}
+
+	// Active smart views, list/tag views, and default search must exclude wont_do.
+	for _, tc := range []struct {
+		name   string
+		filter TaskFilter
+		want   int
+	}{
+		{"today", TaskFilter{View: domain.ViewToday, NowMs: now.UnixMilli(), Timezone: "UTC"}, 1},
+		{"next7", TaskFilter{View: domain.ViewNext7Days, NowMs: now.UnixMilli(), Timezone: "UTC"}, 1},
+		{"inbox", TaskFilter{View: domain.ViewInbox, NowMs: now.UnixMilli(), Timezone: "UTC"}, 1},
+		{"all", TaskFilter{View: domain.ViewAll, NowMs: now.UnixMilli(), Timezone: "UTC"}, 1},
+		{"workList", TaskFilter{View: domain.ViewList, ListID: workList.ID, NowMs: now.UnixMilli(), Timezone: "UTC"}, 0},
+		{"urgentTag", TaskFilter{View: domain.ViewTag, TagID: tagUrgent.ID, NowMs: now.UnixMilli(), Timezone: "UTC"}, 1},
+		{"defaultSearch", TaskFilter{View: domain.ViewAll, SearchQuery: "工作周例会", NowMs: now.UnixMilli(), Timezone: "UTC"}, 0},
+		{"completedView", TaskFilter{View: domain.ViewCompleted, NowMs: now.UnixMilli(), Timezone: "UTC"}, 2},
+	} {
+		got, qErr := st.QueryTasks(ctx, tc.filter)
+		if qErr != nil || len(got) != tc.want {
+			t.Fatalf("QueryTasks(%s) = %d (err=%v), want %d", tc.name, len(got), qErr, tc.want)
+		}
+	}
+
+	// SidebarCounts excludes wont_do from active badges and includes it in Completed.
+	counts, err := st.SidebarCounts(ctx, now.UnixMilli(), "UTC")
+	if err != nil {
+		t.Fatalf("SidebarCounts failed: %v", err)
+	}
+	if counts.Inbox != 1 || counts.Today != 1 || counts.Next7Days != 1 || counts.All != 1 || counts.Completed != 2 || counts.ByList[workList.ID] != 0 || counts.ByTag[tagUrgent.ID] != 1 {
+		t.Fatalf("unexpected SidebarCounts with wont_do: %+v", counts)
+	}
+
+	// Review completion stats must count ONLY done tasks (excluding wont_do).
+	doneSince, err := st.ListCompletedTasksSince(ctx, now.AddDate(0, 0, -7).UnixMilli(), 50)
+	if err != nil || len(doneSince) != 1 || doneSince[0].ID != tDone.ID {
+		t.Fatalf("ListCompletedTasksSince = (%+v, %v), want only [%s]", doneSince, err, tDone.ID)
+	}
+
+	// Outbox records status update atomically.
+	outbox, err := st.ReadOutbox(ctx, 100)
+	if err != nil {
+		t.Fatalf("ReadOutbox failed: %v", err)
+	}
+	foundOutbox := false
+	for _, entry := range outbox {
+		if entry.EntityID == tWont.ID {
+			foundOutbox = true
+			break
+		}
+	}
+	if !foundOutbox {
+		t.Fatalf("expected sync_outbox entry for wont_do task %s", tWont.ID)
+	}
+
+	// Restoring wont_do back to todo clears CompletedAtMs and returns task to active views/counts.
+	todoStatus := domain.StatusTodo
+	restored, err := st.UpdateTask(ctx, tWont.ID, TaskUpdateInput{Status: &todoStatus})
+	if err != nil {
+		t.Fatalf("restore todo failed: %v", err)
+	}
+	if restored.Status != domain.StatusTodo || restored.CompletedAtMs != nil {
+		t.Fatalf("restored task = (%q, %v), want todo with nil CompletedAtMs", restored.Status, restored.CompletedAtMs)
+	}
+	countsAfter, err := st.SidebarCounts(ctx, now.UnixMilli(), "UTC")
+	if err != nil {
+		t.Fatalf("SidebarCounts after restore failed: %v", err)
+	}
+	if countsAfter.All != 2 || countsAfter.Completed != 1 || countsAfter.ByList[workList.ID] != 1 {
+		t.Fatalf("unexpected SidebarCounts after restore: %+v", countsAfter)
+	}
+}

@@ -904,7 +904,13 @@ describe("Core interactive flows & UX regressions", () => {
           refreshDetailIfSelected: async () => {},
         } as unknown as WorkspaceState;
         const mut = useWorkspaceMutations(ws, () => {});
-        return <button type="button" onClick={() => void mut.toggleComplete("task-1")}>完成</button>;
+        return (
+          <div>
+            <button type="button" onClick={() => void mut.toggleComplete("task-1")}>完成</button>
+            <button type="button" onClick={() => void mut.updateTask("task-1", { status: "wont_do" })}>不做了</button>
+            <button type="button" onClick={() => void mut.updateTask("task-1", { status: "todo" })}>恢复待办</button>
+          </div>
+        );
       }
       const undoView = render(<UndoHarness />);
       fireEvent.click(undoView.getByRole("button", { name: "完成" }));
@@ -942,6 +948,45 @@ describe("Core interactive flows & UX regressions", () => {
         expect(updateSpy).toHaveBeenCalledTimes(2);
         expect(currentStatus).toBe("todo");
       });
+
+      // Marking todo as wont_do shows reversible Undo toast; clicking Undo restores todo
+      currentStatus = "todo";
+      harnessTasks = [{ ...taskA, status: "todo" }];
+      lastToast = null;
+      undoView.rerender(<UndoHarness />);
+      fireEvent.click(undoView.getByRole("button", { name: "不做了" }));
+      await waitFor(() => {
+        expect(currentStatus).toBe("wont_do");
+        expect(lastToast?.actionLabel).toBe("撤销");
+        expect(lastToast?.message).toContain("已标为不做了");
+      });
+      lastToast!.onAction!();
+      await waitFor(() => {
+        expect(updateSpy.mock.calls[updateSpy.mock.calls.length - 1]).toEqual(["task-1", { status: "todo" }]);
+        expect(currentStatus).toBe("todo");
+        expect(lastToast?.message).toBe("已恢复为待办");
+      });
+
+      // Manual restore to todo dismisses an active wont_do Undo toast; duplicate wont_do does not re-emit toast
+      lastToast = null;
+      harnessTasks = [{ ...taskA, status: "todo" }];
+      undoView.rerender(<UndoHarness />);
+      fireEvent.click(undoView.getByRole("button", { name: "不做了" }));
+      await waitFor(() => expect(lastToast?.actionLabel).toBe("撤销"));
+      const dismissBeforeRestore = wsDismissToast.mock.calls.length;
+      harnessTasks = [{ ...taskA, status: "wont_do" }];
+      undoView.rerender(<UndoHarness />);
+      fireEvent.click(undoView.getByRole("button", { name: "恢复待办" }));
+      await waitFor(() => {
+        expect(wsDismissToast.mock.calls.length).toBe(dismissBeforeRestore + 1);
+        expect(lastToast).toBeNull();
+        expect(currentStatus).toBe("todo");
+      });
+      currentStatus = "wont_do";
+      harnessTasks = [{ ...taskA, status: "wont_do" }];
+      undoView.rerender(<UndoHarness />);
+      fireEvent.click(undoView.getByRole("button", { name: "不做了" }));
+      await waitFor(() => expect(lastToast).toBeNull());
 
       // Completing a wont_do task and clicking Undo restores wont_do instead of flipping to todo
       currentStatus = "wont_do";
@@ -986,6 +1031,7 @@ describe("Core interactive flows & UX regressions", () => {
     expect(detailView.getByRole("complementary", { name: "任务详情面板" })).toBeTruthy();
     expect(detailView.queryByRole("button", { name: "专注" })).toBeNull();
     expect(detailView.queryByRole("button", { name: "AI 拆解" })).toBeNull();
+    expect(detailView.queryByRole("button", { name: "不做了" })).toBeNull();
     expect(detailView.getByRole("group", { name: "快捷截止日期" })).toBeTruthy();
     expect(detailView.getByRole("button", { name: "+ 新建标签" }).getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(detailView.getByRole("button", { name: "不做了（恢复待办）" }));

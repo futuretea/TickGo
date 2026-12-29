@@ -186,12 +186,12 @@ func buildTaskFilterClause(f TaskFilter, nowMs int64) (whereSQL, orderBy string,
 		args = append(args, f.TagID)
 	}
 	if f.View != domain.ViewCompleted && !f.IncludeCompleted {
-		conds = append(conds, "t.status != 'done'")
+		conds = append(conds, "t.status = 'todo'")
 	}
 	conds, args = appendSearchCondition(conds, args, f.SearchQuery)
 
 	orderBy = `
-		CASE WHEN t.status = 'done' THEN 1 ELSE 0 END ASC,
+		CASE WHEN t.status = 'todo' THEN 0 ELSE 1 END ASC,
 		t.priority DESC,
 		CASE WHEN t.due_at_ms IS NULL THEN 1 ELSE 0 END ASC,
 		t.due_at_ms ASC,
@@ -213,7 +213,7 @@ func appendViewCondition(conds []string, args []any, f TaskFilter, nowMs int64) 
 		end7 := domain.EndOfDayMs(nowMs, f.Timezone, 6)
 		return append(conds, "t.due_at_ms IS NOT NULL AND t.due_at_ms <= ?"), append(args, end7)
 	case domain.ViewCompleted:
-		return append(conds, "t.status = 'done'"), args
+		return append(conds, "t.status IN ('done', 'wont_do')"), args
 	case domain.ViewList:
 		return append(conds, "t.list_id = ?"), append(args, f.ListID)
 	case domain.ViewTag:
@@ -294,11 +294,11 @@ func (s *Store) SidebarCounts(ctx context.Context, nowMs int64, tzName string) (
 	err := s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
 		r, err := tx.Query(`
 			SELECT
-				COALESCE(SUM(CASE WHEN status != 'done' AND list_id IS NULL THEN 1 ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN status != 'done' AND due_at_ms IS NOT NULL AND due_at_ms <= ? THEN 1 ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN status != 'done' AND due_at_ms IS NOT NULL AND due_at_ms <= ? THEN 1 ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN status != 'done' THEN 1 ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END), 0)
+				COALESCE(SUM(CASE WHEN status = 'todo' AND list_id IS NULL THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN status = 'todo' AND due_at_ms IS NOT NULL AND due_at_ms <= ? THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN status = 'todo' AND due_at_ms IS NOT NULL AND due_at_ms <= ? THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN status = 'todo' THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN status IN ('done', 'wont_do') THEN 1 ELSE 0 END), 0)
 			FROM tasks
 			WHERE deleted_at_ms IS NULL
 		`, endToday, end7)
@@ -317,7 +317,7 @@ func (s *Store) SidebarCounts(ctx context.Context, nowMs int64, tzName string) (
 		listRows, err := tx.Query(`
 			SELECT list_id, COUNT(*)
 			FROM tasks
-			WHERE deleted_at_ms IS NULL AND status != 'done' AND list_id IS NOT NULL
+			WHERE deleted_at_ms IS NULL AND status = 'todo' AND list_id IS NOT NULL
 			GROUP BY list_id
 		`)
 		if err != nil {
@@ -331,7 +331,7 @@ func (s *Store) SidebarCounts(ctx context.Context, nowMs int64, tzName string) (
 			SELECT tt.tag_id, COUNT(*)
 			FROM task_tags tt
 			JOIN tasks t ON t.id = tt.task_id
-			WHERE tt.deleted_at_ms IS NULL AND t.deleted_at_ms IS NULL AND t.status != 'done'
+			WHERE tt.deleted_at_ms IS NULL AND t.deleted_at_ms IS NULL AND t.status = 'todo'
 			GROUP BY tt.tag_id
 		`)
 		if err != nil {

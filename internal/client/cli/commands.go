@@ -96,7 +96,7 @@ func cmdTasksList(ctx context.Context, g globalOpts, args []string, env Env) err
 	listID := fs.String("list", "", "list ID")
 	tagID := fs.String("tag", "", "tag ID")
 	query := fs.String("query", "", "search query")
-	includeCompleted := fs.Bool("include-completed", false, "include completed tasks")
+	includeCompleted := fs.Bool("include-completed", false, "include completed and wont_do archived tasks")
 	limit := fs.Int("limit", 50, "max tasks")
 	asJSON := fs.Bool("json", false, "output JSON")
 	fields := fs.String("fields", "", "comma-separated JSON field whitelist")

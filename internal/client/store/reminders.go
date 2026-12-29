@@ -19,7 +19,7 @@ func (s *Store) PendingDueReminders(ctx context.Context, nowMs int64) ([]DueRemi
 		FROM tasks t
 		LEFT JOIN local_fired_reminders f ON f.task_id = t.id
 		WHERE t.deleted_at_ms IS NULL
-		  AND t.status != 'done'
+		  AND t.status = 'todo'
 		  AND t.remind_at_ms IS NOT NULL
 		  AND t.remind_at_ms <= ?
 		  AND (f.task_id IS NULL OR f.remind_at_ms != t.remind_at_ms)

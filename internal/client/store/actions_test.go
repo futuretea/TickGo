@@ -490,3 +490,90 @@ func TestActionBatchRetentionCapsAtFifty(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchWontDoArchiveTimestampUndoAndConflict(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	batchNow := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC).UnixMilli()
+	ruleStr, err := (&domain.Recurrence{Freq: domain.FreqWeekly, Interval: 1}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueMs := domain.EndOfDayMs(batchNow, "UTC", 0)
+
+	tClean, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+		Title:          "每周复盘",
+		DueAtMs:        &dueMs,
+		DueTZ:          "UTC",
+		RecurrenceRule: ruleStr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tConflict, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+		Title:   "冲突验证任务",
+		DueAtMs: &dueMs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Batch marking recurring task wont_do sets deterministic CompletedAtMs, spawns no recurrence, and cleanly undoes.
+	resClean, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Source:   "ai",
+		Summary:  "Archive recurring task",
+		NowMs:    batchNow,
+		Timezone: "UTC",
+		Ops:      []ActionOp{{Op: OpUpdateTask, TaskID: tClean.ID, Status: statusPtr(domain.StatusWontDo)}},
+	})
+	if err != nil {
+		t.Fatalf("ApplyActionBatch wont_do failed: %v", err)
+	}
+	afterWont, err := st.GetTaskDetail(ctx, tClean.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterWont.Status != domain.StatusWontDo || afterWont.CompletedAtMs == nil || *afterWont.CompletedAtMs != batchNow {
+		t.Fatalf("after batch wont_do: status=%q completedAtMs=%v, want wont_do & %d", afterWont.Status, afterWont.CompletedAtMs, batchNow)
+	}
+	allTasks, err := st.QueryTasks(ctx, TaskFilter{View: domain.ViewAll, IncludeCompleted: true, NowMs: batchNow, Timezone: "UTC"})
+	if err != nil || len(allTasks) != 2 {
+		t.Fatalf("expected 2 total tasks (no spawned recurrence), got %d (err=%v)", len(allTasks), err)
+	}
+
+	if _, err := st.UndoActionBatch(ctx, resClean.BatchID, false); err != nil {
+		t.Fatalf("UndoActionBatch clean wont_do failed: %v", err)
+	}
+	afterUndo, err := st.GetTaskDetail(ctx, tClean.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterUndo.Status != domain.StatusTodo || afterUndo.CompletedAtMs != nil {
+		t.Fatalf("after undo: status=%q completedAtMs=%v, want todo & nil", afterUndo.Status, afterUndo.CompletedAtMs)
+	}
+
+	// 2. Post-batch concurrent edit triggers UndoConflictError on force=false.
+	resConflict, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Source:   "cli",
+		Summary:  "Archive conflict task",
+		NowMs:    batchNow,
+		Timezone: "UTC",
+		Ops:      []ActionOp{{Op: OpUpdateTask, TaskID: tConflict.ID, Status: statusPtr(domain.StatusWontDo)}},
+	})
+	if err != nil {
+		t.Fatalf("ApplyActionBatch conflict task failed: %v", err)
+	}
+	editedNotes := "人工补充原因"
+	if _, err := st.UpdateTask(ctx, tConflict.ID, TaskUpdateInput{Notes: &editedNotes}); err != nil {
+		t.Fatalf("post-batch UpdateTask failed: %v", err)
+	}
+	var conflictErr *UndoConflictError
+	if _, err := st.UndoActionBatch(ctx, resConflict.BatchID, false); !errors.As(err, &conflictErr) {
+		t.Fatalf("UndoActionBatch after external edit = %v, want *UndoConflictError", err)
+	}
+}

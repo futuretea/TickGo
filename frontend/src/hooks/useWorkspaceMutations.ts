@@ -101,6 +101,10 @@ function shouldAnimateCompletion(ws: WorkspaceState, id: string): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && !prefersReducedMotion();
 }
 
+function formatToastTaskLabel(title: string): string {
+  return title.length > 24 ? `${title.slice(0, 24)}…` : title;
+}
+
 function notifyCompletionFeedback(
   ws: WorkspaceState,
   res: { task: Task; spawnedTask?: Task },
@@ -116,8 +120,7 @@ function notifyCompletionFeedback(
     ws.dismissToast?.();
     return;
   }
-  const label = res.task.title.length > 24 ? `${res.task.title.slice(0, 24)}…` : res.task.title;
-  ws.showToast({ message: `已完成「${label}」`, actionLabel: "撤销", onAction: onUndo });
+  ws.showToast({ message: `已完成「${formatToastTaskLabel(res.task.title)}」`, actionLabel: "撤销", onAction: onUndo });
 }
 
 function createToggleCompleteHandler(ws: WorkspaceState, tz: string, run: RunMutationFn) {
@@ -145,6 +148,36 @@ function createToggleCompleteHandler(ws: WorkspaceState, tz: string, run: RunMut
     });
     void ws.refreshDetailIfSelected?.(id);
     ws.scheduleRefresh(animateCompletion && res.task.status === "done" ? 260 : 30);
+  };
+}
+
+function createUpdateTaskHandler(ws: WorkspaceState, run: RunMutationFn) {
+  const undoWontDo = async (id: string) => {
+    const restored = await run("恢复待办失败", () => TaskService.update(id, { status: "todo" }));
+    if (!restored) return;
+    ws.showToast("已恢复为待办");
+    void ws.refreshDetailIfSelected?.(id);
+    ws.scheduleRefresh(30);
+  };
+
+  return async (id: string, patch: TaskUpdateInput): Promise<boolean> => {
+    const existing = findWorkspaceTask(ws, id);
+    const updated = await run("保存任务失败", () => TaskService.update(id, patch));
+    if (!updated) return false;
+    if (patch.status === "wont_do" && existing?.status !== "wont_do") {
+      ws.showToast({
+        message: `已标为不做了「${formatToastTaskLabel(updated.title)}」`,
+        actionLabel: "撤销",
+        onAction: () => {
+          void undoWontDo(id);
+        },
+      });
+    } else if (patch.status === "todo") {
+      ws.dismissToast?.();
+    }
+    ws.scheduleRefresh();
+    await ws.refreshDetailIfSelected(id);
+    return true;
   };
 }
 
@@ -179,13 +212,7 @@ function buildTaskActions(
   };
 
   const toggleComplete = createToggleCompleteHandler(ws, tz, run);
-
-  const updateTask = async (id: string, patch: TaskUpdateInput): Promise<boolean> => {
-    if (!(await run("保存任务失败", () => TaskService.update(id, patch)))) return false;
-    ws.scheduleRefresh();
-    await ws.refreshDetailIfSelected(id);
-    return true;
-  };
+  const updateTask = createUpdateTaskHandler(ws, run);
 
   const deleteTaskConfirmed = (id: string, title: string, subtaskCount = 0) => {
     const extra = subtaskCount > 0 ? `及其 ${subtaskCount} 个子任务` : "";

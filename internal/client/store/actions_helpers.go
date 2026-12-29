@@ -153,16 +153,30 @@ func applyBatchTaskUpdateTx(tx *sqlite.Tx, st *batchExecState, task *domain.Task
 		}
 		task.Priority = p
 	}
-	if op.Status != nil {
-		if *op.Status != domain.StatusTodo && *op.Status != domain.StatusWontDo {
-			return fmt.Errorf("%w: unsupported status %q in update_task", ErrActionValidation, *op.Status)
-		}
-		task.Status = *op.Status
-		if *op.Status == domain.StatusTodo {
-			task.CompletedAtMs = nil
-		}
+	if err := applyBatchStatusPatch(task, st, op.Status); err != nil {
+		return err
 	}
 	return applyBatchSchedulePatch(task, op, st.tzName)
+}
+
+func applyBatchStatusPatch(task *domain.Task, st *batchExecState, status *domain.TaskStatus) error {
+	if status == nil {
+		return nil
+	}
+	if *status != domain.StatusTodo && *status != domain.StatusWontDo {
+		return fmt.Errorf("%w: unsupported status %q in update_task", ErrActionValidation, *status)
+	}
+	task.Status = *status
+	if *status == domain.StatusWontDo && task.CompletedAtMs == nil {
+		archivedAt := st.nowMs
+		if archivedAt <= 0 {
+			archivedAt = st.store.nextTimestampMs()
+		}
+		task.CompletedAtMs = &archivedAt
+	} else if *status == domain.StatusTodo {
+		task.CompletedAtMs = nil
+	}
+	return nil
 }
 
 func applyBatchSchedulePatch(task *domain.Task, op ActionOp, tzName string) error {

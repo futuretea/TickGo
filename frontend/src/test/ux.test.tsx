@@ -598,4 +598,36 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
     expect(view.getByText("09:30 – 11:00")).toBeTruthy();
     expect(view.getByText(/提醒/)).toBeTruthy();
   });
+
+  test("TaskDetailPane exposes reversible wont_do action for todo tasks and hides it for done/wont_do", () => {
+    const onUpdateTask = mock(async () => true);
+    const baseProps = {
+      lists: [sampleList],
+      tags: [sampleTag],
+      onClose: () => {},
+      onUpdateTask,
+      onToggleComplete: async () => {},
+      onRequestDeleteTask: () => {},
+      onSetTags: async () => {},
+      onCreateTag: async () => undefined,
+      onCreateSubtask: async () => true,
+      onToggleSubtask: async () => {},
+      onUpdateSubtaskTitle: async () => true,
+      onRequestDeleteSubtask: () => {},
+      onStartFocus: () => {},
+    };
+
+    const view = render(<TaskDetailPane {...baseProps} detail={sampleDetail} />);
+    const wontDoBtn = view.getByRole("button", { name: "不做了" });
+    expect(wontDoBtn.className).toContain("min-h-10");
+    fireEvent.click(wontDoBtn);
+    expect(onUpdateTask).toHaveBeenCalledWith("task-1", { status: "wont_do" });
+
+    view.rerender(<TaskDetailPane {...baseProps} detail={{ ...sampleDetail, status: "done" }} />);
+    expect(view.queryByRole("button", { name: "不做了" })).toBeNull();
+
+    view.rerender(<TaskDetailPane {...baseProps} detail={{ ...sampleDetail, status: "wont_do" }} />);
+    expect(view.queryByRole("button", { name: "不做了" })).toBeNull();
+    expect(view.getByRole("button", { name: "不做了（恢复待办）" })).toBeTruthy();
+  });
 });

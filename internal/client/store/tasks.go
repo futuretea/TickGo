@@ -378,7 +378,7 @@ func applyTaskStatusPatch(task *domain.Task, status *domain.TaskStatus) error {
 		return fmt.Errorf("invalid status %q", *status)
 	}
 	task.Status = *status
-	if *status == domain.StatusDone && task.CompletedAtMs == nil {
+	if (*status == domain.StatusDone || *status == domain.StatusWontDo) && task.CompletedAtMs == nil {
 		now := time.Now().UnixMilli()
 		task.CompletedAtMs = &now
 	} else if *status == domain.StatusTodo {
