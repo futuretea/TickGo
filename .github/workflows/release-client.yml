@@ -157,6 +157,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           prerelease: ${{ needs.build-macos.outputs.prerelease == 'true' }}
+          make_latest: false
           fail_on_unmatched_files: true
           generate_release_notes: true
           files: |
