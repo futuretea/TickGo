@@ -191,7 +191,7 @@ func registerLifecycleHooks(
 		}
 	})
 	offActive := mygo.App.OnDidBecomeActive(func() {
-		syncEngine.WakeReconnect()
+		syncEngine.ProbeOrReconnect()
 		extWatcher.Wake()
 	})
 	offResign := mygo.App.OnDidResignActive(func() {

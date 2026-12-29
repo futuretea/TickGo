@@ -56,12 +56,19 @@ func (e *Engine) refreshTokens(ctx context.Context, baseURL string, epoch uint64
 	}
 
 	// Another goroutine may have already refreshed while we waited for refreshMu.
-	if currentAccess, err := e.secrets.Get(secretAccessToken); err == nil && currentAccess != "" && currentAccess != failedAccess {
+	currentAccess, err := e.secrets.Get(secretAccessToken)
+	if err != nil {
+		return "", fmt.Errorf("read access token from keychain: %w", err)
+	}
+	if currentAccess != "" && currentAccess != failedAccess {
 		return currentAccess, nil
 	}
 
 	refresh, err := e.secrets.Get(secretRefreshToken)
-	if err != nil || refresh == "" {
+	if err != nil {
+		return "", fmt.Errorf("read refresh token from keychain: %w", err)
+	}
+	if refresh == "" {
 		return "", errAuthExpired
 	}
 	var resp syncproto.AuthResponse
@@ -79,17 +86,28 @@ func (e *Engine) refreshTokens(ctx context.Context, baseURL string, epoch uint64
 		return "", fmt.Errorf("token refresh failed (HTTP %d)", code)
 	}
 
-	// Guard against Logout/re-login occurring while HTTP refresh was in flight.
-	if !e.isEpochCurrent(epoch) {
-		return "", errSessionClosed
-	}
-	if err := e.secrets.Set(secretAccessToken, resp.AccessToken); err != nil {
-		return "", err
-	}
-	if err := e.secrets.Set(secretRefreshToken, resp.RefreshToken); err != nil {
+	if err := e.persistRotatedTokens(epoch, resp.AccessToken, resp.RefreshToken); err != nil {
 		return "", err
 	}
 	return resp.AccessToken, nil
+}
+
+func (e *Engine) persistRotatedTokens(epoch uint64, accessToken, refreshToken string) error {
+	// Guard against Logout/re-login occurring while HTTP refresh was in flight.
+	if !e.isEpochCurrent(epoch) {
+		return errSessionClosed
+	}
+	// Persist refresh token BEFORE access token: the server has already rotated and revoked the
+	// prior refresh token, so saving the new refresh token first ensures a partial Keychain write
+	// failure self-heals on the next 401 instead of replaying a revoked token (ErrTokenReuse).
+	if err := e.secrets.Set(secretRefreshToken, refreshToken); err != nil {
+		return fmt.Errorf("store refresh token in keychain: %w", err)
+	}
+	if err := e.secrets.Set(secretAccessToken, accessToken); err != nil {
+		_ = e.secrets.Delete(secretAccessToken)
+		return fmt.Errorf("store access token in keychain: %w", err)
+	}
+	return nil
 }
 
 func (e *Engine) isEpochCurrent(epoch uint64) bool {

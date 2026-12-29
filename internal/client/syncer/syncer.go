@@ -75,9 +75,14 @@ type Engine struct {
 	state              SyncState
 	lastSyncAtMs       int64
 	lastError          string
+	wsGen              uint64
+	wsConnected        bool
 	wsCancel           context.CancelFunc
 	localTriggerCh     chan struct{}
+	syncTriggerCh      chan struct{}
 	reconnectTriggerCh chan struct{}
+	probeTriggerCh     chan struct{}
+	wsProbeTimeout     time.Duration
 	stopCh             chan struct{}
 	stopped            bool
 }
@@ -93,7 +98,10 @@ func New(ctx context.Context, st *store.Store, secrets SecretStore, cb Callbacks
 		cb:                 cb,
 		state:              StateLocalOnly,
 		localTriggerCh:     make(chan struct{}, 1),
+		syncTriggerCh:      make(chan struct{}, 1),
 		reconnectTriggerCh: make(chan struct{}, 1),
+		probeTriggerCh:     make(chan struct{}, 1),
+		wsProbeTimeout:     defaultWSProbeTimeout,
 		stopCh:             make(chan struct{}),
 	}
 	e.loadPersistedMeta(ctx)
@@ -198,11 +206,12 @@ func (e *Engine) authenticate(ctx context.Context, endpoint, rawServerURL, email
 		return e.Status(ctx), err
 	}
 	if err := e.persistAuthMetadata(ctx, baseURL, authResp.User.ID, authResp.User.Email); err != nil {
+		e.clearStoredTokens()
 		return e.Status(ctx), err
 	}
 
-	e.WakeReconnect()
 	_ = e.syncNowLocked(ctx)
+	e.signalReconnect()
 	return e.Status(ctx), nil
 }
 
@@ -212,19 +221,31 @@ func (e *Engine) storeAuthTokensAndResetWS(accessToken, refreshToken string) err
 
 	e.mu.Lock()
 	e.sessionEpoch++
-	if e.wsCancel != nil {
-		e.wsCancel()
-		e.wsCancel = nil
-	}
+	cancel := e.wsCancel
+	e.wsCancel = nil
+	e.wsConnected = false
 	e.mu.Unlock()
-
-	if err := e.secrets.Set(secretAccessToken, accessToken); err != nil {
-		return fmt.Errorf("store access token in keychain: %w", err)
+	if cancel != nil {
+		cancel()
 	}
+
+	// Persist refresh token first to match refreshTokens write ordering, and roll back on
+	// partial access-token failure so a failed sign-in never appears logged in on restart.
 	if err := e.secrets.Set(secretRefreshToken, refreshToken); err != nil {
 		return fmt.Errorf("store refresh token in keychain: %w", err)
 	}
+	if err := e.secrets.Set(secretAccessToken, accessToken); err != nil {
+		_ = e.secrets.Delete(secretRefreshToken)
+		return fmt.Errorf("store access token in keychain: %w", err)
+	}
 	return nil
+}
+
+func (e *Engine) clearStoredTokens() {
+	e.refreshMu.Lock()
+	_ = e.secrets.Delete(secretAccessToken)
+	_ = e.secrets.Delete(secretRefreshToken)
+	e.refreshMu.Unlock()
 }
 
 func (e *Engine) persistAuthMetadata(ctx context.Context, baseURL, userID, userEmail string) error {
@@ -255,15 +276,17 @@ func (e *Engine) Logout(ctx context.Context) Status {
 	e.mu.Lock()
 	e.sessionEpoch++
 	baseURL := e.serverURL
-	if e.wsCancel != nil {
-		e.wsCancel()
-		e.wsCancel = nil
-	}
+	cancel := e.wsCancel
+	e.wsCancel = nil
+	e.wsConnected = false
 	e.state = StateLocalOnly
 	e.userID = ""
 	e.userEmail = ""
 	e.lastError = ""
 	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 
 	// Wait for any in-flight authenticate/sync or token refresh to finish before clearing credentials.
 	e.syncMu.Lock()
@@ -271,15 +294,17 @@ func (e *Engine) Logout(ctx context.Context) Status {
 
 	e.mu.Lock()
 	e.sessionEpoch++
-	if e.wsCancel != nil {
-		e.wsCancel()
-		e.wsCancel = nil
-	}
+	cancel2 := e.wsCancel
+	e.wsCancel = nil
+	e.wsConnected = false
 	e.state = StateLocalOnly
 	e.userID = ""
 	e.userEmail = ""
 	e.lastError = ""
 	e.mu.Unlock()
+	if cancel2 != nil {
+		cancel2()
+	}
 
 	e.refreshMu.Lock()
 	refresh, _ := e.secrets.Get(secretRefreshToken)
