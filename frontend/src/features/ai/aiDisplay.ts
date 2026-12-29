@@ -90,6 +90,7 @@ const CONFLICT_REASON_MAP: Array<[RegExp, string]> = [
   [/\b(?:created )?task deleted after batch\b/i, "该任务在应用后已被删除"],
   [/\b(?:created )?list modified after batch\b/i, "该清单在应用后已被人工编辑过"],
   [/\b(?:original |created )?list deleted after batch\b/i, "该清单在应用后已被删除"],
+  [/\b(?:original )?tag deleted after batch\b/i, "该标签在应用后已被删除"],
 ];
 
 function shortId(id: string): string {

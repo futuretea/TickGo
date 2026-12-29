@@ -530,7 +530,10 @@ describe("AICopilotModal invariants", () => {
           undone: false,
           conflict: {
             batchId: "batch-101",
-            conflicts: [{ entityType: "task", entityId: "task-launch", reason: "created task modified after batch" }],
+            conflicts: [
+              { entityType: "task", entityId: "task-launch", reason: "created task modified after batch" },
+              { entityType: "tag", entityId: "0195a3b2-4444-7000-8000-000000000005", reason: "original tag deleted after batch" },
+            ],
           },
         };
       }
@@ -573,6 +576,8 @@ describe("AICopilotModal invariants", () => {
       const alertText = view.getByRole("alert").textContent || "";
       expect(alertText).toContain("任务「筹备版本发布」");
       expect(alertText).toContain("应用后已被人工编辑过");
+      expect(alertText).toContain("标签（0195a3b2…）");
+      expect(alertText).toContain("该标签在应用后已被删除");
       expect(view.getByRole("button", { name: "强制覆盖撤销" })).toBeTruthy();
     });
     expect(undoMock).toHaveBeenCalledWith("batch-101", false);
@@ -870,6 +875,11 @@ describe("AICopilotModal invariants", () => {
         item: { entityType: "list", entityId: "0195a3b2-2222-7000-8000-000000000003", reason: "original list deleted after batch" },
         wantLabel: "清单（0195a3b2…）",
         wantReason: "该清单在应用后已被删除",
+      },
+      {
+        item: { entityType: "tag", entityId: "0195a3b2-4444-7000-8000-000000000005", reason: "original tag deleted after batch" },
+        wantLabel: "标签（0195a3b2…）",
+        wantReason: "该标签在应用后已被删除",
       },
       {
         item: { entityType: "list", entityId: "list-work", reason: "list contains post-batch task task-launch" },

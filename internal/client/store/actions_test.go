@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,9 +12,9 @@ import (
 	"github.com/futuretea/tickgo/internal/syncproto"
 )
 
-func strPtr(s string) *string               { return &s }
-func boolPtr(b bool) *bool                  { return &b }
-func prioPtr(p domain.Priority) *domain.Priority { return &p }
+func strPtr(s string) *string                          { return &s }
+func boolPtr(b bool) *bool                             { return &b }
+func prioPtr(p domain.Priority) *domain.Priority       { return &p }
 func statusPtr(s domain.TaskStatus) *domain.TaskStatus { return &s }
 
 func TestActionBatchRejectsDeletesAndDryRunLeavesNoTrace(t *testing.T) {
@@ -576,4 +577,422 @@ func TestBatchWontDoArchiveTimestampUndoAndConflict(t *testing.T) {
 	if _, err := st.UndoActionBatch(ctx, resConflict.BatchID, false); !errors.As(err, &conflictErr) {
 		t.Fatalf("UndoActionBatch after external edit = %v, want *UndoConflictError", err)
 	}
+}
+
+func TestUndoActionBatchDeletedPreBatchTagConflictAndDedup(t *testing.T) {
+	ctx := context.Background()
+
+	openFresh := func(t *testing.T) *Store {
+		t.Helper()
+		st, err := Open(ctx, ":memory:")
+		if err != nil {
+			t.Fatalf("Open failed: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		return st
+	}
+
+	assertBatchStillActive := func(t *testing.T, st *Store, batchID string) {
+		t.Helper()
+		batches, err := st.ListActionBatches(ctx, 10)
+		if err != nil {
+			t.Fatalf("ListActionBatches failed: %v", err)
+		}
+		for _, b := range batches {
+			if b.ID == batchID {
+				if b.UndoneAtMs != nil {
+					t.Fatalf("batch %s unexpectedly marked undone at %d", batchID, *b.UndoneAtMs)
+				}
+				return
+			}
+		}
+		t.Fatalf("batch %s not found in ListActionBatches", batchID)
+	}
+
+	countConflict := func(items []UndoConflictItem, entityType, entityID, reason string) int {
+		n := 0
+		for _, c := range items {
+			if c.EntityType == entityType && c.EntityID == entityID && c.Reason == reason {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("local_delete_removed_pre_batch_tag_blocks_non_forced_undo", func(t *testing.T) {
+		st := openFresh(t)
+		tagKeep, err := st.CreateTag(ctx, TagInput{Name: "Keep"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tagRemoved, err := st.CreateTag(ctx, TagInput{Name: "Removed"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tagNew, err := st.CreateTag(ctx, TagInput{Name: "Replacement"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+			Title:  "Retagged task",
+			TagIDs: []string{tagKeep.ID, tagRemoved.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+			Source:  "ai",
+			Summary: "Replace tags",
+			Ops: []ActionOp{{
+				Op:        OpUpdateTask,
+				TaskID:    task.ID,
+				SetTagIDs: []string{tagNew.ID},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("ApplyActionBatch failed: %v", err)
+		}
+		if err := st.DeleteTag(ctx, tagRemoved.ID); err != nil {
+			t.Fatalf("DeleteTag failed: %v", err)
+		}
+
+		_, err = st.UndoActionBatch(ctx, res.BatchID, false)
+		var conflictErr *UndoConflictError
+		if !errors.As(err, &conflictErr) {
+			t.Fatalf("UndoActionBatch(force=false) err = %v, want *UndoConflictError", err)
+		}
+		if got := countConflict(conflictErr.Conflicts, "tag", tagRemoved.ID, "original tag deleted after batch"); got != 1 {
+			t.Fatalf("deleted tag conflict count = %d, want 1 (all=%+v)", got, conflictErr.Conflicts)
+		}
+		assertBatchStillActive(t, st, res.BatchID)
+		detailBeforeForce, err := st.GetTaskDetail(ctx, task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(detailBeforeForce.TagIDs, []string{tagNew.ID}) {
+			t.Fatalf("task tags mutated despite conflict: got %v, want [%s]", detailBeforeForce.TagIDs, tagNew.ID)
+		}
+
+		// Forced undo restores remaining active pre-batch tag without creating orphan associations.
+		if _, err := st.UndoActionBatch(ctx, res.BatchID, true); err != nil {
+			t.Fatalf("UndoActionBatch(force=true) failed: %v", err)
+		}
+		detailAfterForce, err := st.GetTaskDetail(ctx, task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(detailAfterForce.TagIDs, []string{tagKeep.ID}) {
+			t.Fatalf("after forced undo TagIDs = %v, want [%s]", detailAfterForce.TagIDs, tagKeep.ID)
+		}
+		orphanRows, err := st.db.Query(ctx, `SELECT COUNT(*) FROM task_tags WHERE task_id = ? AND tag_id = ? AND deleted_at_ms IS NULL`, task.ID, tagRemoved.ID)
+		if err != nil || asInt64(orphanRows.Values[0][0]) != 0 {
+			t.Fatalf("active orphan task_tags for deleted tag = %v (err=%v), want 0", orphanRows.Values, err)
+		}
+	})
+
+	t.Run("clear_tags_removed_pre_batch_tag_blocks_non_forced_undo", func(t *testing.T) {
+		st := openFresh(t)
+		tagGone, err := st.CreateTag(ctx, TagInput{Name: "Cleared"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+			Title:  "Clear tags task",
+			TagIDs: []string{tagGone.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+			Source:  "cli",
+			Summary: "Clear all tags",
+			Ops:     []ActionOp{{Op: OpUpdateTask, TaskID: task.ID, ClearTags: true}},
+		})
+		if err != nil {
+			t.Fatalf("ApplyActionBatch failed: %v", err)
+		}
+		if err := st.DeleteTag(ctx, tagGone.ID); err != nil {
+			t.Fatalf("DeleteTag failed: %v", err)
+		}
+
+		_, err = st.UndoActionBatch(ctx, res.BatchID, false)
+		var conflictErr *UndoConflictError
+		if !errors.As(err, &conflictErr) {
+			t.Fatalf("UndoActionBatch(force=false) err = %v, want *UndoConflictError", err)
+		}
+		if got := countConflict(conflictErr.Conflicts, "tag", tagGone.ID, "original tag deleted after batch"); got != 1 {
+			t.Fatalf("deleted tag conflict count = %d, want 1 (all=%+v)", got, conflictErr.Conflicts)
+		}
+		assertBatchStillActive(t, st, res.BatchID)
+		if _, err := st.UndoActionBatch(ctx, res.BatchID, true); err != nil {
+			t.Fatalf("UndoActionBatch(force=true) failed: %v", err)
+		}
+		detail, err := st.GetTaskDetail(ctx, task.ID)
+		if err != nil || len(detail.TagIDs) != 0 {
+			t.Fatalf("after forced undo TagIDs = %v (err=%v), want empty", detail.TagIDs, err)
+		}
+	})
+
+	t.Run("remote_delete_and_lww_resurrection_of_removed_pre_batch_tag", func(t *testing.T) {
+		st := openFresh(t)
+		tagRemote, err := st.CreateTag(ctx, TagInput{Name: "RemoteGone"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+			Title:  "Remote tag undo task",
+			TagIDs: []string{tagRemote.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+			Source:  "ai",
+			Summary: "Swap tag via SetTagNames",
+			Ops: []ActionOp{{
+				Op:          OpUpdateTask,
+				TaskID:      task.ID,
+				SetTagNames: []string{"FreshTag"},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("ApplyActionBatch failed: %v", err)
+		}
+
+		delAt := tagRemote.UpdatedAtMs + 5000
+		applyRemoteTagState(t, st, tagRemote, 10, delAt, "dev-remote", true)
+
+		_, err = st.UndoActionBatch(ctx, res.BatchID, false)
+		var conflictErr *UndoConflictError
+		if !errors.As(err, &conflictErr) {
+			t.Fatalf("UndoActionBatch after remote delete = %v, want *UndoConflictError", err)
+		}
+		if got := countConflict(conflictErr.Conflicts, "tag", tagRemote.ID, "original tag deleted after batch"); got != 1 {
+			t.Fatalf("remote deleted tag conflict count = %d, want 1 (all=%+v)", got, conflictErr.Conflicts)
+		}
+		assertBatchStillActive(t, st, res.BatchID)
+
+		// Remote LWW resurrection before undo clears the conflict and restores tagRemote cleanly.
+		applyRemoteTagState(t, st, tagRemote, 11, delAt+5000, "dev-remote-2", false)
+		if _, err := st.UndoActionBatch(ctx, res.BatchID, false); err != nil {
+			t.Fatalf("UndoActionBatch after LWW resurrection failed: %v", err)
+		}
+		detail, err := st.GetTaskDetail(ctx, task.ID)
+		if err != nil || !slices.Equal(detail.TagIDs, []string{tagRemote.ID}) {
+			t.Fatalf("after clean undo TagIDs = %v (err=%v), want [%s]", detail.TagIDs, err, tagRemote.ID)
+		}
+	})
+
+	for _, deleteMode := range []string{"local", "remote"} {
+		t.Run("still_attached_pre_batch_tag_deleted_"+deleteMode, func(t *testing.T) {
+			st := openFresh(t)
+			tagKept, err := st.CreateTag(ctx, TagInput{Name: "Kept"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tagDropped, err := st.CreateTag(ctx, TagInput{Name: "Dropped"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			task, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+				Title:  "Still attached tag task",
+				TagIDs: []string{tagKept.ID, tagDropped.ID},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+				Source:  "ai",
+				Summary: "Drop one tag",
+				Ops: []ActionOp{{
+					Op:        OpUpdateTask,
+					TaskID:    task.ID,
+					SetTagIDs: []string{tagKept.ID},
+				}},
+			})
+			if err != nil {
+				t.Fatalf("ApplyActionBatch failed: %v", err)
+			}
+
+			if deleteMode == "local" {
+				if err := st.DeleteTag(ctx, tagKept.ID); err != nil {
+					t.Fatalf("DeleteTag failed: %v", err)
+				}
+			} else {
+				applyRemoteTagState(t, st, tagKept, 20, tagKept.UpdatedAtMs+5000, "dev-remote", true)
+			}
+
+			_, err = st.UndoActionBatch(ctx, res.BatchID, false)
+			var conflictErr *UndoConflictError
+			if !errors.As(err, &conflictErr) {
+				t.Fatalf("UndoActionBatch(force=false) err = %v, want *UndoConflictError", err)
+			}
+			if got := countConflict(conflictErr.Conflicts, "task_tags", task.ID, "task tags modified after batch"); got != 1 {
+				t.Fatalf("task_tags conflict count = %d, want 1 (all=%+v)", got, conflictErr.Conflicts)
+			}
+			if got := countConflict(conflictErr.Conflicts, "tag", tagKept.ID, "original tag deleted after batch"); got != 1 {
+				t.Fatalf("tag conflict count = %d, want 1 (all=%+v)", got, conflictErr.Conflicts)
+			}
+			if _, err := st.UndoActionBatch(ctx, res.BatchID, true); err != nil {
+				t.Fatalf("UndoActionBatch(force=true) failed: %v", err)
+			}
+			detail, err := st.GetTaskDetail(ctx, task.ID)
+			if err != nil || !slices.Equal(detail.TagIDs, []string{tagDropped.ID}) {
+				t.Fatalf("after forced undo TagIDs = %v (err=%v), want [%s]", detail.TagIDs, err, tagDropped.ID)
+			}
+		})
+	}
+
+	t.Run("multi_task_batch_deduplicates_deleted_tag_and_list_conflicts", func(t *testing.T) {
+		st := openFresh(t)
+		origList, err := st.CreateList(ctx, ListInput{Name: "SharedOrigList"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sharedTag, err := st.CreateTag(ctx, TagInput{Name: "SharedOldTag"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherTag, err := st.CreateTag(ctx, TagInput{Name: "NewTag"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t1, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+			Title:  "Task 1",
+			ListID: &origList.ID,
+			TagIDs: []string{sharedTag.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t2, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+			Title:  "Task 2",
+			ListID: &origList.ID,
+			TagIDs: []string{sharedTag.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+			Source:  "ai",
+			Summary: "Move and retag two tasks",
+			Ops: []ActionOp{
+				{Op: OpUpdateTask, TaskID: t1.ID, ClearList: true, SetTagIDs: []string{otherTag.ID}},
+				{Op: OpUpdateTask, TaskID: t2.ID, ClearList: true, SetTagIDs: []string{otherTag.ID}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("ApplyActionBatch failed: %v", err)
+		}
+		if err := st.DeleteList(ctx, origList.ID); err != nil {
+			t.Fatalf("DeleteList failed: %v", err)
+		}
+		if err := st.DeleteTag(ctx, sharedTag.ID); err != nil {
+			t.Fatalf("DeleteTag failed: %v", err)
+		}
+
+		_, err = st.UndoActionBatch(ctx, res.BatchID, false)
+		var conflictErr *UndoConflictError
+		if !errors.As(err, &conflictErr) {
+			t.Fatalf("UndoActionBatch(force=false) err = %v, want *UndoConflictError", err)
+		}
+		if len(conflictErr.Conflicts) != 2 {
+			t.Fatalf("expected exactly 2 deduped conflicts (1 tag + 1 list), got %d: %+v", len(conflictErr.Conflicts), conflictErr.Conflicts)
+		}
+		if got := countConflict(conflictErr.Conflicts, "tag", sharedTag.ID, "original tag deleted after batch"); got != 1 {
+			t.Fatalf("deduped tag conflict count = %d, want 1 (all=%+v)", got, conflictErr.Conflicts)
+		}
+		if got := countConflict(conflictErr.Conflicts, "list", origList.ID, "original list deleted after batch"); got != 1 {
+			t.Fatalf("deduped list conflict count = %d, want 1 (all=%+v)", got, conflictErr.Conflicts)
+		}
+	})
+
+	for _, deleteMode := range []string{"local", "remote"} {
+		t.Run("non_tag_update_ignores_deleted_pre_batch_tag_"+deleteMode, func(t *testing.T) {
+			st := openFresh(t)
+			tagA, err := st.CreateTag(ctx, TagInput{Name: "UntouchedTag"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			task, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+				Title:  "Original title",
+				TagIDs: []string{tagA.ID},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+				Source:  "ai",
+				Summary: "Rename task only",
+				Ops:     []ActionOp{{Op: OpUpdateTask, TaskID: task.ID, Title: strPtr("Renamed title")}},
+			})
+			if err != nil {
+				t.Fatalf("ApplyActionBatch failed: %v", err)
+			}
+
+			if deleteMode == "local" {
+				if err := st.DeleteTag(ctx, tagA.ID); err != nil {
+					t.Fatalf("DeleteTag failed: %v", err)
+				}
+			} else {
+				applyRemoteTagState(t, st, tagA, 30, tagA.UpdatedAtMs+5000, "dev-remote", true)
+			}
+
+			// TagsTouched == false must NOT report deleted tag conflict on force=false undo.
+			if _, err := st.UndoActionBatch(ctx, res.BatchID, false); err != nil {
+				t.Fatalf("UndoActionBatch(force=false) on non-tag edit failed unexpectedly: %v", err)
+			}
+			detail, err := st.GetTaskDetail(ctx, task.ID)
+			if err != nil || detail.Title != "Original title" || len(detail.TagIDs) != 0 {
+				t.Fatalf("after undo detail = (title=%q, tags=%v, err=%v), want (Original title, [], nil)", detail.Title, detail.TagIDs, err)
+			}
+		})
+	}
+
+	t.Run("mixed_batch_untouched_then_touched_still_reports_deleted_tag", func(t *testing.T) {
+		st := openFresh(t)
+		sharedTag, err := st.CreateTag(ctx, TagInput{Name: "MixedShared"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tUntouched, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+			Title:  "Title only",
+			TagIDs: []string{sharedTag.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tTouched, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+			Title:  "Tags cleared",
+			TagIDs: []string{sharedTag.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+			Source:  "ai",
+			Summary: "Mixed batch",
+			Ops: []ActionOp{
+				{Op: OpUpdateTask, TaskID: tUntouched.ID, Title: strPtr("Title updated")},
+				{Op: OpUpdateTask, TaskID: tTouched.ID, ClearTags: true},
+			},
+		})
+		if err != nil {
+			t.Fatalf("ApplyActionBatch failed: %v", err)
+		}
+		if err := st.DeleteTag(ctx, sharedTag.ID); err != nil {
+			t.Fatalf("DeleteTag failed: %v", err)
+		}
+
+		_, err = st.UndoActionBatch(ctx, res.BatchID, false)
+		var conflictErr *UndoConflictError
+		if !errors.As(err, &conflictErr) {
+			t.Fatalf("UndoActionBatch(force=false) err = %v, want *UndoConflictError", err)
+		}
+		if got := countConflict(conflictErr.Conflicts, "tag", sharedTag.ID, "original tag deleted after batch"); got != 1 {
+			t.Fatalf("deleted tag conflict count = %d, want 1 (all=%+v)", got, conflictErr.Conflicts)
+		}
+	})
 }

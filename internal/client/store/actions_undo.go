@@ -106,6 +106,8 @@ func checkUndoConflictsTx(tx *sqlite.Tx, p undoPayload) ([]UndoConflictItem, err
 }
 
 func checkModifiedTasksConflictsTx(tx *sqlite.Tx, items []undoModifiedTask, out []UndoConflictItem) ([]UndoConflictItem, error) {
+	seenDeletedTags := make(map[string]bool)
+	seenDeletedLists := make(map[string]bool)
 	for _, m := range items {
 		curr, err := getTaskTx(tx, m.TaskID)
 		if err != nil {
@@ -119,22 +121,62 @@ func checkModifiedTasksConflictsTx(tx *sqlite.Tx, items []undoModifiedTask, out 
 			out = append(out, UndoConflictItem{EntityType: "task", EntityID: m.TaskID, Reason: "task modified after batch"})
 		}
 		if m.TagsTouched {
-			currTags, err := queryActiveTaskTagVersionsTx(tx, m.TaskID)
+			out, err = checkModifiedTaskTagsConflictsTx(tx, m, seenDeletedTags, out)
 			if err != nil {
 				return nil, err
 			}
-			if !maps.Equal(currTags, m.PostTagVersions) {
-				out = append(out, UndoConflictItem{EntityType: "task_tags", EntityID: m.TaskID, Reason: "task tags modified after batch"})
-			}
 		}
-		if m.PreTask.ListID != nil {
-			if _, err := getListTx(tx, *m.PreTask.ListID); err != nil {
-				if !isRowNotFoundErr(err) {
-					return nil, err
-				}
-				out = append(out, UndoConflictItem{EntityType: "list", EntityID: *m.PreTask.ListID, Reason: "original list deleted after batch"})
-			}
+		out, err = checkModifiedTaskPreListConflictTx(tx, m.PreTask.ListID, seenDeletedLists, out)
+		if err != nil {
+			return nil, err
 		}
+	}
+	return out, nil
+}
+
+func checkModifiedTaskTagsConflictsTx(
+	tx *sqlite.Tx,
+	m undoModifiedTask,
+	seenDeletedTags map[string]bool,
+	out []UndoConflictItem,
+) ([]UndoConflictItem, error) {
+	currTags, err := queryActiveTaskTagVersionsTx(tx, m.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	if !maps.Equal(currTags, m.PostTagVersions) {
+		out = append(out, UndoConflictItem{EntityType: "task_tags", EntityID: m.TaskID, Reason: "task tags modified after batch"})
+	}
+	for _, tid := range m.PreTagIDs {
+		if tid == "" || seenDeletedTags[tid] {
+			continue
+		}
+		if _, err := getTagTx(tx, tid); err != nil {
+			if !isRowNotFoundErr(err) {
+				return nil, err
+			}
+			seenDeletedTags[tid] = true
+			out = append(out, UndoConflictItem{EntityType: "tag", EntityID: tid, Reason: "original tag deleted after batch"})
+		}
+	}
+	return out, nil
+}
+
+func checkModifiedTaskPreListConflictTx(
+	tx *sqlite.Tx,
+	listID *string,
+	seenDeletedLists map[string]bool,
+	out []UndoConflictItem,
+) ([]UndoConflictItem, error) {
+	if listID == nil || seenDeletedLists[*listID] {
+		return out, nil
+	}
+	if _, err := getListTx(tx, *listID); err != nil {
+		if !isRowNotFoundErr(err) {
+			return nil, err
+		}
+		seenDeletedLists[*listID] = true
+		out = append(out, UndoConflictItem{EntityType: "list", EntityID: *listID, Reason: "original list deleted after batch"})
 	}
 	return out, nil
 }
