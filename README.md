@@ -58,7 +58,27 @@ go vet ./...
 
 `cmd/server` 完全不依赖 `egoist/mygo`，是零外部数据库、纯静态（`CGO_ENABLED=0`）的单二进制同步服务，常驻内存仅约 **15–25 MB**，适合 1C512M / 1C1G 轻量 VPS、树莓派或 NAS。
 
-### 方式 1：Docker Compose（零编译、推荐）
+### 方式 0：一键安装 / 升级脚本（推荐）
+
+[deploy/install-server.sh](deploy/install-server.sh) 支持 **裸机 systemd** 与 **Docker Compose（含可选自动 HTTPS）** 双模式，自动校验 `SHA256SUMS.txt`、幂等升级（不覆写已有配置）、账号密码不落 `.env` 明文，并自动执行健康探活验收：
+
+```bash
+# A) 裸机单二进制 + systemd + 每日自动备份（极致低消耗，~15–25 MB 内存）
+curl -fsSL https://raw.githubusercontent.com/futuretea/TickGo/main/deploy/install-server.sh | \
+  sudo bash -s -- --mode binary --email you@example.com
+
+# B) Docker Compose + 自动 Let's Encrypt HTTPS/WSS（填好已解析的域名即可）
+curl -fsSL https://raw.githubusercontent.com/futuretea/TickGo/main/deploy/install-server.sh | \
+  bash -s -- --mode docker --domain sync.example.com --email you@example.com
+
+# 先预演确认将执行的操作（不改宿主机）：
+curl -fsSL https://raw.githubusercontent.com/futuretea/TickGo/main/deploy/install-server.sh | \
+  bash -s -- --dry-run --mode binary --email you@example.com
+```
+
+> 常用选项：`--version server-v0.1.0` 固定版本、`--binary ./build/tickgo-server-linux-amd64` 离线安装、`--uninstall` 卸载（默认保留数据库与 Docker volume）。
+
+### 方式 1：手工 Docker Compose（零编译）
 
 服务器上**无需 clone 仓库或安装 Go**，只需复制 [docker-compose.yml](docker-compose.yml) 与 [.env.example](.env.example)：
 
