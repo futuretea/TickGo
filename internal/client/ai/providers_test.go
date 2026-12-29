@@ -366,3 +366,352 @@ func TestListModelsAcrossProvidersAndCrossOriginIsolation(t *testing.T) {
 		t.Fatalf("unexpected Google models: (%+v, %v)", googModels, err)
 	}
 }
+
+func TestListModelsRetentionUpToLimit(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	eng := NewEngine(st, newMemSecrets(), nil)
+
+	// 1. OpenRouter-style catalog with 350 models retains later-alphabet flagship families (>200).
+	srv350 := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		items := make([]map[string]any, 0, 353)
+		for i := 0; i < 350; i++ {
+			items = append(items, map[string]any{"id": fmt.Sprintf("a-vendor/model-%03d", i)})
+		}
+		items = append(items,
+			map[string]any{"id": "openai/gpt-5"},
+			map[string]any{"id": "qwen/qwen3-coder"},
+			map[string]any{"id": "x-ai/grok-4"},
+		)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": items})
+	})
+	got350, err := eng.ListModels(ctx, ListModelsInput{Preset: PresetOpenRouter, BaseURL: srv350.URL + "/api/v1"})
+	if err != nil {
+		t.Fatalf("ListModels(353) failed: %v", err)
+	}
+	if len(got350) != 353 {
+		t.Fatalf("expected 353 discovered models without 200-cap truncation, got %d", len(got350))
+	}
+	seen := make(map[string]bool, len(got350))
+	for _, m := range got350 {
+		seen[m.ID] = true
+	}
+	for _, want := range []string{"openai/gpt-5", "qwen/qwen3-coder", "x-ai/grok-4"} {
+		if !seen[want] {
+			t.Fatalf("expected %q to survive catalog discovery, missing from %d models", want, len(got350))
+		}
+	}
+
+	// 2. Catalog exceeding 1000 models is deterministically bounded at 1000 after sorting.
+	srv1050 := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		items := make([]map[string]any, 0, 1050)
+		for i := 0; i < 1050; i++ {
+			items = append(items, map[string]any{"id": fmt.Sprintf("m-%04d", i)})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": items})
+	})
+	got1050, err := eng.ListModels(ctx, ListModelsInput{Preset: PresetOpenRouter, BaseURL: srv1050.URL + "/api/v1"})
+	if err != nil {
+		t.Fatalf("ListModels(1050) failed: %v", err)
+	}
+	if len(got1050) != 1000 || got1050[0].ID != "m-0000" || got1050[999].ID != "m-0999" {
+		t.Fatalf("expected deterministic 1000-model ceiling, got len=%d first=%v last=%v",
+			len(got1050), got1050[0].ID, got1050[len(got1050)-1].ID)
+	}
+}
+
+func TestOllamaListModelsReverseProxyPathsAndStatusFallback(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	eng := NewEngine(st, newMemSecrets(), nil)
+
+	pathCases := []struct {
+		name         string
+		basePath     string
+		wantTagsPath string
+	}{
+		{name: "root", basePath: "", wantTagsPath: "/api/tags"},
+		{name: "root_slash", basePath: "/", wantTagsPath: "/api/tags"},
+		{name: "v1", basePath: "/v1", wantTagsPath: "/api/tags"},
+		{name: "v1_models", basePath: "/v1/models", wantTagsPath: "/api/tags"},
+		{name: "proxy_v1", basePath: "/ollama/v1", wantTagsPath: "/ollama/api/tags"},
+		{name: "proxy_v1_models", basePath: "/ollama/v1/models", wantTagsPath: "/ollama/api/tags"},
+		{name: "proxy_root", basePath: "/ollama", wantTagsPath: "/ollama/api/tags"},
+		{name: "proxy_api", basePath: "/ollama/api", wantTagsPath: "/ollama/api/tags"},
+		{name: "api_v1_no_double_api", basePath: "/api/v1", wantTagsPath: "/api/tags"},
+		{name: "proxy_api_v1_no_double_api", basePath: "/ollama/api/v1", wantTagsPath: "/ollama/api/tags"},
+		{name: "api_v1_models_no_double_api", basePath: "/api/v1/models", wantTagsPath: "/api/tags"},
+		{name: "proxy_api_tags", basePath: "/ollama/api/tags", wantTagsPath: "/ollama/api/tags"},
+		{name: "proxy_double_slash_v1", basePath: "/ollama//v1", wantTagsPath: "/ollama/api/tags"},
+		{name: "non_segment_myv1", basePath: "/myv1", wantTagsPath: "/myv1/api/tags"},
+		{name: "non_segment_myapi", basePath: "/myapi", wantTagsPath: "/myapi/api/tags"},
+	}
+
+	for _, tc := range pathCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var fallbackPath atomic.Value
+			srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == tc.wantTagsPath {
+					fallbackPath.Store(r.URL.Path)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"models": []map[string]any{{"name": "qwen3:8b"}},
+					})
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/tags") {
+					fallbackPath.Store(r.URL.Path)
+				}
+				http.NotFound(w, r)
+			})
+			models, err := eng.ListModels(ctx, ListModelsInput{
+				Preset:  PresetOllama,
+				BaseURL: srv.URL + tc.basePath,
+			})
+			if err != nil {
+				t.Fatalf("ListModels(%q) failed: %v (observed fallback path=%v)", tc.basePath, err, fallbackPath.Load())
+			}
+			if fallbackPath.Load() != tc.wantTagsPath {
+				t.Fatalf("fallback path = %v, want %q", fallbackPath.Load(), tc.wantTagsPath)
+			}
+			if len(models) != 1 || models[0].ID != "qwen3:8b" {
+				t.Fatalf("unexpected models: %+v", models)
+			}
+		})
+	}
+
+	// Verify 404, 405, and 501 on /v1/models all cleanly fall back to /api/tags and keep same-origin auth header.
+	for _, code := range []int{http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented} {
+		t.Run(fmt.Sprintf("status_%d_falls_back", code), func(t *testing.T) {
+			var gotAuth atomic.Value
+			srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/ollama/api/tags" {
+					gotAuth.Store(r.Header.Get("Authorization"))
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"models": []map[string]any{{"model": "llama4:scout"}},
+					})
+					return
+				}
+				http.Error(w, "unsupported route", code)
+			})
+			models, err := eng.ListModels(ctx, ListModelsInput{
+				Preset:  PresetOllama,
+				BaseURL: srv.URL + "/ollama/v1",
+				APIKey:  "sk-ollama-proxy",
+			})
+			if err != nil || len(models) != 1 || models[0].ID != "llama4:scout" {
+				t.Fatalf("status %d fallback failed: (%+v, %v)", code, models, err)
+			}
+			if gotAuth.Load() != "Bearer sk-ollama-proxy" {
+				t.Fatalf("status %d fallback auth header = %v, want Bearer sk-ollama-proxy", code, gotAuth.Load())
+			}
+		})
+	}
+
+	// Non-empty 200 /v1/models MUST return immediately without probing /api/tags.
+	t.Run("non_empty_v1_models_skips_tags", func(t *testing.T) {
+		var tagsHits atomic.Int32
+		srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/tags") {
+				tagsHits.Add(1)
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"id": "qwen3:8b"}},
+			})
+		})
+		models, err := eng.ListModels(ctx, ListModelsInput{
+			Preset:  PresetOllama,
+			BaseURL: srv.URL + "/ollama/v1",
+		})
+		if err != nil || len(models) != 1 || models[0].ID != "qwen3:8b" {
+			t.Fatalf("unexpected non-empty Ollama models: (%+v, %v)", models, err)
+		}
+		if tagsHits.Load() != 0 {
+			t.Fatalf("expected 0 /api/tags hits when /v1/models returned models, got %d", tagsHits.Load())
+		}
+	})
+}
+
+func TestOllamaListModelsEmptyOpenAIAndParentCancel(t *testing.T) {
+	st := openTestStore(t)
+	eng := NewEngine(st, newMemSecrets(), nil)
+
+	// 1. Valid 200 {"data":[]} when /api/tags returns 404 yields non-nil empty slice, nil error.
+	srvEmpty404 := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+			return
+		}
+		http.NotFound(w, r)
+	})
+	emptyModels, err := eng.ListModels(context.Background(), ListModelsInput{
+		Preset:  PresetOllama,
+		BaseURL: srvEmpty404.URL + "/v1",
+	})
+	if err != nil {
+		t.Fatalf("expected nil error on valid empty 200 /v1/models + 404 /api/tags, got: %v", err)
+	}
+	if emptyModels == nil || len(emptyModels) != 0 {
+		t.Fatalf("expected non-nil empty slice, got %#v", emptyModels)
+	}
+
+	// 2. Valid 200 {"data":[]} falls back to /api/tags and returns tag models when available.
+	srvEmptyWithTags := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ollama/v1/models" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+			return
+		}
+		if r.URL.Path == "/ollama/api/tags" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []map[string]any{{"name": "gemma3:4b"}}})
+			return
+		}
+		http.NotFound(w, r)
+	})
+	tagModels, err := eng.ListModels(context.Background(), ListModelsInput{
+		Preset:  PresetOllama,
+		BaseURL: srvEmptyWithTags.URL + "/ollama/v1",
+	})
+	if err != nil || len(tagModels) != 1 || tagModels[0].ID != "gemma3:4b" {
+		t.Fatalf("expected fallback tag model when /v1/models empty, got (%+v, %v)", tagModels, err)
+	}
+
+	// 3. Parent cancellation during /api/tags probe MUST propagate error instead of masking as empty success.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srvCancelInFallback := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+			return
+		}
+		cancel()
+		<-r.Context().Done()
+	})
+	if got, err := eng.ListModels(cancelCtx, ListModelsInput{
+		Preset:  PresetOllama,
+		BaseURL: srvCancelInFallback.URL + "/v1",
+	}); err == nil {
+		t.Fatalf("expected cancellation error when parent ctx canceled during /api/tags, got models=%+v", got)
+	}
+}
+
+func TestOllamaListModelsNoFallbackOnAuthSecurityOrServerErrors(t *testing.T) {
+	st := openTestStore(t)
+	eng := NewEngine(st, newMemSecrets(), nil)
+
+	const secretKey = "sk-ollama-proxy-secret-999"
+
+	cases := []struct {
+		name           string
+		handler        http.HandlerFunc
+		wantErrContain string
+	}{
+		{
+			name: "http_401_preserved_and_redacted",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid bearer ` + secretKey + `"}}`))
+			},
+			wantErrContain: "HTTP 401",
+		},
+		{
+			name: "http_403_preserved",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+			},
+			wantErrContain: "HTTP 403",
+		},
+		{
+			name: "http_429_preserved",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "rate limited", http.StatusTooManyRequests)
+			},
+			wantErrContain: "HTTP 429",
+		},
+		{
+			name: "http_500_preserved",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "upstream crash", http.StatusInternalServerError)
+			},
+			wantErrContain: "HTTP 500",
+		},
+		{
+			name: "http_302_redirect_blocked_no_fallback",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", "https://evil.example/steal")
+				w.WriteHeader(http.StatusFound)
+			},
+			wantErrContain: "redirect",
+		},
+		{
+			name: "oversized_2mib_body_no_fallback",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(strings.Repeat("a", MaxResponseBytes+64)))
+			},
+			wantErrContain: "exceeded",
+		},
+		{
+			name: "malformed_json_no_fallback",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("{not-json"))
+			},
+			wantErrContain: "parse models response",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var tagsHits atomic.Int32
+			srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/tags") {
+					tagsHits.Add(1)
+					http.NotFound(w, r)
+					return
+				}
+				tc.handler(w, r)
+			})
+			_, err := eng.ListModels(context.Background(), ListModelsInput{
+				Preset:  PresetOllama,
+				BaseURL: srv.URL + "/ollama/v1",
+				APIKey:  secretKey,
+			})
+			if err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			if tagsHits.Load() != 0 {
+				t.Fatalf("%s unexpectedly fell back to /api/tags (%d hits); err=%v", tc.name, tagsHits.Load(), err)
+			}
+			if !strings.Contains(err.Error(), tc.wantErrContain) {
+				t.Fatalf("%s error = %q, want substring %q", tc.name, err.Error(), tc.wantErrContain)
+			}
+			if strings.Contains(err.Error(), secretKey) {
+				t.Fatalf("%s error leaked secret API key: %q", tc.name, err.Error())
+			}
+			if tc.name == "http_401_preserved_and_redacted" && !strings.Contains(err.Error(), "[REDACTED]") {
+				t.Fatalf("%s expected [REDACTED] marker in sanitized error, got %q", tc.name, err.Error())
+			}
+		})
+	}
+
+	// Pre-canceled context MUST NOT hit /api/tags either.
+	t.Run("pre_canceled_ctx_no_fallback", func(t *testing.T) {
+		var totalHits atomic.Int32
+		srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+			totalHits.Add(1)
+			http.NotFound(w, r)
+		})
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := eng.ListModels(canceledCtx, ListModelsInput{
+			Preset:  PresetOllama,
+			BaseURL: srv.URL + "/v1",
+		}); err == nil {
+			t.Fatal("expected error for pre-canceled context")
+		}
+		if totalHits.Load() != 0 {
+			t.Fatalf("expected 0 HTTP requests for pre-canceled ctx, got %d", totalHits.Load())
+		}
+	})
+}

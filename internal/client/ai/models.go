@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,7 +11,16 @@ import (
 	"strings"
 )
 
-const maxDiscoveredModels = 200
+const maxDiscoveredModels = 1000
+
+type modelsHTTPError struct {
+	statusCode int
+	detail     string
+}
+
+func (e *modelsHTTPError) Error() string {
+	return fmt.Sprintf("models endpoint returned HTTP %d: %s", e.statusCode, e.detail)
+}
 
 // ListModels fetches available model IDs from the configured or draft provider endpoint
 // without leaking saved Keychain credentials across presets or origins.
@@ -44,14 +54,75 @@ func (e *Engine) ListModels(ctx context.Context, in ListModelsInput) ([]ModelInf
 	case PresetGoogle:
 		return fetchGoogleModels(reqCtx, client, normURL, apiKey)
 	case PresetOllama:
-		models, mErr := fetchOpenAIModels(reqCtx, client, normURL, apiKey)
-		if mErr == nil && len(models) > 0 {
-			return models, nil
-		}
-		return fetchOllamaTagModels(reqCtx, client, origin, apiKey)
+		return fetchOllamaModels(ctx, reqCtx, client, normURL, apiKey)
 	default:
 		return fetchOpenAIModels(reqCtx, client, normURL, apiKey)
 	}
+}
+
+func fetchOllamaModels(parentCtx, reqCtx context.Context, client *http.Client, base *url.URL, apiKey string) ([]ModelInfo, error) {
+	models, mErr := fetchOpenAIModels(reqCtx, client, base, apiKey)
+	if mErr == nil {
+		if len(models) > 0 {
+			return models, nil
+		}
+		if parentCtx.Err() != nil {
+			return nil, parentCtx.Err()
+		}
+		if reqCtx.Err() != nil {
+			return models, nil
+		}
+		tagModels, tErr := fetchOllamaTagModels(reqCtx, client, base, apiKey)
+		if tErr == nil {
+			return tagModels, nil
+		}
+		if parentCtx.Err() != nil {
+			return nil, tErr
+		}
+		return models, nil
+	}
+	if !shouldFallbackOllamaTags(reqCtx, mErr) {
+		return nil, mErr
+	}
+	return fetchOllamaTagModels(reqCtx, client, base, apiKey)
+}
+
+func shouldFallbackOllamaTags(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var httpErr *modelsHTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	switch httpErr.statusCode {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return true
+	default:
+		return false
+	}
+}
+
+func ollamaTagsURL(base *url.URL) string {
+	u := *base
+	u.RawPath = ""
+	p := strings.TrimRight(u.Path, "/")
+	if strings.HasSuffix(p, "/api/tags") {
+		u.Path = p
+		return u.String()
+	}
+	if strings.HasSuffix(p, "/models") {
+		p = strings.TrimRight(strings.TrimSuffix(p, "/models"), "/")
+	}
+	if strings.HasSuffix(p, "/v1") {
+		p = strings.TrimRight(strings.TrimSuffix(p, "/v1"), "/")
+	}
+	if strings.HasSuffix(p, "/api") {
+		u.Path = p + "/tags"
+	} else {
+		u.Path = p + "/api/tags"
+	}
+	return u.String()
 }
 
 func fetchOpenAIModels(ctx context.Context, client *http.Client, base *url.URL, apiKey string) ([]ModelInfo, error) {
@@ -88,12 +159,12 @@ func fetchOpenAIModels(ctx context.Context, client *http.Client, base *url.URL, 
 	return normalizeModelList(out), nil
 }
 
-func fetchOllamaTagModels(ctx context.Context, client *http.Client, origin, apiKey string) ([]ModelInfo, error) {
+func fetchOllamaTagModels(ctx context.Context, client *http.Client, base *url.URL, apiKey string) ([]ModelInfo, error) {
 	headers := map[string]string{}
 	if apiKey != "" {
 		headers["Authorization"] = "Bearer " + apiKey
 	}
-	body, err := doModelsGET(ctx, client, origin+"/api/tags", headers, apiKey)
+	body, err := doModelsGET(ctx, client, ollamaTagsURL(base), headers, apiKey)
 	if err != nil {
 		return nil, err
 	}
@@ -215,10 +286,13 @@ func doModelsGET(ctx context.Context, client *http.Client, rawURL string, header
 
 	body, err := readBoundedBody(resp.Body, MaxResponseBytes)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read models response: %s", sanitizeErrorMessage(err, apiKey))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("models endpoint returned HTTP %d: %s", resp.StatusCode, extractUpstreamError(body, apiKey))
+		return nil, &modelsHTTPError{
+			statusCode: resp.StatusCode,
+			detail:     extractUpstreamError(body, apiKey),
+		}
 	}
 	return body, nil
 }
