@@ -376,7 +376,7 @@ func TestAIServiceUndoBatchOutcomeConflictAndNoSpuriousSync(t *testing.T) {
 	}
 	taskID := res.Effects[0].TargetID
 
-	// Modify task out-of-band to force G-UNDO-CONFLICT.
+	// Modify task out-of-band to trigger undo conflict protection.
 	edited := "Edited by user"
 	if _, err := st.UpdateTask(ctx, taskID, store.TaskUpdateInput{Title: &edited}); err != nil {
 		t.Fatal(err)

@@ -12,14 +12,33 @@
 graph TB
     subgraph GoBackend["Go 模块边界（dir 粒度无环：graph/no-cycles）"]
         CmdApp["cmd/app"] --> SecretsPkg["internal/client/secrets"]
-        CmdApp --> ClientPkg["internal/client/{ai,analytics,platform,service,pomodoro,reminder,syncer,store}"]
+        CmdApp --> AppClientPkg["internal/client/{ai,platform,pomodoro,reminder,service,syncer}"]
+        CmdApp --> ClientStore["internal/client/store"]
+        CmdApp --> SharedLeaf["internal/domain & internal/syncproto（零出度叶包）"]
+        AppClientPkg --> ClientAnalytics["internal/client/analytics（由 ai / cli / mcp 导入）"]
+        AppClientPkg --> ClientStore
+        AppClientPkg --> SharedLeaf
         CmdTickgo["cmd/tickgo"] --> CLIPkg["internal/client/cli"]
         CLIPkg --> MCPPkg["internal/client/mcp"]
-        CLIPkg --> ClientPkg
-        MCPPkg --> ClientPkg
-        CmdSrv["cmd/server"] --> ServerPkg["internal/server/{api,auth,hub,store}"]
-        ClientPkg --> SharedLeaf["internal/domain & internal/syncproto（零出度叶包）"]
-        ServerPkg --> SharedLeaf
+        CLIPkg --> ClientAnalytics
+        CLIPkg --> ClientStore
+        CLIPkg --> SharedLeaf
+        MCPPkg --> ClientAnalytics
+        MCPPkg --> ClientStore
+        MCPPkg --> SharedLeaf
+        ClientAnalytics --> ClientStore
+        ClientAnalytics --> SharedLeaf
+        ClientStore --> SharedLeaf
+        CmdSrv["cmd/server"] --> ServerAPI["internal/server/api"]
+        CmdSrv --> ServerAuth["internal/server/auth"]
+        CmdSrv --> ServerStore["internal/server/store"]
+        CmdSrv --> SharedLeaf
+        ServerAPI --> ServerHub["internal/server/hub"]
+        ServerAPI --> ServerAuth
+        ServerAPI --> ServerStore
+        ServerAPI --> SharedLeaf
+        ServerHub --> SharedLeaf
+        ServerStore --> SharedLeaf
     end
 
     subgraph Frontend["前端 6 层单向分层（graph/layer/frontend-layers + graph/no-cycles）"]
@@ -58,27 +77,117 @@ graph TB
 
 ## 既有原语与唯一闸口
 
-改动下列能力时必须复用既有唯一入口，禁止绕过或另起平行实现：
+改动下列能力时必须复用既有唯一入口，禁止绕过或另起平行实现。下表提供快速索引，详细不变量与禁止项见各分域细则。
 
-| 原语 / 能力 | 唯一入口路径 | 守住的不变量 | 禁止绕过的底层方式 / 门禁 |
-|------------|-------------|-------------|--------------------------|
-| 客户端凭据存储 | `internal/client/secrets/secrets.go`（`SecretStore` / `KeychainSecrets` / `MemorySecrets`）、`cmd/app/main.go`（`newSecretStore`） | 生产构建（`mygo.IsDev() == false`）默认严格将 Access/Refresh Token 与 AI API Key（按 `ai_api_key:<preset>` + Origin 隔离）存入系统 Keychain/Keystore（多实例按 `deviceID` 前缀隔离）；本地 `mygo dev`（`mygo.IsDev() == true`）或显式 `TICKGO_MEMORY_SECRETS=1` 时走纯进程内存 `MemorySecrets` 以避免 ad-hoc 热重载反复弹系统钥匙串（`TICKGO_MEMORY_SECRETS=0` 可在 dev 中显式切回系统钥匙串）；未登录云同步或当前预设未绑定 KeyOrigin 时启动与配置读取惰性跳过钥匙串访问；全路径均不落明文文件、不写入 SQLite、不暴露给 WebView；`syncer` 与 `ai` 均持消费端 3 方法 `SecretStore` 窄接口脱钩 `mygo`，由 `cmd/app` 统一注入 | 禁止将 token/password/apiKey 写入 `sync_meta`、日志文件或经 IPC 传回前端；禁止跨 Preset/Origin 继承 AI 密钥；禁止让生产构建默认回退 `MemorySecrets` |
-| App 内嵌 AI 引擎与安全调用 | `internal/client/ai/{config.go,client.go,providers.go,schemas.go,models.go,prompts.go,diffview.go,engine.go}`、`internal/client/service/ai.go` | 基于 `charm.land/fantasy` 原生多厂商 AI SDK（OpenAI Responses/Chat、Anthropic、Google Gemini、OpenRouter、DeepSeek/Ollama/Custom OpenAI-Compatible）与动态 `/models` 发现，默认关闭（`enabled=false`）；`SaveConfig` 持锁先写 Keychain 再写纯本地 `sync_meta`（`SetMeta` 失败时做 Keychain 补偿）；`ValidateBaseURL` 仅许 `http`/`https` 并拒内嵌凭据/Query/Fragment；每请求 `safeRoundTripper` 钉死同源、采用白名单重建出站请求头并按当前预设仅注入单个凭据头（彻底阻断宿主机环境变量凭据与 `OPENAI_CUSTOM_HEADERS` 泄漏）、清除 URL `?key=`、禁 3xx 重定向（`http.ErrUseLastResponse`）、限制响应/流体积（2 MiB / 4 MiB）且上游错误先脱敏后截断；流式思考与进度经 `*mygo.Channel[ai.StreamEvent]` 推送；`ReviewRequest` 支持可选 `listId` 透传复盘隔离；全部写提案经原生结构化工具调用（开放时间块/提醒/非覆写 `appendNotes`，不向内嵌 LLM 暴露 `create_task` 历史 `done`）与 `Store.PreviewActionBatch`（含全字段 Diff 与高影响警告，其中 `appendNotes` 不触发覆写警告）并由用户确认后再调 `ApplyProposal`；`UndoBatch` 返回强类型 `UndoBatchOutcome` 守住 `G-UNDO-CONFLICT` | `graph/forbid/ai-no-mygo`、`graph/forbid/ai-no-syncer`、`graph/forbid/server-no-ai-sdk`；禁止跟随重定向或泄漏宿主机环境变量密钥与自定义请求头、禁止未预览确认直接调用 `ApplyActionBatch`、禁止 `SaveConfig` 触发云同步 `onMutate` |
-| 快速添加持久化 | `internal/client/store/quickadd.go`（`Store.QuickAddTask` / `quickAddTaskTx`） | 唯一解析内联语法、前置 `domain.ValidateTaskTitle`、去重合并默认/内联标签并继承当前视图默认上下文（含日历时段 `DefaultStartAtMs` / `DefaultDurationMin`）的入口；`TaskService.QuickAddInContext` 与批次 `quick_add` 均复用本闸口 | 禁止在 `internal/client/service/`、`actions*.go` 或其他入口重复拼装 `domain.ParseQuickAdd` + `CreateTag` + `CreateTaskWithInput` |
-| AI / CLI 原子批次写、只读投影与撤销账本 | `internal/client/store/{actions.go,actions_types.go,actions_ops.go,actions_helpers.go,actions_schedule.go,actions_undo.go,queries.go}`、`internal/client/analytics/{context.go,review.go}`、`internal/client/cli/dbpath.go` | 闭集 7 种非删除动作（删除在类型与校验边界不可表达）；`ActionOp` 支持时间块（`startDate`/`startAtMs`/`durationMin *int`/`clearTimeBlock`，显式 `durationMin` 前置校验 15–720 分钟并与 `domain.ValidateTimeBlock` / `DueAtMs` / `DueAllDay` 保持一致）、提醒（`remindDate`/`remindAtMs`/`clearRemind`）、`update_task` 非覆写式 `appendNotes`（与 `notes` 互斥且禁空）及 `create_task` 历史迁移 `status`（`todo`/`done`/`wont_do`）与 `completedDate`/`completedAtMs`（`update_task` 仍禁止直接设 `status=done`）；`PreviewActionBatch` 经真实事务 `ROLLBACK` 零副作用试算；`ApplyActionBatch` 单事务原子写业务表、`tasks_fts`、`sync_outbox` 与纯本地 `ai_action_batches`（保留最新 50 批、不入同步）；`UndoActionBatch` 覆盖 `tasks`/`tags`/`task_tags`/`subtasks`/`lists` 冲突检测、按防孤儿顺序写回且严格使用单调递增 `updated_at_ms` 兼容 LWW；`analytics` 仅经 `*store.Store` 公开只读方法聚合工作区快照与复盘统计（零写权限与裸 `*sqlite.Tx`），`BuildReviewSummary` 支持可选 `listId` 隔离完成任务（经 `ListCompletedTasksInListSince` 在 SQL 层先过滤再 `LIMIT`）、关联专注（`FocusSessionRow.TaskListID` 保留已软删任务历史标题并过滤已软删清单）与拖延信号；`OpenReadOnly` 与 `cli.ResolveDBPath` 对缺失库零建库 | 禁止在批次动作中暴露永久删除操作、禁止放宽 `update_task` 设 `status=done` 或绕过时间块/互斥前置校验、禁止将 `ai_action_batches` 写入 `sync_outbox`、禁止在撤销时倒退 `updated_at_ms` 或绕过跨实体冲突检查静默覆盖、禁止向 `store` 外暴露裸 `*sqlite.Tx` |
-| 本机 CLI / `stdio` MCP 与跨进程刷新 | `cmd/tickgo/`、`internal/client/cli/`、`internal/client/mcp/`、`cmd/app/watcher.go` | `cmd/tickgo/main.go` 仅保留薄入口，CLI 命令编排、格式化与 DB 路径解析归属 `internal/client/cli/`（含只读 `lists` 固定 `{"inboxCount","lists":[...]}` 非空数组契约、`review --list` 与 `tasks list --fields`/`--limit 0`，缺失库零建库）；零外部依赖 JSON-RPC 2.0 `stdio` MCP（`stdout` 严禁混入日志、4 MiB 限流），全部 7 个工具在 `tools/list` 显式输出非 `omitempty` 的标准 `annotations`（`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`：4 个只读工具 `readOnlyHint: true`，3 个写工具含 `tickgo_batch_actions` 强制 `readOnlyHint: false`）以对接宿主 Agent 只读护栏；本地开发脚本 `build:cli` 禁用 `-trimpath` 以保持 `mygo/plugins/sqlite` `libSqlitecore` 原生库定位（`MYGO_NATIVE_SQLITECORE` / 可执行文件同目录 / 本机缓存），跨机分发的发布归档（`.github/workflows/release-client.yml`）则以 `-trimpath` 编译并随包携带 `libSqlitecore.dylib` 置于 `tickgo` 同目录；`cmd/app` 仅在 `WhenReady` 后由单协程轮询 `PRAGMA data_version` 并借 `wakeCh` 非阻塞激活检查，检测到外部提交后广播 `DataChanged` 并唤醒同步 | 禁止向 `mcp` `stdout` 输出非协议文本、禁止给 MCP `annotations` 布尔字段加 `omitempty` 或将可写工具误标为 `readOnlyHint: true`、禁止给本地 `build:cli` 添加 `-trimpath`、禁止发布不含 `libSqlitecore.dylib` 的裸 CLI 二进制、禁止在 `WhenReady` 前或在 UI 主线程直接执行外部 SQLite 轮询 |
-| 客户端本地 JSON 快照导出与导入 | `internal/client/store/{portability_export.go,portability_validate.go,portability_import.go}`、`internal/client/service/app.go`、`internal/client/cli/portability.go`、`frontend/src/features/backup/DataPortabilityModal.tsx` | 仅导出活跃领域表（`lists`/`tags`/`tasks`/`subtasks`/`task_tags`/`focus_sessions`），零凭据泄漏；导入前由 `ParseAndValidateSnapshot` 校验版本、32 MiB 体积上限、同步线缆上限（ID ≤ 128 字节、单记录 ≤ 256 KiB、任务/标签 ID 禁含 `:`）、实体字段与防重 ID（且 CLI 先校验再开库零建库副作用），单 SQLite 事务内按父先于子顺序非破坏合并（不删除无关本地记录、复用 `domain.ValidateTagName` 重映射同规范名标签防 UNIQUE 冲突），全部写入行经 `enqueueOutboxTx` 进入同步队列；`tickgo export` 经 `OpenReadOnly` 零副作用导出 | 禁止将 `sync_meta`、token、AI API Key 或 `ai_action_batches` 写入导出快照；禁止未校验直接落库或让超限记录毒化 `sync_outbox`、禁止在导入时删除快照外本地数据或绕过 `enqueueOutboxTx` |
-| 客户端本地写、时间块与全量快照裁剪 | `internal/client/store/sync.go`（`enqueueOutboxTx`）、各实体写入事务（`s.db.TransactionFunc`：`lists.go`/`tasks.go`/`tags.go`/`subtasks.go`/`focus.go`/`quickadd.go`/`portability_import.go`）与 `internal/client/store/sync_apply.go`（`pruneMissingSnapshotRowsTx`、`applyRemoteTagTx`） | 本地变更与 `tasks_fts`、`sync_outbox` 在同一 SQLite 事务内原子提交；`Task` 可选时间块（`StartAtMs`/`DurationMin`，v4 迁移，经 `domain.ValidateTimeBlock` 校验 15–720 分钟并与 `DueAtMs`/`DueAllDay` 保持一致）向后兼容旧客户端与服务端透明 JSON 同步，`OpenReadOnly` 探测列存在性对未迁移旧库零写兼容；远端标签写入统一走 `domain.ValidateTagName`（畸形名称安全降级至 `item.ID` 不阻塞拉取）并分配无冲突 `normalized_name`，槽位释放后按 `id ASC` 确定性本地自愈（不改 `updated_at_ms`、不入 `sync_outbox`）；全量快照裁剪按子表先于父表外键顺序执行、同步清 `tasks_fts`、且绝不误删仍在 `sync_outbox` 等待推送的本地记录 | 禁止绕过 `enqueueOutboxTx` 直写业务表，禁止破坏时间块字段一致性或旧库只读兼容，禁止远端标签绕过规范化或因 `normalized_name` 冲突阻塞同步，禁止自愈标签时写入 `sync_outbox`，禁止打乱快照裁剪外键顺序或跳过 `sync_outbox` 保护 |
-| 客户端同步并发与生命周期 | `internal/client/syncer/{syncer.go,http.go,ws.go}`、`cmd/app/main.go` | 严格遵守 `syncMu` → `refreshMu` → `mu` 锁序（不在持 `mu` 时调用 `cancel()` 或执行网络/Keychain I/O）；首次登录须先 `EnqueueAllForInitialSync` 再落盘 `owner_user_id`；`refreshTokens` 与 `storeAuthTokensAndResetWS` 均先写 `secretRefreshToken` 再写 `secretAccessToken`（轮换部分写失败时清理过期 access token 自愈防 `ErrTokenReuse`，登录部分写失败回滚 refresh token 且元数据落盘失败清理凭据），Keychain 读 I/O 错误与缺失 token 严格分离不误判 `StateAuthExpired`；登录与 `Logout` 递增 `sessionEpoch` 并取消 `wsCancel`，`Close` 取消 `wsCancel`、置 `stopped=true` 并关闭 `stopCh`、`Run` 同步回收后台推送协程；`connectAndListenWS` 异步派发同步至 `runDebouncedPushLoop` 保持 `conn.Read` 不饿死 Ping/Pong 控制帧，`dialSyncWS` 遇 401 刷新后立即重试一次；`WakeReconnect`（网络恢复/休眠唤醒）强制取消在途 `wsCancel` 零退避重连，`ProbeOrReconnect`（窗口切回前台）经连接内受 `wsGen` 守卫并同步回收的单探活协程 `conn.Ping` 检测半开连接 | 禁止在持 `mu` 期间反向获取 `refreshMu`/`syncMu` 或执行 I/O，禁止先写 `secretAccessToken` 再写 `secretRefreshToken`，禁止将 Keychain 读 I/O 错误误判为 `errAuthExpired`，禁止在 WS 读协程内同步阻塞 `SyncNow` 饿死控制帧，禁止在 `ProbeOrReconnect` 无界派生探活协程或绕过 `sessionEpoch`/`wsGen`/`stopped` 校验改写连接状态，禁止跳过跨账号本地库所有权拦截 |
-| 服务端会话轮换与重放防护 | `internal/server/store/auth.go`（`RotateSession`、`ResetUserPassword`、`DeleteUser`）与 `internal/server/auth/{jwt.go,password.go}` | 单事务校验 `deviceID`、过期时间与吊销标记；收到已吊销 refresh token（重放）立即在同事务内吊销整个会话家族并返回 `ErrTokenReuse`；`ResetUserPassword` 单事务更新密码哈希并吊销该用户全部活跃会话；`DeleteUser` 单事务删除账号并级联清理该用户会话与同步表；密码统一 Argon2id，令牌在库中仅存哈希 | 禁止在事务外拆步执行查旧/吊销/签新或重置密码后遗留旧会话，禁止跳过 `deviceID` 绑定或明文存储 refresh token |
-| 服务端多租户同步存储 | `internal/server/store/sync.go`（`ApplyPush`、`PullChanges`）与 `internal/server/api/sync.go`（`authenticateRequest`） | 全部读写 SQL 显式限定 `WHERE user_id = ?`；`authenticateRequest` 与 `ApplyPush`/`PullChanges` 均在同事务/入口校验账号仍存在（缺失返回 `ErrNotFound`→`401 UNAUTHORIZED`，瞬态 DB 错误保持 `500`），防止已删账号触发空 `full=1` 快照裁剪或外键 500；`ApplyPush` 单事务确定性 LWW（`domain.CompareVersion`）与单调 `seq_alloc`；`PullChanges` 落后 `min_available_seq` 且非全量快照时返回 `ErrResyncRequired`，全量末页将 `NextSeq` 钳位至 `>= min_available_seq` | 禁止省去 `user_id` 过滤条件、绕过已删账号存在性校验或 `validateChangeRecord`，禁止将非 `ErrNotFound` 存储错误误判为 `401`，禁止在非全量拉取下吞掉 `ErrResyncRequired` |
-| 桌面/移动启动与后台保活 | `cmd/app/main.go`（`bindServices` / `startRuntime`）与 `internal/client/platform/{desktop.go,mobile.go}`（`RunBackgroundTask`） | 服务绑定早于 `mygo.App.Run()`，SQLite 与运行时初始化全部推迟至 `WhenReady`（确保 `mygo generate` / `mygo dev` 无副作用）；`RunBackgroundTask` 在前台切后台时同步申请 `mygo.Power.KeepRunning` 再异步执行，纯本地离线模式切后台不申请系统保活 | 禁止在 `WhenReady` 之前打开 SQLite 或触发 FFI；禁止在 goroutine 内部延迟申请 `KeepRunning` |
-| 前端 IPC 绑定、通道桥接、跨层类型与堆叠弹窗 | `frontend/src/generated/mygo.ts`、`frontend/src/lib/mygoChannel.ts`、`frontend/src/lib/types.ts`、`frontend/src/hooks/useDialogA11y.ts` | `mygo.ts` 由 `./node_modules/.bin/mygo generate` 唯一产出（路径定义于 `mygo.config.ts`）；流式 `mygo-runtime` `Channel` 创建与 `AbortSignal` 取消/释放统一收口至 `lib/mygoChannel.ts`（`runWithMyGoChannel`）；跨层共享类型归属 `lib/types.ts`；所有模态窗/抽屉复用 `useDialogA11y` 统一协调顶层 Escape 栈、busy 锁与 Tab 焦点环 | `graph/forbid/frontend-no-raw-mygo-runtime`、`graph/layer/frontend-layers`；禁止手改 `frontend/src/generated/mygo.ts`；禁止在 `components/` 或 `hooks/` 向上导入 `features/`；禁止各弹窗私自监听全局 `Escape` 破坏堆叠关闭顺序 |
+| 原语 / 能力 | 唯一入口路径 | 核心职责 |
+|------------|-------------|---------|
+| 客户端凭据存储 | `internal/client/secrets/secrets.go`、`cmd/app/main.go`（`newSecretStore`） | 生产 Keychain / 开发内存隔离，零明文落盘与前端暴露 |
+| App 内嵌 AI 引擎与安全调用 | `internal/client/ai/*`、`internal/client/service/ai.go` | 多厂商 SDK、白名单同源传输、预览确认与冲突保护撤销 |
+| 快速添加持久化 | `internal/client/store/quickadd.go`（`Store.QuickAddTask` / `quickAddTaskTx`） | 内联语法解析、校验、去重标签与视图上下文继承唯一入口 |
+| AI / CLI 原子批次写、只读投影与撤销账本 | `internal/client/store/{actions*.go,queries.go}`、`internal/client/analytics/*`、`internal/client/cli/dbpath.go` | 7 种非删除动作、回滚试算、原子批次写与跨实体冲突撤销 |
+| 本机 CLI / `stdio` MCP 与跨进程刷新 | `cmd/tickgo/`、`internal/client/cli/`、`internal/client/mcp/`、`cmd/app/watcher.go` | 薄入口 CLI、零依赖 JSON-RPC `stdio` MCP 与 `data_version` 监听 |
+| 客户端本地 JSON 快照导出与导入 | `internal/client/store/portability_*.go`、`internal/client/service/app.go`、`internal/client/cli/portability.go`、`frontend/src/features/backup/DataPortabilityModal.tsx` | 零凭据导出、入库前线缆限额校验与非破坏事务合并 |
+| 客户端本地写、时间块与全量快照裁剪 | `internal/client/store/{sync.go,sync_apply.go}` 与各实体写事务 | 原子写业务表/`tasks_fts`/`sync_outbox`、时间块校验与防误删裁剪 |
+| 客户端同步并发与生命周期 | `internal/client/syncer/{syncer.go,http.go,ws.go}`、`cmd/app/main.go` | 固定锁序、令牌轮换顺序、WS 控制帧解耦与前后台重连探活 |
+| 服务端会话轮换与重放防护 | `internal/server/store/auth.go`、`internal/server/auth/{jwt.go,password.go}` | 单事务会话轮换、重放整族吊销、改密清会话与 Argon2id |
+| 服务端多租户同步存储 | `internal/server/store/sync.go`、`internal/server/api/sync.go` | `user_id` 租户隔离、删号拦截、确定性 LWW 与 `ErrResyncRequired` |
+| 服务端脱敏日志与 HTTP 超时 | `internal/server/api/server.go`、`cmd/server/serve.go`（`buildHTTPServer`） | 脱敏 `slog` 诊断日志、WS `Hijack` 透传与固定读头/空闲超时（零读写超时保 WS） |
+| 桌面/移动启动与后台保活 | `cmd/app/main.go`、`internal/client/platform/{desktop.go,mobile.go}` | `WhenReady` 延后初始化与切后台同步申请保活 |
+| 前端 IPC 绑定、通道桥接、跨层类型与堆叠弹窗 | `frontend/src/generated/mygo.ts`、`frontend/src/lib/{mygoChannel.ts,types.ts}`、`frontend/src/hooks/useDialogA11y.ts` | 单向生成绑定、流式 Channel 收口、跨层类型与顶层 Escape 栈 |
+
+### 客户端凭据与内嵌 AI
+
+- **客户端凭据存储**（`internal/client/secrets/secrets.go`：`SecretStore` / `KeychainSecrets` / `MemorySecrets`；`cmd/app/main.go`：`newSecretStore`）
+  - 生产构建（`mygo.IsDev() == false`）默认严格将 Access/Refresh Token 与 AI API Key（按 `ai_api_key:<preset>` + Origin 隔离）存入系统 Keychain/Keystore（多实例按 `deviceID` 前缀隔离）。
+  - 本地 `mygo dev`（`mygo.IsDev() == true`）或显式 `TICKGO_MEMORY_SECRETS=1` 时走纯进程内存 `MemorySecrets` 以避免 ad-hoc 热重载反复弹系统钥匙串；`TICKGO_MEMORY_SECRETS=0` 可在 dev 中显式切回系统钥匙串。
+  - 未登录云同步或当前预设未绑定 `KeyOrigin` 时，启动与配置读取惰性跳过钥匙串访问；全路径均不落明文文件、不写入 SQLite、不暴露给 WebView。
+  - `syncer` 与 `ai` 均持消费端 3 方法 `SecretStore` 窄接口脱钩 `mygo`，由 `cmd/app` 统一注入。
+  - **禁止**：将 token/password/apiKey 写入 `sync_meta`、日志文件或经 IPC 传回前端；跨 Preset/Origin 继承 AI 密钥；让生产构建默认回退 `MemorySecrets`。
+
+- **App 内嵌 AI 引擎与安全调用**（`internal/client/ai/{config.go,client.go,providers.go,schemas.go,models.go,prompts.go,diffview.go,engine.go}`、`internal/client/service/ai.go`）
+  - 基于 `charm.land/fantasy` 原生多厂商 AI SDK（OpenAI Responses/Chat、Anthropic、Google Gemini、OpenRouter、DeepSeek/Ollama/Custom OpenAI-Compatible）与动态 `/models` 发现，默认关闭（`enabled=false`）。
+  - `SaveConfig` 持锁先写 Keychain 再写纯本地 `sync_meta`（`SetMeta` 失败时做 Keychain 补偿）；`ValidateBaseURL` 仅许 `http`/`https` 并拒内嵌凭据/Query/Fragment。
+  - 每请求 `safeRoundTripper` 钉死同源、采用白名单重建出站请求头并按当前预设仅注入单个凭据头（彻底阻断宿主机环境变量凭据与 `OPENAI_CUSTOM_HEADERS` 泄漏）、清除 URL `?key=`、禁 3xx 重定向（`http.ErrUseLastResponse`）、限制响应/流体积（2 MiB / 4 MiB）且上游错误先脱敏后截断。
+  - 流式思考与进度经 `*mygo.Channel[ai.StreamEvent]` 推送；`ReviewRequest` 支持可选 `listId` 透传复盘隔离。
+  - 全部写提案经原生结构化工具调用（开放时间块/提醒/非覆写 `appendNotes`，不向内嵌 LLM 暴露 `create_task` 历史 `done`）与 `Store.PreviewActionBatch`（含全字段 Diff 与高影响警告，其中 `appendNotes` 不触发覆写警告），由用户确认后再调 `ApplyProposal`。
+  - `UndoBatch` 返回强类型 `UndoBatchOutcome`：批后若任一受影响实体发生并发修改或删除，阻断静默覆盖并返回冲突详情，须经用户显式确认才允许强制撤销。
+  - **禁止与门禁**：`graph/forbid/ai-no-mygo`、`graph/forbid/ai-no-syncer`、`graph/forbid/server-no-ai-sdk`；禁止跟随重定向或泄漏宿主机环境变量密钥与自定义请求头；禁止未预览确认直接调用 `ApplyActionBatch`；禁止 `SaveConfig` 触发云同步 `onMutate`。
+
+### 本地存储、批次账本、CLI/MCP 与快照导入导出
+
+- **快速添加持久化**（`internal/client/store/quickadd.go`：`Store.QuickAddTask` / `quickAddTaskTx`）
+  - 唯一解析内联语法、前置 `domain.ValidateTaskTitle`、去重合并默认/内联标签并继承当前视图默认上下文（含日历时段 `DefaultStartAtMs` / `DefaultDurationMin`）的入口；`TaskService.QuickAddInContext` 与批次 `quick_add` 均复用本闸口。
+  - **禁止**：在 `internal/client/service/`、`actions*.go` 或其他入口重复拼装 `domain.ParseQuickAdd` + `CreateTag` + `CreateTaskWithInput`。
+
+- **AI / CLI 原子批次写、只读投影与撤销账本**（`internal/client/store/{actions.go,actions_types.go,actions_ops.go,actions_helpers.go,actions_schedule.go,actions_undo.go,queries.go}`、`internal/client/analytics/{context.go,review.go}`、`internal/client/cli/dbpath.go`）
+  - 闭集 7 种非删除动作（删除在类型与校验边界不可表达）。
+  - `ActionOp` 支持时间块（`startDate`/`startAtMs`/`durationMin *int`/`clearTimeBlock`，显式 `durationMin` 前置校验 15–720 分钟并与 `domain.ValidateTimeBlock` / `DueAtMs` / `DueAllDay` 保持一致）、提醒（`remindDate`/`remindAtMs`/`clearRemind`）、`update_task` 非覆写式 `appendNotes`（与 `notes` 互斥且禁空）及 `create_task` 历史迁移 `status`（`todo`/`done`/`wont_do`）与 `completedDate`/`completedAtMs`（`update_task` 仍禁止直接设 `status=done`）。
+  - `PreviewActionBatch` 经真实事务 `ROLLBACK` 零副作用试算；`ApplyActionBatch` 单事务原子写业务表、`tasks_fts`、`sync_outbox` 与纯本地 `ai_action_batches`（保留最新 50 批、不入同步）。
+  - `UndoActionBatch` 覆盖 `tasks`/`tags`/`task_tags`/`subtasks`/`lists` 冲突检测、按防孤儿顺序写回且严格使用单调递增 `updated_at_ms` 兼容 LWW。
+  - `analytics` 仅经 `*store.Store` 公开只读方法聚合工作区快照与复盘统计（零写权限与裸 `*sqlite.Tx`）；`BuildReviewSummary` 支持可选 `listId` 隔离完成任务（经 `ListCompletedTasksInListSince` 在 SQL 层先过滤再 `LIMIT`）、关联专注（`FocusSessionRow.TaskListID` 保留已软删任务历史标题并过滤已软删清单）与拖延信号；`OpenReadOnly` 与 `cli.ResolveDBPath` 对缺失库零建库。
+  - **禁止**：在批次动作中暴露永久删除操作；放宽 `update_task` 设 `status=done` 或绕过时间块/互斥前置校验；将 `ai_action_batches` 写入 `sync_outbox`；在撤销时倒退 `updated_at_ms` 或绕过跨实体冲突检查静默覆盖；向 `store` 外暴露裸 `*sqlite.Tx`。
+
+- **本机 CLI / `stdio` MCP 与跨进程刷新**（`cmd/tickgo/`、`internal/client/cli/`、`internal/client/mcp/`、`cmd/app/watcher.go`）
+  - `cmd/tickgo/main.go` 仅保留薄入口，CLI 命令编排、格式化与 DB 路径解析归属 `internal/client/cli/`（含只读 `lists` 固定 `{"inboxCount","lists":[...]}` 非空数组契约、`review --list` 与 `tasks list --fields`/`--limit 0`，缺失库零建库）。
+  - 零外部依赖 JSON-RPC 2.0 `stdio` MCP（`stdout` 严禁混入日志、4 MiB 限流），全部 7 个工具在 `tools/list` 显式输出非 `omitempty` 的标准 `annotations`（`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`：4 个只读工具 `readOnlyHint: true`，3 个写工具含 `tickgo_batch_actions` 强制 `readOnlyHint: false`）以对接宿主 Agent 只读护栏。
+  - 本地开发脚本 `build:cli` 禁用 `-trimpath` 以保持 `mygo/plugins/sqlite` `libSqlitecore` 原生库定位（`MYGO_NATIVE_SQLITECORE` / 可执行文件同目录 / 本机缓存）；跨机分发的发布归档（`.github/workflows/release-client.yml`）以 `-trimpath` 编译并随包携带 `libSqlitecore.dylib` 置于 `tickgo` 同目录。
+  - `cmd/app` 仅在 `WhenReady` 后由单协程轮询 `PRAGMA data_version` 并借 `wakeCh` 非阻塞激活检查，检测到外部提交后广播 `DataChanged` 并唤醒同步。
+  - **禁止**：向 `mcp` `stdout` 输出非协议文本；给 MCP `annotations` 布尔字段加 `omitempty` 或将可写工具误标为 `readOnlyHint: true`；给本地 `build:cli` 添加 `-trimpath`；发布不含 `libSqlitecore.dylib` 的裸 CLI 二进制；在 `WhenReady` 前或在 UI 主线程直接执行外部 SQLite 轮询。
+
+- **客户端本地 JSON 快照导出与导入**（`internal/client/store/{portability_export.go,portability_validate.go,portability_import.go}`、`internal/client/service/app.go`、`internal/client/cli/portability.go`、`frontend/src/features/backup/DataPortabilityModal.tsx`）
+  - 仅导出活跃领域表（`lists`/`tags`/`tasks`/`subtasks`/`task_tags`/`focus_sessions`），零凭据泄漏；`tickgo export` 经 `OpenReadOnly` 零副作用导出。
+  - 导入前由 `ParseAndValidateSnapshot` 校验版本、32 MiB 体积上限、同步线缆上限（ID ≤ 128 字节、单记录 ≤ 256 KiB、任务/标签 ID 禁含 `:`）、实体字段与防重 ID（且 CLI 先校验再开库零建库副作用）。
+  - 单 SQLite 事务内按父先于子顺序非破坏合并（不删除无关本地记录、复用 `domain.ValidateTagName` 重映射同规范名标签防 UNIQUE 冲突），全部写入行经 `enqueueOutboxTx` 进入同步队列。
+  - **禁止**：将 `sync_meta`、token、AI API Key 或 `ai_action_batches` 写入导出快照；未校验直接落库或让超限记录毒化 `sync_outbox`；在导入时删除快照外本地数据或绕过 `enqueueOutboxTx`。
+
+- **客户端本地写、时间块与全量快照裁剪**（`internal/client/store/sync.go`：`enqueueOutboxTx`；各实体写入事务 `s.db.TransactionFunc`：`lists.go`/`tasks.go`/`tags.go`/`subtasks.go`/`focus.go`/`quickadd.go`/`portability_import.go`；`internal/client/store/sync_apply.go`：`pruneMissingSnapshotRowsTx`、`applyRemoteTagTx`）
+  - 本地变更与 `tasks_fts`、`sync_outbox` 在同一 SQLite 事务内原子提交。
+  - `Task` 可选时间块（`StartAtMs`/`DurationMin`，v4 迁移，经 `domain.ValidateTimeBlock` 校验 15–720 分钟并与 `DueAtMs`/`DueAllDay` 保持一致）向后兼容旧客户端与服务端透明 JSON 同步；`OpenReadOnly` 探测列存在性对未迁移旧库零写兼容。
+  - 远端标签写入统一走 `domain.ValidateTagName`（畸形名称安全降级至 `item.ID` 不阻塞拉取）并分配无冲突 `normalized_name`，槽位释放后按 `id ASC` 确定性本地自愈（不改 `updated_at_ms`、不入 `sync_outbox`）。
+  - 全量快照裁剪按子表先于父表外键顺序执行、同步清 `tasks_fts`，且绝不误删仍在 `sync_outbox` 等待推送的本地记录。
+  - **禁止**：绕过 `enqueueOutboxTx` 直写业务表；破坏时间块字段一致性或旧库只读兼容；让远端标签绕过规范化或因 `normalized_name` 冲突阻塞同步；自愈标签时写入 `sync_outbox`；打乱快照裁剪外键顺序或跳过 `sync_outbox` 保护。
+
+### 客户端同步与服务端安全原语
+
+- **客户端同步并发与生命周期**（`internal/client/syncer/{syncer.go,http.go,ws.go}`、`cmd/app/main.go`）
+  - 严格遵守 `syncMu` → `refreshMu` → `mu` 锁序（不在持 `mu` 时调用 `cancel()` 或执行网络/Keychain I/O）；首次登录须先 `EnqueueAllForInitialSync` 再落盘 `owner_user_id`。
+  - `refreshTokens` 与 `storeAuthTokensAndResetWS` 均先写 `secretRefreshToken` 再写 `secretAccessToken`（轮换部分写失败时清理过期 access token 自愈防 `ErrTokenReuse`，登录部分写失败回滚 refresh token 且元数据落盘失败清理凭据）；Keychain 读 I/O 错误与缺失 token 严格分离不误判 `StateAuthExpired`。
+  - 登录与 `Logout` 递增 `sessionEpoch` 并取消 `wsCancel`；`Close` 取消 `wsCancel`、置 `stopped=true` 并关闭 `stopCh`、`Run` 同步回收后台推送协程。
+  - `connectAndListenWS` 异步派发同步至 `runDebouncedPushLoop` 保持 `conn.Read` 不饿死 Ping/Pong 控制帧，`dialSyncWS` 遇 401 刷新后立即重试一次。
+  - `WakeReconnect`（网络恢复/休眠唤醒）强制取消在途 `wsCancel` 零退避重连；`ProbeOrReconnect`（窗口切回前台）经连接内受 `wsGen` 守卫并同步回收的单探活协程 `conn.Ping` 检测半开连接。
+  - **禁止**：在持 `mu` 期间反向获取 `refreshMu`/`syncMu` 或执行 I/O；先写 `secretAccessToken` 再写 `secretRefreshToken`；将 Keychain 读 I/O 错误误判为 `errAuthExpired`；在 WS 读协程内同步阻塞 `SyncNow` 饿死控制帧；在 `ProbeOrReconnect` 无界派生探活协程或绕过 `sessionEpoch`/`wsGen`/`stopped` 校验改写连接状态；跳过跨账号本地库所有权拦截。
+
+- **服务端会话轮换与重放防护**（`internal/server/store/auth.go`：`RotateSession`、`ResetUserPassword`、`DeleteUser`；`internal/server/auth/{jwt.go,password.go}`）
+  - 单事务校验 `deviceID`、过期时间与吊销标记；收到已吊销 refresh token（重放）立即在同事务内吊销整个会话家族并返回 `ErrTokenReuse`。
+  - `ResetUserPassword` 单事务更新密码哈希并吊销该用户全部活跃会话；`DeleteUser` 单事务删除账号并级联清理该用户会话与同步表；密码统一 Argon2id，令牌在库中仅存哈希。
+  - **禁止**：在事务外拆步执行查旧/吊销/签新或重置密码后遗留旧会话；跳过 `deviceID` 绑定或明文存储 refresh token。
+
+- **服务端多租户同步存储**（`internal/server/store/sync.go`：`ApplyPush`、`PullChanges`；`internal/server/api/sync.go`：`authenticateRequest`）
+  - 全部读写 SQL 显式限定 `WHERE user_id = ?`；`authenticateRequest` 与 `ApplyPush`/`PullChanges` 均在同事务/入口校验账号仍存在（缺失返回 `ErrNotFound`→`401 UNAUTHORIZED`，瞬态 DB 错误保持 `500`），防止已删账号触发空 `full=1` 快照裁剪或外键 500。
+  - `ApplyPush` 单事务确定性 LWW（`domain.CompareVersion`）与单调 `seq_alloc`；`PullChanges` 落后 `min_available_seq` 且非全量快照时返回 `ErrResyncRequired`，全量末页将 `NextSeq` 钳位至 `>= min_available_seq`。
+  - **禁止**：省去 `user_id` 过滤条件、绕过已删账号存在性校验或 `validateChangeRecord`；将非 `ErrNotFound` 存储错误误判为 `401`；在非全量拉取下吞掉 `ErrResyncRequired`。
+
+- **服务端脱敏日志与 HTTP 超时**（`internal/server/api/server.go`：`ServeHTTP`、`logRequest`、`writeInternalError`、`statusResponseWriter`；`cmd/server/serve.go`：`buildHTTPServer`）
+  - 所有 HTTP/WS 诊断日志经脱敏 `slog` 文本输出至 `stderr`：访问日志（`logRequest`）仅记录 `method`、`path`（不含查询串、请求头与请求体）、`status`、`duration_ms`、`client_ip`（`/healthz` 非 5xx 降为 `Debug`，`429` 记 `Warn`，`5xx` 记 `Error`）；内部错误日志（`writeInternalError`）仅记录 `op`、`method`、`path`、`client_ip`、`err`。
+  - `statusResponseWriter` 实现 `Hijack`/`Flush`/`Unwrap` 以保障 `/api/v1/sync/ws` 升级；`buildHTTPServer` 固定 `ReadHeaderTimeout: 10s`、`IdleTimeout: 60s`（刻意保持 `ReadTimeout` 与 `WriteTimeout` 为 `0` 以免切断 WebSocket 长连接），并将 `http.Server.ErrorLog` 桥接至 `slog`。
+  - **禁止**：在错误响应或日志中记录 token、密码、查询串或请求体明文；引入未透传 `Hijack` 的响应包装破坏 WebSocket 升级；为 `http.Server` 设置非零 `ReadTimeout`/`WriteTimeout` 切断 WebSocket 长连接。
+
+### 桌面/移动启动与前端收口
+
+- **桌面/移动启动与后台保活**（`cmd/app/main.go`：`bindServices` / `startRuntime`；`internal/client/platform/{desktop.go,mobile.go}`：`RunBackgroundTask`）
+  - 服务绑定早于 `mygo.App.Run()`，SQLite 与运行时初始化全部推迟至 `WhenReady`（确保 `mygo generate` / `mygo dev` 无副作用）。
+  - `RunBackgroundTask` 在前台切后台时同步申请 `mygo.Power.KeepRunning` 再异步执行，纯本地离线模式切后台不申请系统保活。
+  - **禁止**：在 `WhenReady` 之前打开 SQLite 或触发 FFI；在 goroutine 内部延迟申请 `KeepRunning`。
+
+- **前端 IPC 绑定、通道桥接、跨层类型与堆叠弹窗**（`frontend/src/generated/mygo.ts`、`frontend/src/lib/mygoChannel.ts`、`frontend/src/lib/types.ts`、`frontend/src/hooks/useDialogA11y.ts`）
+  - `mygo.ts` 由 `bun run generate`（等价于 `./node_modules/.bin/mygo generate`）唯一产出（路径定义于 `mygo.config.ts`）；流式 `mygo-runtime` `Channel` 创建与 `AbortSignal` 取消/释放统一收口至 `lib/mygoChannel.ts`（`runWithMyGoChannel`）。
+  - 跨层共享类型归属 `lib/types.ts`；所有模态窗/抽屉复用 `useDialogA11y` 统一协调顶层 Escape 栈、busy 锁与 Tab 焦点环。
+  - **禁止与门禁**：`graph/forbid/frontend-no-raw-mygo-runtime`、`graph/layer/frontend-layers`；禁止手改 `frontend/src/generated/mygo.ts`；禁止在 `components/` 或 `hooks/` 向上导入 `features/`；禁止各弹窗私自监听全局 `Escape` 破坏堆叠关闭顺序。
 
 ---
 
 ## 关键跨端与配置不变量
 
-- **单向生成同步**：修改 Go 绑定服务（`internal/client/service/**`）、其 IPC 签名暴露的跨包导出类型（`internal/domain/**`、`internal/client/{ai,store,pomodoro,syncer}/**`、`internal/syncproto/**`）或 `mygo.config.ts` 后，必须重新运行 `./node_modules/.bin/mygo generate` 并同步提交更新后的 `frontend/src/generated/mygo.ts`。
+- **单向生成同步**：修改 Go 绑定服务（`internal/client/service/**`）、其 IPC 签名暴露的跨包导出类型（`internal/domain/**`、`internal/client/{ai,store,pomodoro,syncer}/**`、`internal/syncproto/**`）或 `mygo.config.ts` 后，必须重新运行 `bun run generate`（等价于 `./node_modules/.bin/mygo generate`）并同步提交更新后的 `frontend/src/generated/mygo.ts`。
 - **离线优先与测试独立性**：根目录 `package.json` 的 `test` 脚本不强绑 `tea-guard` 二进制（避免阻断未安装 `tea-guard` 的环境）；控熵与规则自测通过独立脚本 `bun run guard` 执行。
 - **防假绿治理**：`tea-guard.yaml` 开启 `governance.on_empty_rule / on_stale_ignore / on_stale_override: error`，仓库保持零 `tea-guard:ignore`、零未授权外置 `plugins`、零死 glob。

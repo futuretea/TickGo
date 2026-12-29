@@ -1,4 +1,4 @@
-> **消费协议**：改代码前，从仓库根到当前包逐层读 `REVIEW.md`；设计敏感改动或触及原语/架构边界前，再逐层读 `CONTRACT.md`（优先复用既有原语，不绕过唯一闸口，变更边界或原语须同次更新 `CONTRACT.md`）。
+> **消费协议与 skill 接线规则**：见 [AGENTS.md](AGENTS.md)（变更边界或原语须同次更新 [CONTRACT.md](CONTRACT.md)）。
 
 # TickGo 审查契约
 
@@ -26,9 +26,9 @@
 
 1. **控熵与架构门禁 Pass**：运行 `bun run guard`（`tea-guard check --all --format agent && tea-guard test --format agent`）须退出 0、0 error、0 warning 且全部夹具通过；`tea-guard report --format agent` 须保持 `dir_cycles=0`、无新增 `ZOMBIE`、零 `tea-guard:ignore`。
 2. **全量测试与无头构建 Pass**：运行 `bun run test`（`go test -race -count=1 ./...`、`go vet ./...`、`tsc --noEmit`、`bun test`）与 `bun run build:web && go build ./... && bun run build:server`（证实 `cmd/server` 保持 `CGO_ENABLED=0` 无头可编译）。
-3. **绑定一致性 Pass**（改 `internal/client/service/**`、其 IPC 签名暴露的 `internal/domain`/`internal/client/{ai,store,pomodoro,syncer}`/`internal/syncproto` 导出类型，或 `mygo.config.ts` 时）：重新运行 `./node_modules/.bin/mygo generate`，确认 `frontend/src/generated/mygo.ts` 与 Go 绑定完全一致、无手工修改痕迹。
+3. **绑定一致性 Pass**（改 `internal/client/service/**`、其 IPC 签名暴露的 `internal/domain`/`internal/client/{ai,store,pomodoro,syncer}`/`internal/syncproto` 导出类型，或 `mygo.config.ts` 时）：重新运行 `bun run generate`（等价于 `./node_modules/.bin/mygo generate`），确认 `frontend/src/generated/mygo.ts` 与 Go 绑定完全一致、无手工修改痕迹。
 4. **同步、并发与鉴权安全 Pass**（改 `internal/client/{store,syncer,secrets}/**` 或 `internal/server/{api,auth,store}/**` 时）：逐条对照 `CONTRACT.md` 核对事务边界（`*Tx` helper 复用外层事务不吞错）、锁序（`syncMu` → `refreshMu` → `mu`）、`sessionEpoch` 竞态保护、`RotateSession` 单事务重放整族吊销、多租户 `WHERE user_id = ?` 过滤，以及错误/日志不泄露 token 或密码。
-5. **前端交互与无障碍 Pass**（改 `frontend/src/**` 可见 UI 或状态流时）：核对新增/改动弹窗复用 `useDialogA11y`、写失败不丢草稿、无嵌套交互按钮与裸 `outline-none`；必要时结合 `bun run verify:browser` 核查桌面/快录/移动端视口。
+5. **前端交互与无障碍 Pass**（改 `frontend/src/**` 可见 UI 或状态流时）：核对新增/改动弹窗复用 `useDialogA11y`、写失败不丢草稿、无嵌套交互按钮与裸 `outline-none`；必要时先启动 `bun run dev` 并按其输出的浏览器桥接端口运行 `TICKGO_URL="http://localhost:<port>" bun run verify:browser`（需本机安装 `agent-browser`）核查桌面/快录/移动端视口。
 6. **项目级 Skill 接线**：当前仓库无项目级 skill 目录（后续在 `.agents/skills` 等目录新增项目级 skill 时，按包目录补挂「改本包前 **MUST** 加载 `$[<skill-name>]`」）。
 
 ---

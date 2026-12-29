@@ -4,8 +4,13 @@
 #   sudo useradd --system --home-dir /var/lib/tickgo --shell /usr/sbin/nologin tickgo
 #   sudo install -m 0755 tickgo-server /usr/local/bin/tickgo-server
 #   sudo install -d -m 0750 -o root -g tickgo /etc/tickgo
-#   sudo install -m 0640 -o root -g tickgo .env.example /etc/tickgo/server.env
-#   sudo $EDITOR /etc/tickgo/server.env
+#   sudo tee /etc/tickgo/server.env >/dev/null <<'EOF'
+#   TICKGO_ADDR=127.0.0.1:8080
+#   TICKGO_DB_PATH=/var/lib/tickgo/tickgo-server.db
+#   TICKGO_ALLOW_REGISTRATION=false
+#   TICKGO_TRUST_PROXY=true
+#   EOF
+#   sudo chown root:tickgo /etc/tickgo/server.env && sudo chmod 0640 /etc/tickgo/server.env
 #   sudo install -m 0644 deploy/systemd/tickgo-server.service /etc/systemd/system/tickgo-server.service
 #   sudo systemctl daemon-reload && sudo systemctl enable --now tickgo-server
 
