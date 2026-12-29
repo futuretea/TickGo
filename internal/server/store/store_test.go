@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
+
+	"github.com/futuretea/tickgo/internal/syncproto"
 )
 
 func TestOpenAndMigrateMemory(t *testing.T) {
@@ -215,4 +218,76 @@ func TestAdminUserManagementListResetDeleteTenantIsolated(t *testing.T) {
 			t.Fatalf("expected bob rows preserved in %s, got 0", tbl)
 		}
 	}
+}
+
+func TestSyncStoreRejectsDeletedUserAtomically(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open(:memory:) failed: %v", err)
+	}
+	defer s.Close()
+
+	alice, err := s.CreateUser(ctx, "alice@example.com", "hash-alice")
+	if err != nil {
+		t.Fatalf("CreateUser(alice): %v", err)
+	}
+	bob, err := s.CreateUser(ctx, "bob@example.com", "hash-bob")
+	if err != nil {
+		t.Fatalf("CreateUser(bob): %v", err)
+	}
+
+	seedChange := func(id, title string) syncproto.ChangeRecord {
+		return syncproto.ChangeRecord{
+			EntityType:      syncproto.EntityTask,
+			EntityID:        id,
+			UpdatedAtMs:     1000,
+			UpdatedByDevice: "dev-1",
+			Payload:         json.RawMessage(`{"id":"` + id + `","title":"` + title + `"}`),
+		}
+	}
+	if _, err := s.ApplyPush(ctx, alice.ID, []syncproto.ChangeRecord{seedChange("task-a", "Alice")}); err != nil {
+		t.Fatalf("seed Alice push: %v", err)
+	}
+	if _, err := s.ApplyPush(ctx, bob.ID, []syncproto.ChangeRecord{seedChange("task-b", "Bob")}); err != nil {
+		t.Fatalf("seed Bob push: %v", err)
+	}
+	if err := s.SetMinAvailableSeq(ctx, 100); err != nil {
+		t.Fatalf("SetMinAvailableSeq: %v", err)
+	}
+	if _, err := s.DeleteUser(ctx, "alice@example.com"); err != nil {
+		t.Fatalf("DeleteUser(alice): %v", err)
+	}
+
+	t.Run("ApplyPushEmptyAndNonEmpty", func(t *testing.T) {
+		if _, err := s.ApplyPush(ctx, alice.ID, nil); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("empty ApplyPush(deleted) err = %v, want ErrNotFound", err)
+		}
+		if _, err := s.ApplyPush(ctx, alice.ID, []syncproto.ChangeRecord{seedChange("task-a2", "After delete")}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("non-empty ApplyPush(deleted) err = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("PullChangesIncrementalFullAndStaleCursor", func(t *testing.T) {
+		if _, err := s.PullChanges(ctx, alice.ID, 0, 50, false); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("PullChanges(deleted, after=0, full=false) err = %v, want ErrNotFound", err)
+		}
+		if _, err := s.PullChanges(ctx, alice.ID, 0, 50, true); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("PullChanges(deleted, after=0, full=true) err = %v, want ErrNotFound", err)
+		}
+		if _, err := s.PullChanges(ctx, alice.ID, 1, 50, false); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("PullChanges(deleted, stale cursor < min_seq) err = %v, want ErrNotFound (not ErrResyncRequired)", err)
+		}
+	})
+
+	t.Run("SiblingTenantUnaffected", func(t *testing.T) {
+		pull, err := s.PullChanges(ctx, bob.ID, 0, 50, true)
+		if err != nil || len(pull.Changes) != 1 || pull.Changes[0].EntityID != "task-b" {
+			t.Fatalf("Bob PullChanges = (%+v, %v), want 1 task-b", pull, err)
+		}
+		push, err := s.ApplyPush(ctx, bob.ID, []syncproto.ChangeRecord{seedChange("task-b2", "Bob 2")})
+		if err != nil || len(push.AcceptedIDs) != 1 {
+			t.Fatalf("Bob ApplyPush = (%+v, %v), want 1 accepted", push, err)
+		}
+	})
 }

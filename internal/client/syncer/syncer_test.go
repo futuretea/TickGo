@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"sync"
@@ -439,4 +440,148 @@ func TestLocalOnlyStartupSkipsKeychainRead(t *testing.T) {
 	if status := eng2.Status(ctx); !status.LoggedIn {
 		t.Fatalf("expected LoggedIn=true when server_url/user_id/refresh present, got %+v", status)
 	}
+}
+
+func TestDeletedUserTransitionsToAuthExpiredAndPreservesLocalData(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	srvStore, err := serverstore.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open server store: %v", err)
+	}
+	defer srvStore.Close()
+
+	secret, err := srvStore.EnsureJWTSecret(ctx)
+	if err != nil {
+		t.Fatalf("EnsureJWTSecret: %v", err)
+	}
+	handler, err := api.New(srvStore, api.Config{
+		Version:           "0.1.0-test",
+		AllowRegistration: true,
+		JWTSecret:         secret,
+		DisableRateLimit:  true,
+	})
+	if err != nil {
+		t.Fatalf("api.New: %v", err)
+	}
+	defer handler.Close()
+	httpSrv := httptest.NewServer(handler)
+	defer httpSrv.Close()
+
+	storeA, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open storeA: %v", err)
+	}
+	defer storeA.Close()
+	storeB, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open storeB: %v", err)
+	}
+	defer storeB.Close()
+
+	listA, err := storeA.CreateList(ctx, store.ListInput{Name: "Work"})
+	if err != nil {
+		t.Fatalf("CreateList: %v", err)
+	}
+	taskA, err := storeA.CreateTaskWithInput(ctx, store.TaskCreateInput{
+		ListID: &listA.ID,
+		Title:  "Critical synced task",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := storeA.CreateSubtask(ctx, taskA.ID, "Keep subtask"); err != nil {
+		t.Fatalf("CreateSubtask: %v", err)
+	}
+
+	syncA := New(ctx, storeA, secrets.NewMemorySecrets(), Callbacks{})
+	defer syncA.Close()
+	syncB := New(ctx, storeB, secrets.NewMemorySecrets(), Callbacks{})
+	defer syncB.Close()
+
+	if _, err := syncA.Register(ctx, httpSrv.URL, "deleted-e2e@example.com", "supersecret123"); err != nil {
+		t.Fatalf("syncA.Register: %v", err)
+	}
+	if _, err := syncB.Login(ctx, httpSrv.URL, "deleted-e2e@example.com", "supersecret123"); err != nil {
+		t.Fatalf("syncB.Login: %v", err)
+	}
+	if _, err := storeB.GetTaskDetail(ctx, taskA.ID); err != nil {
+		t.Fatalf("storeB missing initial synced task: %v", err)
+	}
+
+	// Admin deletes the user on the server while both clients still hold unexpired 15m JWTs.
+	if _, err := srvStore.DeleteUser(ctx, "deleted-e2e@example.com"); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	if err := srvStore.SetMinAvailableSeq(ctx, 5000); err != nil {
+		t.Fatalf("SetMinAvailableSeq: %v", err)
+	}
+
+	t.Run("PushAfterDeleteEntersAuthExpired", func(t *testing.T) {
+		unsynced, err := storeA.CreateTaskWithInput(ctx, store.TaskCreateInput{Title: "Unsynced after delete"})
+		if err != nil {
+			t.Fatalf("CreateTask on A: %v", err)
+		}
+		if err := syncA.SyncNow(ctx); err == nil {
+			t.Fatal("expected syncA.SyncNow to fail after account deletion")
+		}
+		if st := syncA.Status(ctx); st.State != StateAuthExpired {
+			t.Fatalf("syncA state = %q (err=%q), want %q", st.State, st.LastError, StateAuthExpired)
+		}
+		if _, err := storeA.GetTaskDetail(ctx, taskA.ID); err != nil {
+			t.Fatalf("synced task lost on A: %v", err)
+		}
+		if _, err := storeA.GetTaskDetail(ctx, unsynced.ID); err != nil {
+			t.Fatalf("unsynced task lost on A: %v", err)
+		}
+	})
+
+	t.Run("ResyncAndFullPullAfterDeleteNeverWipeLocalData", func(t *testing.T) {
+		// 1) Stale cursor (< min_available_seq) with empty outbox must fail with StateAuthExpired, not resync empty.
+		if err := syncB.SyncNow(ctx); err == nil {
+			t.Fatal("expected syncB.SyncNow (stale cursor) to fail after account deletion")
+		}
+		if st := syncB.Status(ctx); st.State != StateAuthExpired {
+			t.Fatalf("syncB state (stale cursor) = %q (err=%q), want %q", st.State, st.LastError, StateAuthExpired)
+		}
+
+		// 2) Direct full=1 snapshot pull (last_server_seq=0) must ALSO fail 401 -> StateAuthExpired and never prune local rows.
+		if err := storeB.SetMeta(ctx, "last_server_seq", "0"); err != nil {
+			t.Fatalf("reset last_server_seq on B: %v", err)
+		}
+		syncB.mu.Lock()
+		syncB.state = StateIdle
+		syncB.mu.Unlock()
+		if err := syncB.SyncNow(ctx); err == nil {
+			t.Fatal("expected syncB.SyncNow (full=1) to fail after account deletion")
+		}
+		if st := syncB.Status(ctx); st.State != StateAuthExpired {
+			t.Fatalf("syncB state (full=1) = %q (err=%q), want %q", st.State, st.LastError, StateAuthExpired)
+		}
+
+		detailB, err := storeB.GetTaskDetail(ctx, taskA.ID)
+		if err != nil {
+			t.Fatalf("local synced task was wiped on B after deleted-user full pull: %v", err)
+		}
+		if detailB.ListID == nil || *detailB.ListID != listA.ID || len(detailB.Subtasks) != 1 || detailB.Subtasks[0].Title != "Keep subtask" {
+			t.Fatalf("local task hierarchy corrupted on B: %+v", detailB)
+		}
+	})
+
+	t.Run("WSDialAfterDeleteEntersAuthExpired", func(t *testing.T) {
+		syncB.mu.Lock()
+		baseURL := syncB.serverURL
+		epoch := syncB.sessionEpoch
+		syncB.state = StateIdle
+		syncB.mu.Unlock()
+
+		conn, err := syncB.dialSyncWS(ctx, baseURL, epoch)
+		if conn != nil {
+			_ = conn.CloseNow()
+		}
+		if !errors.Is(err, errAuthExpired) {
+			t.Fatalf("dialSyncWS(deleted user) err = %v, want errAuthExpired", err)
+		}
+	})
 }

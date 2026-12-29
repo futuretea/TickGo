@@ -44,6 +44,10 @@ func (s *Store) ApplyPush(ctx context.Context, userID string, changes []syncprot
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := ensureUserExistsTx(ctx, tx, userID); err != nil {
+		return syncproto.PushResponse{}, err
+	}
+
 	for _, c := range changes {
 		seq, accepted, err := applyChangeRecordTx(ctx, tx, userID, c)
 		if err != nil {
@@ -159,7 +163,17 @@ func (s *Store) PullChanges(ctx context.Context, userID string, afterSeq int64, 
 		afterSeq = 0
 	}
 
-	minSeq, err := s.minAvailableSeq(ctx)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return syncproto.PullResponse{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := ensureUserExistsTx(ctx, tx, userID); err != nil {
+		return syncproto.PullResponse{}, err
+	}
+
+	minSeq, err := minAvailableSeqTx(ctx, tx)
 	if err != nil {
 		return syncproto.PullResponse{}, err
 	}
@@ -167,7 +181,7 @@ func (s *Store) PullChanges(ctx context.Context, userID string, afterSeq int64, 
 		return syncproto.PullResponse{}, ErrResyncRequired
 	}
 
-	rows, err := s.db.QueryContext(
+	rows, err := tx.QueryContext(
 		ctx,
 		`SELECT entity_type, entity_id, updated_at_ms, updated_by_device, deleted_at_ms, server_seq, payload_json
 		FROM sync_entities
@@ -248,9 +262,18 @@ func (s *Store) SetMinAvailableSeq(ctx context.Context, seq int64) error {
 	return err
 }
 
-func (s *Store) minAvailableSeq(ctx context.Context) (int64, error) {
+func ensureUserExistsTx(ctx context.Context, tx *sql.Tx, userID string) error {
+	var exists int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM users WHERE id = ?`, userID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func minAvailableSeqTx(ctx context.Context, tx *sql.Tx) (int64, error) {
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM server_meta WHERE key = 'min_available_seq'`).Scan(&raw)
+	err := tx.QueryRowContext(ctx, `SELECT value FROM server_meta WHERE key = 'min_available_seq'`).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}

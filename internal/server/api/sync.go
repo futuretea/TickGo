@@ -17,22 +17,46 @@ import (
 
 const maxSyncPushBodyBytes = 4 * 1024 * 1024
 
+var errUnauthorized = errors.New("unauthorized")
+
 func (s *Server) authenticateRequest(r *http.Request) (auth.Claims, error) {
 	header := r.Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer ") {
-		return auth.Claims{}, errors.New("missing bearer token")
+		return auth.Claims{}, errUnauthorized
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
 	if token == "" {
-		return auth.Claims{}, errors.New("empty bearer token")
+		return auth.Claims{}, errUnauthorized
 	}
-	return s.tokens.VerifyAccessToken(token)
+	claims, err := s.tokens.VerifyAccessToken(token)
+	if err != nil {
+		return auth.Claims{}, errUnauthorized
+	}
+	if _, err := s.store.GetUserByID(r.Context(), claims.Subject); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return auth.Claims{}, errUnauthorized
+		}
+		return auth.Claims{}, err
+	}
+	return claims, nil
+}
+
+func (s *Server) authenticateOrWriteError(w http.ResponseWriter, r *http.Request) (auth.Claims, bool) {
+	claims, err := s.authenticateRequest(r)
+	if err == nil {
+		return claims, true
+	}
+	if errors.Is(err, errUnauthorized) {
+		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "unauthorized")
+		return auth.Claims{}, false
+	}
+	writeError(w, http.StatusInternalServerError, "INTERNAL", "authentication check failed")
+	return auth.Claims{}, false
 }
 
 func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
-	claims, err := s.authenticateRequest(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "unauthorized")
+	claims, ok := s.authenticateOrWriteError(w, r)
+	if !ok {
 		return
 	}
 
@@ -43,6 +67,10 @@ func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := s.store.ApplyPush(r.Context(), claims.Subject, req.Changes)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "unauthorized")
+		return
+	}
 	if errors.Is(err, store.ErrInvalidInput) {
 		writeError(w, http.StatusBadRequest, syncproto.CodeInvalidInput, err.Error())
 		return
@@ -63,9 +91,8 @@ func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
-	claims, err := s.authenticateRequest(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "unauthorized")
+	claims, ok := s.authenticateOrWriteError(w, r)
+	if !ok {
 		return
 	}
 
@@ -83,6 +110,10 @@ func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
 	fullSnapshot := r.URL.Query().Get("full") == "1" || r.URL.Query().Get("full") == "true"
 
 	res, err := s.store.PullChanges(r.Context(), claims.Subject, afterSeq, int(limit), fullSnapshot)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "unauthorized")
+		return
+	}
 	if errors.Is(err, store.ErrResyncRequired) {
 		writeError(w, http.StatusConflict, syncproto.CodeResyncRequired, "sync cursor expired; full resync required")
 		return
@@ -95,9 +126,8 @@ func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncWS(w http.ResponseWriter, r *http.Request) {
-	claims, err := s.authenticateRequest(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "unauthorized")
+	claims, ok := s.authenticateOrWriteError(w, r)
+	if !ok {
 		return
 	}
 

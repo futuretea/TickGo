@@ -307,3 +307,232 @@ func TestTrustProxyUsesRightmostXFF(t *testing.T) {
 		t.Fatalf("clientIP(multi-header XFF) = %q, want 198.51.100.42", got)
 	}
 }
+
+type faultyAuthStore struct {
+	*store.Store
+	getUserErr error
+	pushErr    error
+	pullErr    error
+}
+
+func (f faultyAuthStore) GetUserByID(ctx context.Context, id string) (store.User, error) {
+	if f.getUserErr != nil {
+		return store.User{}, f.getUserErr
+	}
+	return f.Store.GetUserByID(ctx, id)
+}
+
+func (f faultyAuthStore) ApplyPush(ctx context.Context, userID string, changes []syncproto.ChangeRecord) (syncproto.PushResponse, error) {
+	if f.pushErr != nil {
+		return syncproto.PushResponse{}, f.pushErr
+	}
+	return f.Store.ApplyPush(ctx, userID, changes)
+}
+
+func (f faultyAuthStore) PullChanges(ctx context.Context, userID string, afterSeq int64, limit int, fullSnapshot bool) (syncproto.PullResponse, error) {
+	if f.pullErr != nil {
+		return syncproto.PullResponse{}, f.pullErr
+	}
+	return f.Store.PullChanges(ctx, userID, afterSeq, limit, fullSnapshot)
+}
+
+func assertAPIErrorStatus(t *testing.T, rec *httptest.ResponseRecorder, wantStatus int, wantCode string) {
+	t.Helper()
+	if rec.Code != wantStatus {
+		t.Fatalf("status = %d, want %d (body=%s)", rec.Code, wantStatus, rec.Body.String())
+	}
+	var apiErr syncproto.APIError
+	if err := json.Unmarshal(rec.Body.Bytes(), &apiErr); err != nil {
+		t.Fatalf("unmarshal error body %q: %v", rec.Body.String(), err)
+	}
+	if apiErr.Code != wantCode {
+		t.Fatalf("error code = %q, want %q (body=%s)", apiErr.Code, wantCode, rec.Body.String())
+	}
+}
+
+func TestDeletedUserRejectedAcrossSyncAndDBErrorsReturn500(t *testing.T) {
+	t.Run("DeletedUserSyncEndpointsReturn401", func(t *testing.T) {
+		srv, st := newTestServer(t, true)
+		defer srv.Close()
+		httpSrv := httptest.NewServer(srv)
+		defer httpSrv.Close()
+
+		recReg := doJSON(t, srv, http.MethodPost, "/api/v1/auth/register", "", syncproto.AuthCredentialsRequest{
+			Email: "deleted@example.com", Password: "password123", DeviceID: "dev-1",
+		})
+		if recReg.Code != http.StatusCreated {
+			t.Fatalf("register status = %d", recReg.Code)
+		}
+		var authResp syncproto.AuthResponse
+		if err := json.Unmarshal(recReg.Body.Bytes(), &authResp); err != nil {
+			t.Fatalf("decode register: %v", err)
+		}
+
+		// Seed 1 synced task and raise min_available_seq so stale-cursor path is also exercised.
+		recSeed := doJSON(t, srv, http.MethodPost, "/api/v1/sync/push", authResp.AccessToken, syncproto.PushRequest{
+			DeviceID: "dev-1",
+			Changes: []syncproto.ChangeRecord{{
+				EntityType:      syncproto.EntityTask,
+				EntityID:        "task-1",
+				UpdatedAtMs:     1000,
+				UpdatedByDevice: "dev-1",
+				Payload:         json.RawMessage(`{"id":"task-1","title":"Before delete"}`),
+			}},
+		})
+		if recSeed.Code != http.StatusOK {
+			t.Fatalf("seed push status = %d", recSeed.Code)
+		}
+		if err := st.SetMinAvailableSeq(context.Background(), 100); err != nil {
+			t.Fatalf("SetMinAvailableSeq: %v", err)
+		}
+		if _, err := st.DeleteUser(context.Background(), "deleted@example.com"); err != nil {
+			t.Fatalf("DeleteUser: %v", err)
+		}
+
+		// 1) Non-empty push -> 401 (never 500 FK error)
+		recPush := doJSON(t, srv, http.MethodPost, "/api/v1/sync/push", authResp.AccessToken, syncproto.PushRequest{
+			DeviceID: "dev-1",
+			Changes: []syncproto.ChangeRecord{{
+				EntityType:      syncproto.EntityTask,
+				EntityID:        "task-2",
+				UpdatedAtMs:     2000,
+				UpdatedByDevice: "dev-1",
+				Payload:         json.RawMessage(`{"id":"task-2","title":"After delete"}`),
+			}},
+		})
+		assertAPIErrorStatus(t, recPush, http.StatusUnauthorized, syncproto.CodeUnauthorized)
+
+		// 2) Empty push -> 401 (never 200)
+		recEmptyPush := doJSON(t, srv, http.MethodPost, "/api/v1/sync/push", authResp.AccessToken, syncproto.PushRequest{
+			DeviceID: "dev-1",
+			Changes:  []syncproto.ChangeRecord{},
+		})
+		assertAPIErrorStatus(t, recEmptyPush, http.StatusUnauthorized, syncproto.CodeUnauthorized)
+
+		// 3) Incremental pull, full=1 pull, and stale-cursor pull -> all 401 (never 200 empty snapshot or 409)
+		for _, path := range []string{
+			"/api/v1/sync/pull?after_seq=0",
+			"/api/v1/sync/pull?after_seq=0&full=1",
+			"/api/v1/sync/pull?after_seq=1",
+		} {
+			recPull := doJSON(t, srv, http.MethodGet, path, authResp.AccessToken, nil)
+			assertAPIErrorStatus(t, recPull, http.StatusUnauthorized, syncproto.CodeUnauthorized)
+		}
+
+		// 4) WebSocket upgrade -> 401 (never 101)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/api/v1/sync/ws"
+		conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + authResp.AccessToken}},
+		})
+		if err == nil {
+			_ = conn.CloseNow()
+			t.Fatal("expected WS dial for deleted user to fail with 401, but upgrade succeeded")
+		}
+		if resp == nil || resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("WS dial status = %v (err=%v), want 401", resp, err)
+		}
+	})
+
+	t.Run("ConcurrentDeleteTOCTOUMapsStoreErrNotFoundTo401", func(t *testing.T) {
+		srv, st := newTestServer(t, true)
+		defer srv.Close()
+
+		recReg := doJSON(t, srv, http.MethodPost, "/api/v1/auth/register", "", syncproto.AuthCredentialsRequest{
+			Email: "toctou@example.com", Password: "password123", DeviceID: "dev-1",
+		})
+		var authResp syncproto.AuthResponse
+		_ = json.Unmarshal(recReg.Body.Bytes(), &authResp)
+
+		toctouSrv, err := New(faultyAuthStore{
+			Store:   st,
+			pushErr: store.ErrNotFound,
+			pullErr: store.ErrNotFound,
+		}, Config{Version: "0.1.0-test", JWTSecret: testSecret, DisableRateLimit: true})
+		if err != nil {
+			t.Fatalf("api.New TOCTOU store: %v", err)
+		}
+		defer toctouSrv.Close()
+
+		recPush := doJSON(t, toctouSrv, http.MethodPost, "/api/v1/sync/push", authResp.AccessToken, syncproto.PushRequest{
+			DeviceID: "dev-1",
+			Changes:  []syncproto.ChangeRecord{},
+		})
+		assertAPIErrorStatus(t, recPush, http.StatusUnauthorized, syncproto.CodeUnauthorized)
+
+		recPull := doJSON(t, toctouSrv, http.MethodGet, "/api/v1/sync/pull?after_seq=0&full=1", authResp.AccessToken, nil)
+		assertAPIErrorStatus(t, recPull, http.StatusUnauthorized, syncproto.CodeUnauthorized)
+	})
+
+	t.Run("TransientDBErrorOnGetUserByIDReturns500Not401", func(t *testing.T) {
+		srv, st := newTestServer(t, true)
+		defer srv.Close()
+
+		recReg := doJSON(t, srv, http.MethodPost, "/api/v1/auth/register", "", syncproto.AuthCredentialsRequest{
+			Email: "dbdown@example.com", Password: "password123", DeviceID: "dev-1",
+		})
+		var authResp syncproto.AuthResponse
+		_ = json.Unmarshal(recReg.Body.Bytes(), &authResp)
+
+		errSrv, err := New(faultyAuthStore{
+			Store:      st,
+			getUserErr: errors.New("database is locked"),
+		}, Config{Version: "0.1.0-test", JWTSecret: testSecret, DisableRateLimit: true})
+		if err != nil {
+			t.Fatalf("api.New error store: %v", err)
+		}
+		defer errSrv.Close()
+		httpSrv := httptest.NewServer(errSrv)
+		defer httpSrv.Close()
+
+		recPush := doJSON(t, errSrv, http.MethodPost, "/api/v1/sync/push", authResp.AccessToken, syncproto.PushRequest{
+			DeviceID: "dev-1",
+			Changes:  []syncproto.ChangeRecord{},
+		})
+		assertAPIErrorStatus(t, recPush, http.StatusInternalServerError, "INTERNAL")
+
+		recPull := doJSON(t, errSrv, http.MethodGet, "/api/v1/sync/pull?after_seq=0", authResp.AccessToken, nil)
+		assertAPIErrorStatus(t, recPull, http.StatusInternalServerError, "INTERNAL")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/api/v1/sync/ws"
+		conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + authResp.AccessToken}},
+		})
+		if err == nil {
+			_ = conn.CloseNow()
+			t.Fatal("expected WS dial on DB error to fail with 500")
+		}
+		if resp == nil || resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("WS dial status = %v (err=%v), want 500", resp, err)
+		}
+
+		recRef := doJSON(t, errSrv, http.MethodPost, "/api/v1/auth/refresh", "", syncproto.AuthRefreshRequest{
+			RefreshToken: authResp.RefreshToken,
+			DeviceID:     "dev-1",
+		})
+		assertAPIErrorStatus(t, recRef, http.StatusInternalServerError, "INTERNAL")
+
+		// Contrast: store.ErrNotFound during refresh account lookup must still return 401 UNAUTHORIZED.
+		recReg2 := doJSON(t, srv, http.MethodPost, "/api/v1/auth/register", "", syncproto.AuthCredentialsRequest{
+			Email: "vanished-refresh@example.com", Password: "password123", DeviceID: "dev-2",
+		})
+		var authResp2 syncproto.AuthResponse
+		_ = json.Unmarshal(recReg2.Body.Bytes(), &authResp2)
+		notFoundSrv, err := New(faultyAuthStore{
+			Store:      st,
+			getUserErr: store.ErrNotFound,
+		}, Config{Version: "0.1.0-test", JWTSecret: testSecret, DisableRateLimit: true})
+		if err != nil {
+			t.Fatalf("api.New not-found store: %v", err)
+		}
+		defer notFoundSrv.Close()
+		recRefNotFound := doJSON(t, notFoundSrv, http.MethodPost, "/api/v1/auth/refresh", "", syncproto.AuthRefreshRequest{
+			RefreshToken: authResp2.RefreshToken,
+			DeviceID:     "dev-2",
+		})
+		assertAPIErrorStatus(t, recRefNotFound, http.StatusUnauthorized, syncproto.CodeUnauthorized)
+	})
+}

@@ -136,8 +136,12 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := s.store.GetUserByID(r.Context(), sess.UserID)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "account not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to load account")
 		return
 	}
 	access, expMs, err := s.tokens.IssueAccessToken(user.ID, sess.DeviceID)
