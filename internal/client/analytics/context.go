@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -54,6 +55,7 @@ type ContextTaskSummary struct {
 	Quadrant         int             `json:"quadrant"`
 	DueDate          string          `json:"dueDate,omitempty"`
 	DueAllDay        bool            `json:"dueAllDay"`
+	TimeBlock        string          `json:"timeBlock,omitempty"`
 	HasNotes         bool            `json:"hasNotes"`
 	NoteSnippet      string          `json:"noteSnippet,omitempty"`
 	TagNames         []string        `json:"tagNames"`
@@ -215,11 +217,17 @@ func bucketContextTasks(
 		}
 		addQuadrantLoad(&quad, tv.Priority)
 		item := toContextTaskSummary(tv, loc, listNames, tagNames)
-		if tv.DueAtMs == nil {
+		if tv.DueAtMs == nil && tv.StartAtMs == nil {
 			appendBounded(&unscheduled, item, maxPerBucket)
 			continue
 		}
-		dueDay := formatLocalDate(*tv.DueAtMs, loc)
+		anchorMs := int64(0)
+		if tv.StartAtMs != nil && tv.DurationMin > 0 {
+			anchorMs = *tv.StartAtMs
+		} else if tv.DueAtMs != nil {
+			anchorMs = *tv.DueAtMs
+		}
+		dueDay := formatLocalDate(anchorMs, loc)
 		switch {
 		case dueDay < todayDate:
 			appendBounded(&overdue, item, maxPerBucket)
@@ -253,6 +261,9 @@ func toContextTaskSummary(tv store.TaskView, loc *time.Location, listNames, tagN
 	}
 	if tv.DueAtMs != nil {
 		summary.DueDate = formatDueDateOrTime(*tv.DueAtMs, tv.DueAllDay, loc)
+	}
+	if tv.StartAtMs != nil && tv.DurationMin > 0 {
+		summary.TimeBlock = formatContextTimeBlock(*tv.StartAtMs, tv.DurationMin, loc)
 	}
 	for _, tid := range tv.TagIDs {
 		if name, ok := tagNames[tid]; ok {
@@ -291,6 +302,12 @@ func formatDueDateOrTime(ms int64, allDay bool, loc *time.Location) string {
 		return t.Format("2006-01-02")
 	}
 	return t.Format("2006-01-02 15:04")
+}
+
+func formatContextTimeBlock(startAtMs int64, durationMin int, loc *time.Location) string {
+	start := time.UnixMilli(startAtMs).In(loc)
+	end := start.Add(time.Duration(durationMin) * time.Minute)
+	return fmt.Sprintf("%s-%s (%dm)", start.Format("15:04"), end.Format("15:04"), durationMin)
 }
 
 func localMidnight(ms int64, loc *time.Location) time.Time {

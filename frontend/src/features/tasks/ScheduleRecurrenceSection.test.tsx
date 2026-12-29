@@ -100,4 +100,10 @@ describe("ScheduleRecurrenceSection time block editing", () => {
     fireEvent.change(view.getByLabelText("时间块开始时间"), { target: { value: "" } });
     expect(onUpdate.mock.calls.length).toBe(countBefore);
   });
+
+  test("explains disabled duration selector and default today behavior when no time block is set", () => {
+    const inboxDetail = makeDetail({ dueAtMs: undefined, dueAllDay: false, startAtMs: undefined, durationMin: 0 });
+    const view = render(<ScheduleRecurrenceSection detail={inboxDetail} onUpdateTask={async () => true} />);
+    expect(view.getByText(/先选择开始时间/)).toBeTruthy();
+  });
 });

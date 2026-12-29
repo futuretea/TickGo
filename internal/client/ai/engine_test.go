@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/futuretea/tickgo/internal/client/store"
 )
@@ -765,5 +766,73 @@ func TestSaveConfigCompensatesKeychainWhenSetMetaFails(t *testing.T) {
 	}
 	if view.BaseURL != "https://o1.example.com/v1" || view.HasApiKey {
 		t.Fatalf("expected old O1 config with HasApiKey=false after compensation, got %+v", view)
+	}
+}
+
+func TestDiffViewShowsTimeBlockShiftAndClearWarnings(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+
+	startMs := time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC).UnixMilli()
+	tbTask, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{
+		Title:       "深度评审会议",
+		DueTZ:       "UTC",
+		StartAtMs:   &startMs,
+		DurationMin: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reply := fmt.Sprintf(`{
+		"assistantMessage": "Adjusted schedule",
+		"summary": "Time block audit",
+		"ops": [
+			{"op":"update_task","taskId":"%s","dueDate":"2026-12-30"},
+			{"op":"update_task","taskId":"%s","dueDate":"2026-12-30 16:00"},
+			{"op":"update_task","taskId":"%s","dueDate":"2026-12-30","dueAllDay":true},
+			{"op":"update_task","taskId":"%s","clearDue":true}
+		]
+	}`, tbTask.ID, tbTask.ID, tbTask.ID, tbTask.ID)
+
+	srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeChatSSE(w, reply)
+	})
+	eng := NewEngine(st, sec, nil)
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOllama,
+		BaseURL: srv.URL + "/v1",
+		Model:   "qwen3:8b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	prop, err := eng.ProposeSchedule(ctx, ScheduleRequest{HorizonDays: 7, Timezone: "UTC"})
+	if err != nil {
+		t.Fatalf("ProposeSchedule failed: %v", err)
+	}
+	if len(prop.Items) != 4 {
+		t.Fatalf("expected 4 items, got %d", len(prop.Items))
+	}
+
+	// 0: date-only reschedule preserves time block without destructive time-block clear warning.
+	d0 := strings.Join(prop.Items[0].Details, " | ")
+	w0 := strings.Join(prop.Items[0].HighImpactWarnings, " | ")
+	if !strings.Contains(d0, "09:30") || !strings.Contains(d0, "10:30") {
+		t.Fatalf("expected date-only diff to state preserved time block 09:30–10:30, got: %s", d0)
+	}
+	if strings.Contains(w0, "时间块") {
+		t.Fatalf("did not expect destructive time-block warning on date-only shift, got: %s", w0)
+	}
+
+	// 1, 2, 3: explicit clock time, explicit dueAllDay=true, and clearDue MUST warn that existing time block will be cleared.
+	for idx := 1; idx <= 3; idx++ {
+		details := strings.Join(prop.Items[idx].Details, " | ")
+		warnings := strings.Join(prop.Items[idx].HighImpactWarnings, " | ")
+		if !strings.Contains(details, "09:30") || !strings.Contains(warnings, "时间块") {
+			t.Fatalf("op[%d] expected time-block clear diff & high-impact warning, details=%q warnings=%q", idx, details, warnings)
+		}
 	}
 }

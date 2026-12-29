@@ -556,4 +556,46 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
     expect(onUpdateTask).toHaveBeenCalledWith("task-1", { title: "准备季度复盘-已改" });
     expect((view.getByLabelText("任务标题") as HTMLInputElement).value).toBe("任务 B 原标题");
   });
+
+  test("TaskListPane renders time-block range and active reminder indicator in task meta row", () => {
+    const startMs = new Date(2026, 11, 28, 9, 30, 0, 0).getTime();
+    const remindMs = new Date(2026, 11, 28, 9, 15, 0, 0).getTime();
+    const scheduledTask: TaskView = {
+      ...sampleTask,
+      id: "task-tb",
+      title: "时间块评审",
+      startAtMs: startMs,
+      durationMin: 90,
+      dueAtMs: startMs + 90 * 60_000,
+      dueAllDay: false,
+      remindAtMs: remindMs,
+    };
+
+    const view = render(
+      <TaskListPane
+        title="今天"
+        isTodayView={true}
+        isCompletedView={false}
+        searchQuery=""
+        onClearSearch={() => {}}
+        tasks={[scheduledTask]}
+        lists={[sampleList]}
+        tags={[sampleTag]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        showCompletedToggle={true}
+        loading={false}
+        syncStatus={null}
+        onToggleIncludeCompleted={() => {}}
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onQuickAddTask={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    expect(view.getByText("09:30 – 11:00")).toBeTruthy();
+    expect(view.getByText(/提醒/)).toBeTruthy();
+  });
 });

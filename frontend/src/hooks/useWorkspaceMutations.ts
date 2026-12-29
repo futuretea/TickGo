@@ -11,7 +11,8 @@ import {
   type TaskUpdateInput,
 } from "../generated/mygo";
 import { formatUserError } from "../lib/errors";
-import { endOfDayMs, formatDueBadge, localTimezone } from "../lib/date";
+import { endOfDayMs, formatDueBadge, localTimezone, msToDateInput } from "../lib/date";
+import { hasTimeBlock } from "../lib/timeBlock";
 import type { ConfirmRequest, QuickAddContextDefaults } from "../lib/types";
 import type { WorkspaceState } from "./useWorkspace";
 
@@ -41,12 +42,28 @@ export function getActiveQuickAddDefaults(navMode: WorkspaceState["navMode"]): Q
   return {};
 }
 
+function resolveCalendarPlacementToast(
+  created: Pick<Task, "dueAtMs" | "startAtMs" | "durationMin">,
+  overrides?: QuickAddContextDefaults
+): string | null {
+  const targetKey = msToDateInput(overrides?.defaultStartAtMs ?? overrides?.defaultDueAtMs);
+  const actualKey = msToDateInput(hasTimeBlock(created) ? created.startAtMs : created.dueAtMs);
+  const droppedSlot = Boolean(overrides?.defaultStartAtMs) && !hasTimeBlock(created);
+  const dateChanged = Boolean(targetKey && actualKey && actualKey !== targetKey);
+  if (!dateChanged && !droppedSlot) return null;
+  const label = formatDueBadge(created.dueAtMs, false)?.text ?? actualKey;
+  if (!label) return null;
+  return droppedSlot ? `已添加到「${label}」（全天，未沿用所选时段）` : `已添加到「${label}」`;
+}
+
 export function resolveCreatedPlacementToast(
   navMode: WorkspaceState["navMode"],
   searchQuery: string,
-  created: Pick<Task, "dueAtMs">
+  created: Pick<Task, "dueAtMs" | "startAtMs" | "durationMin">,
+  overrides?: QuickAddContextDefaults
 ): string | null {
   if (searchQuery.trim()) return "已添加到收集箱";
+  if (navMode.kind === "calendar") return resolveCalendarPlacementToast(created, overrides);
   if (navMode.kind !== "tasks") return null;
   if (navMode.view === "completed") return "已添加到收集箱";
   if (navMode.view === "today") {
@@ -65,8 +82,8 @@ export function resolveCreatedPlacementToast(
   return null;
 }
 
-function notifyCreatedPlacement(ws: WorkspaceState, created: Task) {
-  const msg = resolveCreatedPlacementToast(ws.navMode, ws.searchQuery, created);
+function notifyCreatedPlacement(ws: WorkspaceState, created: Task, overrides?: QuickAddContextDefaults) {
+  const msg = resolveCreatedPlacementToast(ws.navMode, ws.searchQuery, created, overrides);
   if (msg) ws.showToast(msg);
 }
 
@@ -156,7 +173,7 @@ function buildTaskActions(
     );
     if (!created) return false;
     ws.scheduleRefresh();
-    notifyCreatedPlacement(ws, created);
+    notifyCreatedPlacement(ws, created, overrides);
     if (isDesktopViewport() && ws.navMode.kind === "tasks") ws.selectTask(created.id);
     return true;
   };

@@ -176,11 +176,15 @@ func applyBatchSchedulePatch(task *domain.Task, op ActionOp, tzName string) erro
 		if err != nil {
 			return err
 		}
-		task.DueAtMs = ms
-		task.DueAllDay = allDay
-		task.DueTZ = tzName
-		task.StartAtMs = nil
-		task.DurationMin = 0
+		if op.DueDate != nil && op.DueAllDay == nil && allDay && shiftTaskTimeBlockToDate(task, *op.DueDate, tzName) {
+			// Preserved existing time block shifted to the new calendar date.
+		} else {
+			task.DueAtMs = ms
+			task.DueAllDay = allDay
+			task.DueTZ = tzName
+			task.StartAtMs = nil
+			task.DurationMin = 0
+		}
 	} else if op.DueAllDay != nil {
 		task.DueAllDay = *op.DueAllDay
 		if *op.DueAllDay {
@@ -196,6 +200,34 @@ func applyBatchSchedulePatch(task *domain.Task, op ActionOp, tzName string) erro
 		task.RecurrenceRule = recur
 	}
 	return nil
+}
+
+func shiftTaskTimeBlockToDate(task *domain.Task, rawDate, fallbackTZ string) bool {
+	if task.StartAtMs == nil || task.DurationMin <= 0 {
+		return false
+	}
+	effTZ := strings.TrimSpace(task.DueTZ)
+	if effTZ == "" {
+		effTZ = strings.TrimSpace(fallbackTZ)
+	}
+	loc := domain.ResolveLocation(effTZ)
+	targetDate, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(rawDate), loc)
+	if err != nil {
+		return false
+	}
+	origStart := time.UnixMilli(*task.StartAtMs).In(loc)
+	shiftedStart := time.Date(
+		targetDate.Year(), targetDate.Month(), targetDate.Day(),
+		origStart.Hour(), origStart.Minute(), origStart.Second(), origStart.Nanosecond(), loc,
+	).UnixMilli()
+	dueMs := domain.TimeBlockDueAtMs(shiftedStart, task.DurationMin, effTZ)
+	task.StartAtMs = &shiftedStart
+	task.DueAtMs = &dueMs
+	task.DueAllDay = false
+	if effTZ != "" {
+		task.DueTZ = effTZ
+	}
+	return true
 }
 
 func applyBatchTagReplacementTx(tx *sqlite.Tx, s *Store, taskID string, op ActionOp) error {

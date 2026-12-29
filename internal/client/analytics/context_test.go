@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -250,5 +251,37 @@ func TestBuildWorkspaceContextOnLegacyV2ReadOnlyDB(t *testing.T) {
 	}
 	if wsCtx.Unscheduled.Total != 1 {
 		t.Fatalf("expected 1 unscheduled legacy task, got %d", wsCtx.Unscheduled.Total)
+	}
+}
+
+func TestBuildWorkspaceContextIncludesTimeBlock(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer st.Close()
+
+	nowMs := time.Date(2026, 12, 28, 8, 0, 0, 0, time.UTC).UnixMilli()
+	startMs := time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC).UnixMilli()
+	if _, err := st.CreateTaskWithInput(ctx, store.TaskCreateInput{
+		Title:       "Design review block",
+		DueTZ:       "UTC",
+		StartAtMs:   &startMs,
+		DurationMin: 90,
+	}); err != nil {
+		t.Fatalf("CreateTaskWithInput failed: %v", err)
+	}
+
+	wsCtx, err := BuildWorkspaceContext(ctx, st, ContextOptions{NowMs: nowMs, Timezone: "UTC", HorizonDays: 3})
+	if err != nil {
+		t.Fatalf("BuildWorkspaceContext failed: %v", err)
+	}
+	raw, err := json.Marshal(wsCtx)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	if !strings.Contains(string(raw), `"timeBlock":"09:30-11:00 (90m)"`) {
+		t.Fatalf("expected WorkspaceContext JSON to expose timeBlock for scheduled block, got: %s", string(raw))
 	}
 }

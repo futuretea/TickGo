@@ -348,3 +348,76 @@ func TestTimeBlockSyncBidirectionalCompatibilityAndLegacyV3Migration(t *testing.
 		t.Fatalf("updating time block after v3->v4 migration failed: %v", err)
 	}
 }
+
+func TestBatchDateOnlyReschedulePreservesTimeBlockAndUndo(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer st.Close()
+
+	origStart := time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC).UnixMilli()
+	created, err := st.CreateTaskWithInput(ctx, TaskCreateInput{
+		Title:       "Morning deep work",
+		DueTZ:       "UTC",
+		StartAtMs:   &origStart,
+		DurationMin: 90,
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithInput failed: %v", err)
+	}
+
+	// Date-only batch update (dueAllDay omitted) MUST shift time block to target date preserving clock & duration.
+	dateOnly := "2026-12-30"
+	batchRes, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Summary:  "Shift task to Dec 30",
+		Timezone: "UTC",
+		Ops:      []ActionOp{{Op: OpUpdateTask, TaskID: created.ID, DueDate: &dateOnly}},
+	})
+	if err != nil {
+		t.Fatalf("date-only batch update failed: %v", err)
+	}
+	shifted, err := st.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetTaskDetail failed: %v", err)
+	}
+	wantShiftedStart := time.Date(2026, 12, 30, 9, 30, 0, 0, time.UTC).UnixMilli()
+	wantShiftedDue := wantShiftedStart + 90*60_000
+	if shifted.StartAtMs == nil || *shifted.StartAtMs != wantShiftedStart || shifted.DurationMin != 90 || shifted.DueAllDay {
+		t.Fatalf("expected date-only batch update to shift time block to %d (90m), got start=%v dur=%d allDay=%v",
+			wantShiftedStart, shifted.StartAtMs, shifted.DurationMin, shifted.DueAllDay)
+	}
+	if shifted.DueAtMs == nil || *shifted.DueAtMs != wantShiftedDue {
+		t.Fatalf("expected shifted DueAtMs=%d, got %v", wantShiftedDue, shifted.DueAtMs)
+	}
+
+	// Undo MUST restore original startAtMs and durationMin cleanly.
+	if _, err := st.UndoActionBatch(ctx, batchRes.BatchID, false); err != nil {
+		t.Fatalf("UndoActionBatch failed: %v", err)
+	}
+	restored, err := st.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetTaskDetail after undo failed: %v", err)
+	}
+	if restored.StartAtMs == nil || *restored.StartAtMs != origStart || restored.DurationMin != 90 || restored.DueAllDay {
+		t.Fatalf("expected undo to restore original time block, got %+v", restored)
+	}
+
+	// Explicit dueAllDay=true with date-only MUST demote and clear time block.
+	allDayTrue := true
+	if _, err := st.ApplyActionBatch(ctx, ActionBatchInput{
+		Summary:  "Demote to all-day",
+		Timezone: "UTC",
+		Ops:      []ActionOp{{Op: OpUpdateTask, TaskID: created.ID, DueDate: &dateOnly, DueAllDay: &allDayTrue}},
+	}); err != nil {
+		t.Fatalf("explicit all-day batch update failed: %v", err)
+	}
+	demoted, err := st.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetTaskDetail after demote failed: %v", err)
+	}
+	if demoted.StartAtMs != nil || demoted.DurationMin != 0 || !demoted.DueAllDay {
+		t.Fatalf("expected explicit dueAllDay=true to clear time block, got %+v", demoted)
+	}
+}

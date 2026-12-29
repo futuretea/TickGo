@@ -306,6 +306,11 @@ function TimeBlockField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps
           {hasCustomDur && <option value={String(currentDur)}>{formatDurationLabel(currentDur)}</option>}
         </select>
       </div>
+      {!activeBlock && (
+        <p className="text-[11px] text-[var(--text-tertiary)]">
+          先选择开始时间即可调整时长；未设截止日期时将默认排入今天。
+        </p>
+      )}
     </div>
   );
 }

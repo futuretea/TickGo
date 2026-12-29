@@ -1,12 +1,13 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { List, Priority, Status as SyncStatus, Tag, TaskView } from "../../generated/mygo";
-import { CheckCircleIcon, CloseIcon, MenuIcon, PlusIcon, RepeatIcon } from "../../components/Icons";
+import { CheckCircleIcon, ClockIcon, CloseIcon, MenuIcon, PlusIcon, RepeatIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
 import { TaskCheckButton } from "../../components/TaskCheckButton";
 import { endOfDayMs, formatDueBadge } from "../../lib/date";
 import { formatRecurrenceLabel } from "../../lib/recurrence";
 import { preventIMEFormSubmit } from "../../lib/keyboard";
 import { priorityMeta } from "../../lib/taskMeta";
+import { DEFAULT_TIME_BLOCK_MINUTES, formatClockHM, formatTimeRange, hasTimeBlock } from "../../lib/timeBlock";
 import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 import type { QuickAddContextDefaults } from "../../lib/types";
 
@@ -270,6 +271,47 @@ function InlineQuickAddBar({
   );
 }
 
+function formatRemindLabel(remindAtMs?: number): string | null {
+  if (!remindAtMs) return null;
+  const d = new Date(remindAtMs);
+  if (Number.isNaN(d.getTime())) return null;
+  return `提醒 ${formatClockHM(d.getHours(), d.getMinutes())}`;
+}
+
+function formatTaskTimeRange(task: TaskView): string | null {
+  if (!hasTimeBlock(task) || !task.startAtMs) return null;
+  return formatTimeRange(task.startAtMs, task.durationMin ?? DEFAULT_TIME_BLOCK_MINUTES);
+}
+
+function TaskScheduleMeta({ task, done }: { task: TaskView; done: boolean }) {
+  const due = formatDueBadge(task.dueAtMs, done);
+  const timeRange = formatTaskTimeRange(task);
+  const remindLabel = done ? null : formatRemindLabel(task.remindAtMs);
+  const recurrenceLabel = formatRecurrenceLabel(task.recurrenceRule);
+  return (
+    <>
+      {due && (
+        <span className={due.overdue ? "font-medium text-[var(--status-danger-text)]" : "text-[var(--text-secondary)]"}>
+          {due.text}
+        </span>
+      )}
+      {timeRange && (
+        <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--accent-text)]">
+          <ClockIcon className="h-3 w-3 shrink-0" />
+          <span>{timeRange}</span>
+        </span>
+      )}
+      {remindLabel && <span className="tabular-nums text-[var(--text-secondary)]">{remindLabel}</span>}
+      {recurrenceLabel && (
+        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+          <RepeatIcon className="h-3 w-3" />
+          <span>{recurrenceLabel}</span>
+        </span>
+      )}
+    </>
+  );
+}
+
 function TaskMetaRow({
   task,
   done,
@@ -281,23 +323,11 @@ function TaskMetaRow({
   list?: List;
   taskTags: Tag[];
 }) {
-  const due = formatDueBadge(task.dueAtMs, done);
-  const recurrenceLabel = formatRecurrenceLabel(task.recurrenceRule);
-  const hasMeta = Boolean(due || recurrenceLabel || task.subtaskCount > 0 || list || taskTags.length > 0);
-  if (!hasMeta) return null;
+  const hasSchedule = Boolean(task.dueAtMs || hasTimeBlock(task) || (!done && task.remindAtMs) || task.recurrenceRule);
+  if (!hasSchedule && task.subtaskCount <= 0 && !list && taskTags.length === 0) return null;
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-      {due && (
-        <span className={due.overdue ? "font-medium text-[var(--status-danger-text)]" : "text-[var(--text-secondary)]"}>
-          {due.text}
-        </span>
-      )}
-      {recurrenceLabel && (
-        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <RepeatIcon className="h-3 w-3" />
-          <span>{recurrenceLabel}</span>
-        </span>
-      )}
+      <TaskScheduleMeta task={task} done={done} />
       {task.subtaskCount > 0 && (
         <span className="tabular-nums text-[var(--text-secondary)]">
           {task.subtaskDoneCount}/{task.subtaskCount} 子任务

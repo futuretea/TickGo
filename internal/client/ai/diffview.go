@@ -10,14 +10,21 @@ import (
 	"github.com/futuretea/tickgo/internal/domain"
 )
 
+type taskTimeBlockInfo struct {
+	startAtMs   int64
+	durationMin int
+	dueTZ       string
+}
+
 type diffLookup struct {
-	listNames     map[string]string
-	taskTitles    map[string]string
-	tagNames      map[string]string
-	subtaskTitles map[string]string
-	refNames      map[string]string
-	loc           *time.Location
-	tzName        string
+	listNames      map[string]string
+	taskTitles     map[string]string
+	taskTimeBlocks map[string]taskTimeBlockInfo
+	tagNames       map[string]string
+	subtaskTitles  map[string]string
+	refNames       map[string]string
+	loc            *time.Location
+	tzName         string
 }
 
 func buildProposalItems(
@@ -56,13 +63,14 @@ func loadDiffLookup(ctx context.Context, st *store.Store, tzName string, loadSub
 		}
 	}
 	d := &diffLookup{
-		listNames:     map[string]string{},
-		taskTitles:    map[string]string{},
-		tagNames:      map[string]string{},
-		subtaskTitles: map[string]string{},
-		refNames:      map[string]string{},
-		loc:           loc,
-		tzName:        trimmedTZ,
+		listNames:      map[string]string{},
+		taskTitles:     map[string]string{},
+		taskTimeBlocks: map[string]taskTimeBlockInfo{},
+		tagNames:       map[string]string{},
+		subtaskTitles:  map[string]string{},
+		refNames:       map[string]string{},
+		loc:            loc,
+		tzName:         trimmedTZ,
 	}
 	if lists, err := st.ListLists(ctx); err == nil {
 		for _, l := range lists {
@@ -72,6 +80,13 @@ func loadDiffLookup(ctx context.Context, st *store.Store, tzName string, loadSub
 	if tasks, err := st.ListTasks(ctx); err == nil {
 		for _, t := range tasks {
 			d.taskTitles[t.ID] = t.Title
+			if t.StartAtMs != nil && t.DurationMin > 0 {
+				d.taskTimeBlocks[t.ID] = taskTimeBlockInfo{
+					startAtMs:   *t.StartAtMs,
+					durationMin: t.DurationMin,
+					dueTZ:       t.DueTZ,
+				}
+			}
 			if loadSubtasks {
 				if subs, sErr := st.ListSubtasks(ctx, t.ID); sErr == nil {
 					for _, sub := range subs {
@@ -238,6 +253,7 @@ func appendUpdatePlacementAndSchedule(
 			details = append(details, "截止类型 → 指定时刻")
 		}
 	}
+	details, warnings = appendTimeBlockScheduleDiff(op, d, details, warnings)
 	if op.RecurrenceRule != nil {
 		rule := strings.TrimSpace(*op.RecurrenceRule)
 		if rule == "" {
@@ -283,6 +299,59 @@ func appendUpdateMetaAndTags(
 		}
 	}
 	return details, warnings
+}
+
+func appendTimeBlockScheduleDiff(
+	op store.ActionOp,
+	d *diffLookup,
+	details, warnings []string,
+) ([]string, []string) {
+	tb, hasTB := d.taskTimeBlocks[strings.TrimSpace(op.TaskID)]
+	if !hasTB {
+		return details, warnings
+	}
+	rangeLabel := formatTimeBlockRange(tb, d.loc)
+	if isDateOnlyTimeBlockShift(op) {
+		details = append(details, fmt.Sprintf("时间块 → 保留时段 %s 并平移至新日期", rangeLabel))
+		return details, warnings
+	}
+	if willUpdateClearTimeBlock(op) {
+		details = append(details, fmt.Sprintf("清空时间块（原 %s）", rangeLabel))
+		warnings = append(warnings, fmt.Sprintf("将清空任务现有日历时间块（%s）", rangeLabel))
+	}
+	return details, warnings
+}
+
+func isDateOnlyTimeBlockShift(op store.ActionOp) bool {
+	if op.ClearDue || op.DueDate == nil || op.DueAllDay != nil {
+		return false
+	}
+	return len(strings.TrimSpace(*op.DueDate)) == 10
+}
+
+func willUpdateClearTimeBlock(op store.ActionOp) bool {
+	if op.ClearDue {
+		return true
+	}
+	if op.DueAllDay != nil && *op.DueAllDay {
+		return true
+	}
+	if op.DueAtMs != nil {
+		return true
+	}
+	return op.DueDate != nil && !isDateOnlyTimeBlockShift(op)
+}
+
+func formatTimeBlockRange(tb taskTimeBlockInfo, fallbackLoc *time.Location) string {
+	loc := fallbackLoc
+	if tz := strings.TrimSpace(tb.dueTZ); tz != "" {
+		if parsed, err := time.LoadLocation(tz); err == nil {
+			loc = parsed
+		}
+	}
+	start := time.UnixMilli(tb.startAtMs).In(loc)
+	end := start.Add(time.Duration(tb.durationMin) * time.Minute)
+	return fmt.Sprintf("%s–%s", start.Format("15:04"), end.Format("15:04"))
 }
 
 func formatRecurrenceDetail(raw string) string {

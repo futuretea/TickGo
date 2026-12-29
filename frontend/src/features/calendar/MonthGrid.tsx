@@ -3,6 +3,7 @@ import type { List, TaskView } from "../../generated/mygo";
 import { CloseIcon } from "../../components/Icons";
 import { TaskCheckButton } from "../../components/TaskCheckButton";
 import { WEEKDAY_HEADERS, type CalendarCell } from "./calendarModel";
+import { DEFAULT_TIME_BLOCK_MINUTES, formatClockHM, formatTimeRange, hasTimeBlock } from "./timeBlockModel";
 import { priorityMeta } from "../../lib/taskMeta";
 
 interface MonthGridProps {
@@ -54,6 +55,20 @@ function DayTaskRowMeta({ list, showOverdue }: { list?: List; showOverdue: boole
   );
 }
 
+function resolveMonthTaskTime(task: TaskView): { startClock: string | null; timeRange: string | null } {
+  if (!hasTimeBlock(task) || !task.startAtMs) return { startClock: null, timeRange: null };
+  const d = new Date(task.startAtMs);
+  return {
+    startClock: formatClockHM(d.getHours(), d.getMinutes()),
+    timeRange: formatTimeRange(task.startAtMs, task.durationMin ?? DEFAULT_TIME_BLOCK_MINUTES),
+  };
+}
+
+function resolveChipTextClass(muted: boolean, isOverdueDay: boolean): string {
+  if (muted) return "text-[var(--text-tertiary)] line-through";
+  return isOverdueDay ? "font-medium text-[var(--status-danger-text)]" : "font-medium text-[var(--text-primary)]";
+}
+
 function DayTaskListRow({
   task,
   list,
@@ -75,6 +90,7 @@ function DayTaskListRow({
   const wontDo = !done && task.status === "wont_do";
   const muted = done || wontDo;
   const pMeta = priorityMeta(task.priority);
+  const { timeRange } = resolveMonthTaskTime(task);
   return (
     <li
       className={`flex items-center gap-1 rounded-xl border px-1.5 py-1 transition-colors ${
@@ -93,6 +109,11 @@ function DayTaskListRow({
       />
       <button type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} className="min-h-10 min-w-0 flex-1 rounded-lg px-1 py-1 text-left">
         <div className="flex min-w-0 items-center gap-1.5">
+          {timeRange && (
+            <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--accent-text)]">
+              {timeRange}
+            </span>
+          )}
           <span className={`min-w-0 truncate text-sm ${muted ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"}`}>
             {task.title}
           </span>
@@ -130,13 +151,11 @@ function MonthTaskChip({
   onDragEnd: () => void;
 }) {
   const done = task.status === "done" || optimisticDone;
-  const wontDo = !done && task.status === "wont_do";
-  const textClass =
-    done || wontDo
-      ? "text-[var(--text-tertiary)] line-through"
-      : isOverdueDay
-        ? "font-medium text-[var(--status-danger-text)]"
-        : "font-medium text-[var(--text-primary)]";
+  const muted = done || task.status === "wont_do";
+  const { startClock, timeRange } = resolveMonthTaskTime(task);
+  const frame = active
+    ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 hover:border-[var(--border-default)]";
   return (
     <div
       draggable
@@ -146,13 +165,7 @@ function MonthTaskChip({
         onDragStart();
       }}
       onDragEnd={onDragEnd}
-      className={`flex items-center gap-1 rounded-md border px-1 py-0.5 text-[11px] transition-[background-color,border-color,opacity,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] ${
-        dragging ? "scale-[0.98] opacity-45" : ""
-      } ${
-        active
-          ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-          : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 hover:border-[var(--border-default)]"
-      }`}
+      className={`flex items-center gap-1 rounded-md border px-1 py-0.5 text-[11px] transition-[background-color,border-color,opacity,scale] duration-[var(--duration-fast)] ease-[var(--ease-standard)] ${dragging ? "scale-[0.98] opacity-45" : ""} ${frame}`}
     >
       <TaskCheckButton
         itemId={task.id}
@@ -163,8 +176,19 @@ function MonthTaskChip({
         buttonClassName="flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
         onToggle={onToggleComplete}
       />
-      <button type="button" onClick={onSelect} aria-current={active ? "true" : undefined} className={`min-w-0 flex-1 truncate text-left ${textClass}`}>
-        {task.title}
+      <button
+        type="button"
+        title={timeRange ? `${timeRange} ${task.title}` : task.title}
+        onClick={onSelect}
+        aria-current={active ? "true" : undefined}
+        className={`flex min-w-0 flex-1 items-center gap-1 truncate text-left ${resolveChipTextClass(muted, isOverdueDay)}`}
+      >
+        {startClock && (
+          <span className="shrink-0 font-mono text-[10px] font-medium tabular-nums text-[var(--accent-text)]">
+            {startClock}
+          </span>
+        )}
+        <span className="min-w-0 truncate">{task.title}</span>
       </button>
     </div>
   );

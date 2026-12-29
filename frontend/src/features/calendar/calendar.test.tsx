@@ -518,4 +518,39 @@ describe("CalendarView interactions, rescheduling, quick-add, and fault invarian
     expect(card1.querySelector('button[title*="10:00 – 11:30 深度编码评审"]')).toBeTruthy();
     expect(view.container.querySelectorAll('[role="button"] button, button button').length).toBe(0);
   });
+
+  test("MonthGrid displays time-block start time on month chips and full range in day agenda rows", () => {
+    const startMs = new Date(2026, 11, 27, 9, 30, 0, 0).getTime();
+    const tbTask = makeTask({
+      id: "t-month-tb",
+      title: "月历时间块",
+      listId: workList.id,
+      startAtMs: startMs,
+      durationMin: 60,
+      dueAtMs: startMs + 60 * 60_000,
+      dueAllDay: false,
+    });
+
+    const view = render(
+      <CalendarView
+        tasks={[tbTask]}
+        lists={[workList]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={async () => true}
+        onQuickAddToDate={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    // Desktop month chip shows start clock and compact/expanded agenda row shows full time range.
+    expect(view.getAllByText(/09:30/).length >= 2).toBe(true);
+    expect(view.getByText("09:30 – 10:30")).toBeTruthy();
+  });
 });

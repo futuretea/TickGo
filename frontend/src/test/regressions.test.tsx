@@ -423,6 +423,34 @@ describe("Cross-component & state-ownership regressions", () => {
     expect(resolveCreatedPlacementToast({ kind: "tasks", view: "today" }, "", { dueAtMs: endOfDayMs(1) })).toBe("已添加到「明天」");
     expect(resolveCreatedPlacementToast({ kind: "tasks", view: "next7" }, "", {})).toBe("已添加到收集箱（未设截止日期）");
     expect(resolveCreatedPlacementToast({ kind: "tasks", view: "next7" }, "", { dueAtMs: endOfDayMs(10) })).toContain("已添加到");
+    // Calendar quick-add placement feedback when inline date shifts date or drops selected time-block slot.
+    const todayDue = endOfDayMs(0);
+    const tomorrowDue = endOfDayMs(1);
+    const todaySlotStart = new Date(todayDue).setHours(14, 0, 0, 0);
+    expect(
+      resolveCreatedPlacementToast(
+        { kind: "calendar" },
+        "",
+        { dueAtMs: tomorrowDue },
+        { defaultDueAtMs: todayDue, defaultDueAllDay: true }
+      )
+    ).toBe("已添加到「明天」");
+    expect(
+      resolveCreatedPlacementToast(
+        { kind: "calendar" },
+        "",
+        { dueAtMs: tomorrowDue },
+        { defaultDueAtMs: todaySlotStart + 60 * 60_000, defaultStartAtMs: todaySlotStart, defaultDurationMin: 60 }
+      )
+    ).toBe("已添加到「明天」（全天，未沿用所选时段）");
+    expect(
+      resolveCreatedPlacementToast(
+        { kind: "calendar" },
+        "",
+        { dueAtMs: todaySlotStart + 60 * 60_000, startAtMs: todaySlotStart, durationMin: 60 },
+        { defaultDueAtMs: todaySlotStart + 60 * 60_000, defaultStartAtMs: todaySlotStart, defaultDurationMin: 60 }
+      )
+    ).toBeNull();
   });
 
   test("Redesigned UX behaviors: dynamic empty detail, done-task focus hide, retryable toast, preview chips, viewKey reset, idle pomodoro, and user-facing sync copy", () => {
