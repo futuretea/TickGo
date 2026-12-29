@@ -1,19 +1,56 @@
+# Production-ready Compose file (no git clone or local Go toolchain required).
+# Quick start:
+#   1. Copy .env.example to .env and customize your account & domain.
+#   2. Behind existing Nginx/Caddy/Cloudflare Tunnel:  docker compose up -d
+#   3. With automatic Let's Encrypt HTTPS via Caddy:   docker compose --profile tls up -d
+#   4. Build locally from source checkout instead:     docker compose -f docker-compose.yml -f deploy/compose.local-build.yml up -d --build
+
 services:
   tickgo-server:
-    build: .
+    image: ${TICKGO_IMAGE:-ghcr.io/futuretea/tickgo-server:latest}
     container_name: tickgo-server
     restart: unless-stopped
     ports:
-      # Bind to localhost and terminate HTTPS/WSS via Caddy or Nginx in front.
-      - "127.0.0.1:8080:8080"
+      # Bind to localhost only so raw HTTP is never exposed directly to the public internet.
+      - "${TICKGO_BIND_HOST:-127.0.0.1}:${TICKGO_PORT:-8080}:8080"
     environment:
       TICKGO_ADDR: "0.0.0.0:8080"
       TICKGO_DB_PATH: "/data/tickgo-server.db"
-      # Set to "false" after creating your personal account via `create-user` or initial signup.
-      TICKGO_ALLOW_REGISTRATION: "true"
-      # Set to "true" only when running behind a trusted reverse proxy (e.g. Caddy/Nginx).
-      TICKGO_TRUST_PROXY: "true"
-      # Optional: provide a >=32-byte secret; if omitted, one is auto-generated and stored in SQLite.
-      # TICKGO_JWT_SECRET: "replace-with-at-least-32-random-characters"
+      TICKGO_ALLOW_REGISTRATION: "${TICKGO_ALLOW_REGISTRATION:-false}"
+      TICKGO_TRUST_PROXY: "${TICKGO_TRUST_PROXY:-true}"
+      # Optional first-boot account bootstrap (idempotent on restart; leaves existing accounts untouched).
+      TICKGO_ADMIN_EMAIL: "${TICKGO_ADMIN_EMAIL:-}"
+      TICKGO_ADMIN_PASSWORD: "${TICKGO_ADMIN_PASSWORD:-}"
+      # Optional >=32-char JWT signing key; auto-generated and persisted in SQLite if left empty.
+      TICKGO_JWT_SECRET: "${TICKGO_JWT_SECRET:-}"
+      TZ: "${TZ:-UTC}"
     volumes:
-      - ./data:/data
+      # Named volume inherits UID/GID 10001:10001 from the image, avoiding Linux bind-mount permission errors.
+      - tickgo-data:/data
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: tickgo-caddy
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      tickgo-server:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      TICKGO_DOMAIN: "${TICKGO_DOMAIN:-}"
+    command:
+      - sh
+      - -c
+      - 'test -n "$$TICKGO_DOMAIN" || { echo "Error: set TICKGO_DOMAIN in .env when running with --profile tls" >&2; exit 1; }; exec caddy reverse-proxy --from "https://$$TICKGO_DOMAIN" --to http://tickgo-server:8080'
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  tickgo-data:
+  caddy-data:
+  caddy-config:

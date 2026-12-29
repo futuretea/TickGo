@@ -1,0 +1,15 @@
+# Standalone Caddy reverse proxy configuration for TickGo sync server.
+# Caddy automatically obtains and renews Let's Encrypt HTTPS certificates
+# and transparently proxies WebSocket upgrades on /api/v1/sync/ws.
+#
+# Replace sync.example.com with your domain (or export TICKGO_DOMAIN).
+{$TICKGO_DOMAIN:sync.example.com} {
+	encode zstd gzip
+
+	# Match server's 4 MiB sync push body cap with headroom for JSON envelope.
+	request_body {
+		max_size 6MB
+	}
+
+	reverse_proxy 127.0.0.1:8080
+}

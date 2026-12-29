@@ -1,0 +1,51 @@
+# Hardened systemd unit for bare-metal TickGo sync server (~15-25 MB RAM).
+#
+# Quick install on Linux:
+#   sudo useradd --system --home-dir /var/lib/tickgo --shell /usr/sbin/nologin tickgo
+#   sudo install -m 0755 tickgo-server /usr/local/bin/tickgo-server
+#   sudo install -d -m 0750 -o root -g tickgo /etc/tickgo
+#   sudo install -m 0640 -o root -g tickgo .env.example /etc/tickgo/server.env
+#   sudo $EDITOR /etc/tickgo/server.env
+#   sudo install -m 0644 deploy/systemd/tickgo-server.service /etc/systemd/system/tickgo-server.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now tickgo-server
+
+[Unit]
+Description=TickGo Self-Hosted Sync Server
+Documentation=https://github.com/futuretea/TickGo
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tickgo
+Group=tickgo
+StateDirectory=tickgo
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/tickgo
+
+# Default safe environment; overridden by /etc/tickgo/server.env.
+Environment=TICKGO_ADDR=127.0.0.1:8080
+Environment=TICKGO_DB_PATH=/var/lib/tickgo/tickgo-server.db
+Environment=TICKGO_ALLOW_REGISTRATION=false
+Environment=TICKGO_TRUST_PROXY=true
+EnvironmentFile=-/etc/tickgo/server.env
+
+ExecStart=/usr/local/bin/tickgo-server serve
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+# Sandbox hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tickgo
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

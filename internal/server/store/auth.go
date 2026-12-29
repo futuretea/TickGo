@@ -32,6 +32,15 @@ type User struct {
 	CreatedAtMs  int64
 }
 
+// UserSummary describes an account alongside operational session and sync counts.
+type UserSummary struct {
+	ID                 string
+	Email              string
+	CreatedAtMs        int64
+	ActiveSessionCount int64
+	EntityCount        int64
+}
+
 // Session represents a device refresh-token session row.
 type Session struct {
 	ID               string
@@ -123,6 +132,112 @@ func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
 		return User{}, ErrNotFound
 	}
 	return u, err
+}
+
+// ListUsers returns all accounts ordered by creation time with active session and live entity counts.
+func (s *Store) ListUsers(ctx context.Context) ([]UserSummary, error) {
+	nowMs := time.Now().UnixMilli()
+	rows, err := s.db.QueryContext(
+		ctx,
+		`SELECT
+			u.id,
+			u.email,
+			u.created_at_ms,
+			(SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.revoked_at_ms IS NULL AND s.expires_at_ms > ?) AS active_sessions,
+			(SELECT COUNT(*) FROM sync_entities e WHERE e.user_id = u.id AND e.deleted_at_ms IS NULL) AS entity_count
+		FROM users u
+		ORDER BY u.created_at_ms ASC, u.email ASC`,
+		nowMs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list users: %w", err)
+	}
+	defer rows.Close()
+
+	var out []UserSummary
+	for rows.Next() {
+		var item UserSummary
+		if err := rows.Scan(&item.ID, &item.Email, &item.CreatedAtMs, &item.ActiveSessionCount, &item.EntityCount); err != nil {
+			return nil, fmt.Errorf("scan user summary: %w", err)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate user summaries: %w", err)
+	}
+	return out, nil
+}
+
+// ResetUserPassword atomically updates an account's password hash and revokes all of its active sessions.
+func (s *Store) ResetUserPassword(ctx context.Context, email, newPasswordHash string) (User, int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var u User
+	err = tx.QueryRowContext(
+		ctx,
+		`SELECT id, email, password_hash, created_at_ms FROM users WHERE email = ?`,
+		email,
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.CreatedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, 0, ErrNotFound
+	}
+	if err != nil {
+		return User{}, 0, fmt.Errorf("lookup user for password reset: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, newPasswordHash, u.ID); err != nil {
+		return User{}, 0, fmt.Errorf("update user password: %w", err)
+	}
+	nowMs := time.Now().UnixMilli()
+	res, err := tx.ExecContext(
+		ctx,
+		`UPDATE sessions SET revoked_at_ms = ? WHERE user_id = ? AND revoked_at_ms IS NULL`,
+		nowMs, u.ID,
+	)
+	if err != nil {
+		return User{}, 0, fmt.Errorf("revoke user sessions: %w", err)
+	}
+	revoked, _ := res.RowsAffected()
+
+	if err := tx.Commit(); err != nil {
+		return User{}, 0, fmt.Errorf("commit password reset: %w", err)
+	}
+	u.PasswordHash = newPasswordHash
+	return u, revoked, nil
+}
+
+// DeleteUser removes a user account and cascades all of its sessions, sync entities, and change log rows.
+func (s *Store) DeleteUser(ctx context.Context, email string) (User, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var u User
+	err = tx.QueryRowContext(
+		ctx,
+		`SELECT id, email, password_hash, created_at_ms FROM users WHERE email = ?`,
+		email,
+	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.CreatedAtMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("lookup user for delete: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, u.ID); err != nil {
+		return User{}, fmt.Errorf("delete user: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, fmt.Errorf("commit user delete: %w", err)
+	}
+	return u, nil
 }
 
 // CreateSession stores a newly issued hashed refresh token inside a fresh session family.

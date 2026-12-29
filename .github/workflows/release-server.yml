@@ -1,0 +1,176 @@
+name: Release Server
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "server-v*"
+  workflow_dispatch:
+    inputs:
+      publish_ghcr:
+        description: "Push multi-arch image to GHCR (dry-run build if false)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-server-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  binaries:
+    name: Build & Verify Static Server Binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run server tests
+        run: go test -race -count=1 ./internal/server/... ./cmd/server/...
+
+      - name: Build linux/amd64 and linux/arm64 static binaries
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          VERSION="${REF_NAME#server-}"
+          VERSION="${VERSION#v}"
+          COMMIT="${GIT_SHA:0:7}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}"
+
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            out="dist/tickgo-server-linux-${arch}"
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags="${LDFLAGS}" -o "${out}" ./cmd/server
+            file "${out}" | grep -qi "statically linked"
+          done
+
+          # Smoke-check native amd64 binary has zero DB side effects on --help / --version.
+          SMOKE_DB="${RUNNER_TEMP}/release-smoke.db"
+          TICKGO_DB_PATH="${SMOKE_DB}" ./dist/tickgo-server-linux-amd64 --version
+          TICKGO_DB_PATH="${SMOKE_DB}" ./dist/tickgo-server-linux-amd64 --help >/dev/null
+          test ! -e "${SMOKE_DB}"
+
+          (cd dist && sha256sum tickgo-server-linux-* > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload server binary artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: tickgo-server-binaries
+          path: dist/
+          retention-days: 14
+
+  docker:
+    name: Build & Publish Multi-Arch GHCR Image
+    needs: binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up QEMU for multi-arch runtime stage
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_ghcr == true
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/tickgo-server
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}},match=^(?:server-)?v(.*)
+            type=semver,pattern={{major}}.{{minor}},match=^(?:server-)?v(.*)
+            type=sha,prefix=sha-
+
+      - name: Resolve build version metadata
+        id: ver
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          VERSION="${REF_NAME#server-}"
+          VERSION="${VERSION#v}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "commit=${GIT_SHA:0:7}" >> "${GITHUB_OUTPUT}"
+          echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push multi-arch server image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish_ghcr == true }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.ver.outputs.version }}
+            COMMIT=${{ steps.ver.outputs.commit }}
+            BUILD_DATE=${{ steps.ver.outputs.build_date }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    name: Publish GitHub Release Assets
+    needs: [binaries, docker]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download server binary artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: tickgo-server-binaries
+          path: dist
+
+      - name: Detect prerelease tag
+        id: rel
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG_VER="${REF_NAME#server-}"
+          if [[ "${TAG_VER}" == *-* ]]; then
+            echo "prerelease=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "prerelease=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Attach binaries and checksums to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          prerelease: ${{ steps.rel.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            dist/tickgo-server-linux-amd64
+            dist/tickgo-server-linux-arm64
+            dist/SHA256SUMS.txt

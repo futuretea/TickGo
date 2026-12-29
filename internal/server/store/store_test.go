@@ -119,3 +119,100 @@ func TestRotateSessionRejectsExpiredAndMismatchedDevice(t *testing.T) {
 		t.Fatalf("expected replacement hash not to exist after expired rejection, got %v", err)
 	}
 }
+
+func TestAdminUserManagementListResetDeleteTenantIsolated(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open(:memory:) failed: %v", err)
+	}
+	defer s.Close()
+
+	alice, err := s.CreateUser(ctx, "alice@example.com", "hash-alice-v1")
+	if err != nil {
+		t.Fatalf("CreateUser(alice) failed: %v", err)
+	}
+	bob, err := s.CreateUser(ctx, "bob@example.com", "hash-bob-v1")
+	if err != nil {
+		t.Fatalf("CreateUser(bob) failed: %v", err)
+	}
+
+	futureExp := int64(4_102_444_800_000) // 2100-01-01
+	if _, err := s.CreateSession(ctx, alice.ID, "dev-a1", "a-refresh-1", futureExp); err != nil {
+		t.Fatalf("CreateSession(alice) failed: %v", err)
+	}
+	if _, err := s.CreateSession(ctx, bob.ID, "dev-b1", "b-refresh-1", futureExp); err != nil {
+		t.Fatalf("CreateSession(bob) failed: %v", err)
+	}
+	if _, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO sync_entities (user_id, entity_type, entity_id, updated_at_ms, updated_by_device, server_seq, payload_json)
+		VALUES (?, 'task', 't-a', 1000, 'dev-a1', 1, '{}'), (?, 'task', 't-b', 1000, 'dev-b1', 2, '{}')`,
+		alice.ID, bob.ID,
+	); err != nil {
+		t.Fatalf("seed sync_entities failed: %v", err)
+	}
+	if _, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO change_log (user_id, entity_type, entity_id, updated_at_ms, updated_by_device, payload_json)
+		VALUES (?, 'task', 't-a', 1000, 'dev-a1', '{}'), (?, 'task', 't-b', 1000, 'dev-b1', '{}')`,
+		alice.ID, bob.ID,
+	); err != nil {
+		t.Fatalf("seed change_log failed: %v", err)
+	}
+
+	users, err := s.ListUsers(ctx)
+	if err != nil {
+		t.Fatalf("ListUsers failed: %v", err)
+	}
+	if len(users) != 2 || users[0].Email != "alice@example.com" || users[0].ActiveSessionCount != 1 || users[0].EntityCount != 1 {
+		t.Fatalf("unexpected ListUsers result: %+v", users)
+	}
+
+	// Resetting Alice's password updates her hash and revokes only her sessions.
+	updated, revoked, err := s.ResetUserPassword(ctx, "alice@example.com", "hash-alice-v2")
+	if err != nil || updated.PasswordHash != "hash-alice-v2" || revoked != 1 {
+		t.Fatalf("ResetUserPassword(alice) = (%+v, %d, %v)", updated, revoked, err)
+	}
+	if _, err := s.RotateSession(ctx, "a-refresh-1", "a-refresh-2", "dev-a1", 2_000, futureExp); !errors.Is(err, ErrTokenReuse) {
+		t.Fatalf("expected Alice's revoked session to be rejected with ErrTokenReuse, got %v", err)
+	}
+	if _, err := s.RotateSession(ctx, "b-refresh-1", "b-refresh-2", "dev-b1", 2_000, futureExp); err != nil {
+		t.Fatalf("expected Bob's session to remain valid after Alice's reset, got %v", err)
+	}
+
+	if _, _, err := s.ResetUserPassword(ctx, "nobody@example.com", "hash-x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ResetUserPassword(missing) err = %v, want ErrNotFound", err)
+	}
+
+	// Deleting Alice cascades her rows without affecting Bob.
+	deleted, err := s.DeleteUser(ctx, "alice@example.com")
+	if err != nil || deleted.ID != alice.ID {
+		t.Fatalf("DeleteUser(alice) = (%+v, %v)", deleted, err)
+	}
+	if _, err := s.DeleteUser(ctx, "alice@example.com"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second DeleteUser(alice) err = %v, want ErrNotFound", err)
+	}
+
+	remaining, err := s.ListUsers(ctx)
+	if err != nil || len(remaining) != 1 || remaining[0].Email != "bob@example.com" || remaining[0].ActiveSessionCount != 1 || remaining[0].EntityCount != 1 {
+		t.Fatalf("unexpected remaining users after delete: %+v, err=%v", remaining, err)
+	}
+
+	// Directly assert foreign-key cascade deleted Alice's rows while preserving Bob's in all child tables.
+	for _, tbl := range []string{"sessions", "sync_entities", "change_log"} {
+		var aliceCount, bobCount int
+		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+tbl+" WHERE user_id = ?", alice.ID).Scan(&aliceCount); err != nil {
+			t.Fatalf("count alice in %s: %v", tbl, err)
+		}
+		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+tbl+" WHERE user_id = ?", bob.ID).Scan(&bobCount); err != nil {
+			t.Fatalf("count bob in %s: %v", tbl, err)
+		}
+		if aliceCount != 0 {
+			t.Fatalf("expected 0 rows for deleted user alice in %s, got %d", tbl, aliceCount)
+		}
+		if bobCount == 0 {
+			t.Fatalf("expected bob rows preserved in %s, got 0", tbl)
+		}
+	}
+}

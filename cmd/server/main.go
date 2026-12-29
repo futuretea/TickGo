@@ -1,192 +1,87 @@
 package main
 
 import (
-	"context"
-	"errors"
-	"flag"
 	"fmt"
-	"log"
-	"net/http"
+	"io"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
-	"time"
-
-	"github.com/futuretea/tickgo/internal/server/api"
-	"github.com/futuretea/tickgo/internal/server/auth"
-	"github.com/futuretea/tickgo/internal/server/store"
 )
 
-const serverVersion = "0.1.0"
+// Version metadata can be injected at build time via -ldflags.
+var (
+	version   = "0.1.0"
+	commit    = "dev"
+	buildDate = ""
+)
 
 func main() {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "create-user":
-			if err := runCreateUser(os.Args[2:]); err != nil {
-				log.Fatalf("create-user: %v", err)
-			}
-			return
-		case "backup":
-			if err := runBackup(os.Args[2:]); err != nil {
-				log.Fatalf("backup: %v", err)
-			}
-			return
-		}
-	}
-
-	addr := envOrDefault("TICKGO_ADDR", "127.0.0.1:8080")
-	dbPath := envOrDefault("TICKGO_DB_PATH", "./tickgo-server.db")
-	allowReg := envBool("TICKGO_ALLOW_REGISTRATION", true)
-	trustProxy := envBool("TICKGO_TRUST_PROXY", false)
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	st, err := store.Open(ctx, dbPath)
-	if err != nil {
-		log.Fatalf("open server store: %v", err)
-	}
-	defer st.Close()
-
-	jwtSecret, err := resolveJWTSecret(ctx, st)
-	if err != nil {
-		log.Fatalf("resolve JWT secret: %v", err)
-	}
-
-	handler, err := api.New(st, api.Config{
-		Version:           serverVersion,
-		AllowRegistration: allowReg,
-		TrustProxy:        trustProxy,
-		JWTSecret:         jwtSecret,
-	})
-	if err != nil {
-		log.Fatalf("initialize API server: %v", err)
-	}
-
-	httpServer := &http.Server{
-		Addr:              addr,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	errCh := make(chan error, 1)
-	go func() {
-		log.Printf("tickgo-server v%s listening on %s (db=%s, registration=%t)", serverVersion, addr, dbPath, allowReg)
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
-		}
-		close(errCh)
-	}()
-
-	select {
-	case err := <-errCh:
-		if err != nil {
-			log.Fatalf("server failed: %v", err)
-		}
-	case <-ctx.Done():
-		log.Printf("shutting down tickgo-server...")
-		handler.Close()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			log.Printf("graceful shutdown error: %v", err)
-		}
+	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "tickgo-server: %v\n", err)
+		os.Exit(1)
 	}
 }
 
-func runCreateUser(args []string) error {
-	fs := flag.NewFlagSet("create-user", flag.ExitOnError)
-	emailFlag := fs.String("email", "", "user email address")
-	passwordFlag := fs.String("password", "", "user password (or set TICKGO_USER_PASSWORD)")
-	dbPathFlag := fs.String("db", envOrDefault("TICKGO_DB_PATH", "./tickgo-server.db"), "server SQLite database path")
-	if err := fs.Parse(args); err != nil {
-		return err
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return runServe(nil, stdout, stderr)
 	}
 
-	email, err := auth.NormalizeEmail(*emailFlag)
-	if err != nil {
-		return err
-	}
-	password := *passwordFlag
-	if password == "" {
-		password = os.Getenv("TICKGO_USER_PASSWORD")
-	}
-	if err := auth.ValidatePassword(password); err != nil {
-		return err
-	}
-
-	ctx := context.Background()
-	st, err := store.Open(ctx, *dbPathFlag)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-
-	hash, err := auth.HashPassword(password)
-	if err != nil {
-		return err
-	}
-	user, err := st.CreateUser(ctx, email, hash)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("created user %s (%s)\n", user.Email, user.ID)
-	return nil
-}
-
-func runBackup(args []string) error {
-	fs := flag.NewFlagSet("backup", flag.ExitOnError)
-	dbPathFlag := fs.String("db", envOrDefault("TICKGO_DB_PATH", "./tickgo-server.db"), "source server SQLite database path")
-	outFlag := fs.String("out", "", "destination backup SQLite file path (must not exist)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if *outFlag == "" {
-		return errors.New("--out destination path is required")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
-	st, err := store.Open(ctx, *dbPathFlag)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-
-	if err := st.BackupTo(ctx, *outFlag); err != nil {
-		return err
-	}
-	fmt.Printf("wrote consistent SQLite backup to %s\n", *outFlag)
-	return nil
-}
-
-func resolveJWTSecret(ctx context.Context, st *store.Store) ([]byte, error) {
-	if raw := os.Getenv("TICKGO_JWT_SECRET"); raw != "" {
-		if len(raw) < 32 {
-			return nil, errors.New("TICKGO_JWT_SECRET must be at least 32 characters")
-		}
-		return []byte(raw), nil
-	}
-	return st.EnsureJWTSecret(ctx)
-}
-
-func envOrDefault(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
-}
-
-func envBool(key string, fallback bool) bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
-	switch v {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
+	switch args[0] {
+	case "help", "-h", "--help":
+		printRootUsage(stdout)
+		return nil
+	case "version", "-v", "--version":
+		printVersion(stdout)
+		return nil
+	case "serve":
+		return runServe(args[1:], stdout, stderr)
+	case "healthcheck":
+		return runHealthcheck(args[1:], stdout, stderr)
+	case "user":
+		return runUserCommand(args[1:], stdin, stdout, stderr)
+	case "create-user":
+		return runUserCreate(args[1:], stdin, stdout, stderr)
+	case "backup":
+		return runBackup(args[1:], stdout, stderr)
 	default:
-		return fallback
+		if strings.HasPrefix(args[0], "-") {
+			return runServe(args, stdout, stderr)
+		}
+		return fmt.Errorf("unknown command %q (run 'tickgo-server --help' for usage)", args[0])
 	}
+}
+
+func printVersion(w io.Writer) {
+	if buildDate != "" {
+		fmt.Fprintf(w, "tickgo-server %s (commit=%s, built=%s)\n", version, commit, buildDate)
+		return
+	}
+	fmt.Fprintf(w, "tickgo-server %s (commit=%s)\n", version, commit)
+}
+
+func printRootUsage(w io.Writer) {
+	fmt.Fprintf(w, `tickgo-server %s - Self-hosted offline-first sync server for TickGo
+
+Usage:
+  tickgo-server [serve] [flags]      Start the HTTP/WebSocket sync server (default)
+  tickgo-server healthcheck [flags]  Probe /healthz using configured TICKGO_ADDR
+  tickgo-server user <subcommand>    Manage accounts (create, list, reset-password, delete)
+  tickgo-server backup [flags]       Write a consistent online SQLite backup (VACUUM INTO)
+  tickgo-server version              Print build version information
+  tickgo-server help                 Show this help message
+
+Serve flags (override environment variables):
+  --addr <host:port>                 Listen address (env: TICKGO_ADDR, default: 127.0.0.1:8080)
+  --db <path>                        SQLite database path (env: TICKGO_DB_PATH, default: ./tickgo-server.db)
+  --allow-registration[=bool]        Allow /api/v1/auth/register (env: TICKGO_ALLOW_REGISTRATION, default: true)
+  --trust-proxy[=bool]               Trust rightmost X-Forwarded-For (env: TICKGO_TRUST_PROXY, default: false)
+  --env-file <path>                  Optional KEY=VALUE file loaded as fallback defaults
+
+Bootstrap & secret environment variables:
+  TICKGO_ADMIN_EMAIL                 Optional first-boot account email (idempotent on restart)
+  TICKGO_ADMIN_PASSWORD[_FILE]       Password for first-boot account (min 8 chars)
+  TICKGO_JWT_SECRET[_FILE]           Optional >=32-byte JWT signing key (auto-generated in DB if omitted)
+
+Run 'tickgo-server <command> --help' for command-specific flags.
+`, version)
 }

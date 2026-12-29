@@ -1,0 +1,7 @@
+# Local source build override:
+#   docker compose -f docker-compose.yml -f deploy/compose.local-build.yml up -d --build
+services:
+  tickgo-server:
+    build:
+      context: .
+      dockerfile: Dockerfile

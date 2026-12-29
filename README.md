@@ -56,60 +56,100 @@ go vet ./...
 
 ## 服务端自建部署
 
-`cmd/server` 完全不依赖 `egoist/mygo`，可编译为纯无头单二进制（`CGO_ENABLED=0`）或单容器运行。
+`cmd/server` 完全不依赖 `egoist/mygo`，是零外部数据库、纯静态（`CGO_ENABLED=0`）的单二进制同步服务，常驻内存仅约 **15–25 MB**，适合 1C512M / 1C1G 轻量 VPS、树莓派或 NAS。
 
-### 方式 1：Docker Compose（推荐）
+### 方式 1：Docker Compose（零编译、推荐）
 
-```bash
-docker compose up -d --build
-```
-
-生产环境强烈建议前置 Caddy 或 Nginx 提供 HTTPS/WSS（以 Caddy 为例）：
-
-```caddyfile
-sync.example.com {
-    reverse_proxy 127.0.0.1:8080
-}
-```
-
-### 方式 2：单二进制运行
+服务器上**无需 clone 仓库或安装 Go**，只需复制 [docker-compose.yml](docker-compose.yml) 与 [.env.example](.env.example)：
 
 ```bash
-# 编译当前平台或 Linux amd64 二进制
-bun run build:server
-bun run build:server:linux
+cp .env.example .env
+# 编辑 .env：填写首次自动建号的 TICKGO_ADMIN_EMAIL / TICKGO_ADMIN_PASSWORD（保持 TICKGO_ALLOW_REGISTRATION=false）
 
-# 1. 先通过 CLI 创建个人账号（密码建议用环境变量传入，避免留在 shell 历史）
-TICKGO_USER_PASSWORD="your-strong-password" ./build/tickgo-server create-user \
-  --email you@example.com \
-  --db /var/lib/tickgo/tickgo-server.db
+# A) 机器已有 Nginx / Caddy / Cloudflare Tunnel 时（仅监听 127.0.0.1:8080）：
+docker compose up -d
 
-# 2. 关闭开放注册后启动服务
-TICKGO_ALLOW_REGISTRATION=false \
-TICKGO_TRUST_PROXY=true \
-TICKGO_DB_PATH=/var/lib/tickgo/tickgo-server.db \
-./build/tickgo-server
+# B) 独立 VPS 一键带自动 Let's Encrypt HTTPS/WSS（在 .env 填好 TICKGO_DOMAIN）：
+docker compose --profile tls up -d
+
+# 如需从本地源码构建镜像：
+docker compose -f docker-compose.yml -f deploy/compose.local-build.yml up -d --build
 ```
 
-### 环境变量
+> 数据持久化默认使用 Docker named volume（镜像内固定 `UID/GID 10001:10001`），避免 Linux 宿主机 bind-mount 权限报错；内置 `tickgo-server healthcheck` 自适应端口探活。
+
+### 方式 2：Linux 裸机单二进制 + systemd（极致低消耗）
+
+从 GitHub Releases 下载对应架构静态二进制（`tickgo-server-linux-amd64` / `tickgo-server-linux-arm64`），或本地编译：
+
+```bash
+bun run build:server:linux        # linux/amd64
+bun run build:server:linux-arm64  # linux/arm64
+```
+
+按 [deploy/systemd/tickgo-server.service](deploy/systemd/tickgo-server.service) 安装服务：
+
+```bash
+sudo useradd --system --home-dir /var/lib/tickgo --shell /usr/sbin/nologin tickgo
+sudo install -m 0755 build/tickgo-server-linux-amd64 /usr/local/bin/tickgo-server
+sudo install -d -m 0750 -o root -g tickgo /etc/tickgo
+sudo install -m 0640 -o root -g tickgo .env.example /etc/tickgo/server.env
+sudo $EDITOR /etc/tickgo/server.env
+sudo install -m 0644 deploy/systemd/tickgo-server.service /etc/systemd/system/tickgo-server.service
+sudo systemctl daemon-reload && sudo systemctl enable --now tickgo-server
+```
+
+生产环境强烈建议前置 HTTPS/WSS 反向代理，仓库已提供即抄即用模板：
+- Caddy（自动 HTTPS + WSS）：[deploy/caddy/Caddyfile](deploy/caddy/Caddyfile)
+- Nginx（含 `/api/v1/sync/ws` WebSocket 升级头与 `X-Forwarded-For`）：[deploy/nginx/tickgo.conf](deploy/nginx/tickgo.conf)
+
+### 账号与运维命令
+
+同一二进制内置全部常用运维子命令（支持 `--help` / `--version` / `--env-file`）：
+
+```bash
+# 查看所有账号、活跃会话与同步条目数
+tickgo-server user list --db /var/lib/tickgo/tickgo-server.db
+
+# 交互/管道创建账号（不把密码留在 shell 历史）
+printf '%s\n' 'your-strong-password' | tickgo-server user create --email you@example.com --password-stdin --db /var/lib/tickgo/tickgo-server.db
+
+# 重置密码（单事务更新并自动吊销该账号全部旧会话）
+printf '%s\n' 'new-strong-password' | tickgo-server user reset-password --email you@example.com --password-stdin --db /var/lib/tickgo/tickgo-server.db
+
+# 删除账号及级联同步数据
+tickgo-server user delete --email old@example.com --yes --db /var/lib/tickgo/tickgo-server.db
+
+# 探活（自动复用 TICKGO_ADDR）
+tickgo-server healthcheck
+```
+
+### 在线一致性备份与自动轮转
+
+支持服务运行时通过 `VACUUM INTO` 生成 WAL 安全快照，并支持按目录自动命名与保留最近 N 份：
+
+```bash
+# 单次指定文件
+tickgo-server backup --db /var/lib/tickgo/tickgo-server.db --out /backups/tickgo.db
+
+# 自动时间戳 + 仅保留最近 14 份（可配合 deploy/systemd/tickgo-backup.{service,timer} 每日定时执行）
+tickgo-server backup --db /var/lib/tickgo/tickgo-server.db --dir /var/lib/tickgo/backups --keep 14
+```
+
+### 核心环境变量
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `TICKGO_ADDR` | `127.0.0.1:8080` | 监听地址（容器内默认为 `0.0.0.0:8080`） |
-| `TICKGO_DB_PATH` | `./tickgo-server.db` | 服务端 SQLite 文件路径（自动开启 WAL，文件权限 `0600`） |
-| `TICKGO_ALLOW_REGISTRATION` | `true` | 是否允许 `/api/v1/auth/register` 开放注册；个人自用建号后建议设 `false` |
-| `TICKGO_TRUST_PROXY` | `false` | 位于可信单层反向代理（Caddy/Nginx）后设为 `true`，按最右侧 `X-Forwarded-For` 限流 |
-| `TICKGO_JWT_SECRET` | 自动生成并持久化于 DB | 可选，至少 32 字节的 JWT 签名密钥 |
+| `TICKGO_ADDR` | `127.0.0.1:8080` | 监听地址（容器内默认为 `0.0.0.0:8080`；亦可用 `--addr`） |
+| `TICKGO_DB_PATH` | `./tickgo-server.db` | 服务端 SQLite 路径（自动开启 WAL，文件权限 `0600`；亦可用 `--db`） |
+| `TICKGO_ALLOW_REGISTRATION` | `true`（`.env.example` 默认 `false`） | 是否允许 `/api/v1/auth/register` 开放注册；无效布尔值会直接报错退出 |
+| `TICKGO_TRUST_PROXY` | `false` | 位于可信单层反代后设为 `true`，按最右侧 `X-Forwarded-For` 限流 |
+| `TICKGO_ADMIN_EMAIL` / `TICKGO_ADMIN_PASSWORD[_FILE]` | 空 | 可选首次启动自动建号（幂等，已存在时跳过且不覆写密码） |
+| `TICKGO_JWT_SECRET[_FILE]` | 自动生成并持久化于 DB | 可选，至少 32 字节的 JWT 签名密钥 |
 
-### SQLite 在线一致性备份
+### 发布自动化
 
-支持在服务运行时通过 `VACUUM INTO` 生成完整一致性备份（WAL 安全）：
-
-```bash
-./build/tickgo-server backup \
-  --db /var/lib/tickgo/tickgo-server.db \
-  --out /backups/tickgo-$(date +%Y%m%d-%H%M%S).db
-```
+推送 `v*` 或 `server-v*` 标签会自动触发 [.github/workflows/release-server.yml](.github/workflows/release-server.yml)，验证测试后发布 `linux/amd64` + `linux/arm64` 静态二进制与校验和至 GitHub Releases，并推送多架构镜像到 `ghcr.io/futuretea/tickgo-server`。
 
 ## 客户端打包
 

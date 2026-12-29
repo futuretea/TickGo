@@ -47,6 +47,9 @@ jobs:
           go build ./...
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o build/tickgo-server ./cmd/server
           file build/tickgo-server | grep -qi "statically linked"
+          TICKGO_DB_PATH="${RUNNER_TEMP}/ci-server-smoke.db" ./build/tickgo-server --version
+          TICKGO_DB_PATH="${RUNNER_TEMP}/ci-server-smoke.db" ./build/tickgo-server --help >/dev/null
+          test ! -e "${RUNNER_TEMP}/ci-server-smoke.db"
           go build -ldflags="-s -w" -o build/tickgo ./cmd/tickgo
           ./build/tickgo --help >/dev/null
           ./build/tickgo --db "${RUNNER_TEMP}/ci-smoke.db" doctor --json | grep -q '"sqliteDriverReady": true'
