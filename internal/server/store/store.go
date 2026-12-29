@@ -3,12 +3,13 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 )
 
 // Store wraps the server-side SQLite database (WAL mode, tenant-isolated schema).
@@ -16,25 +17,52 @@ type Store struct {
 	db *sql.DB
 }
 
+type pragmaConnector struct {
+	driver.Connector
+	pragmas []string
+}
+
+func (c pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	execer, ok := conn.(driver.ExecerContext)
+	if !ok {
+		_ = conn.Close()
+		return nil, fmt.Errorf("sqlite driver connection does not implement ExecerContext")
+	}
+	for _, p := range c.pragmas {
+		if _, err := execer.ExecContext(ctx, p, nil); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("apply %q: %w", p, err)
+		}
+	}
+	return conn, nil
+}
+
 // Open opens or creates the server SQLite database at path (or ":memory:") and applies migrations.
 func Open(ctx context.Context, path string) (*Store, error) {
 	if path == "" {
 		return nil, fmt.Errorf("server db path cannot be empty")
 	}
-	isMemory := path == ":memory:" || strings.HasPrefix(path, "file::memory:")
-	if !isMemory {
-		dir := filepath.Dir(path)
-		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return nil, fmt.Errorf("create server db directory: %w", err)
-			}
+	isMemory := isMemoryDBPath(path)
+	isURI := strings.HasPrefix(path, "file:")
+	if !isMemory && !isURI {
+		if err := prepareDBFile(path); err != nil {
+			return nil, err
 		}
 	}
 
-	db, err := sql.Open("sqlite", path)
+	dsn := sqliteDSNForPath(path, isMemory, isURI)
+	baseConnector, err := sqlite.NewConnector(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("open server sqlite: %w", err)
+		return nil, fmt.Errorf("open server sqlite connector: %w", err)
 	}
+	db := sql.OpenDB(pragmaConnector{
+		Connector: baseConnector,
+		pragmas:   connectionPragmas(isMemory),
+	})
 	// Single open connection avoids SQLITE_BUSY write contention in WAL mode.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
@@ -48,28 +76,68 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if !isMemory {
-		// Restrict DB file permissions so stored jwt_secret and password hashes are owner-readable only.
-		_ = os.Chmod(path, 0o600)
+	if !isMemory && !isURI {
+		restrictDBPermissions(path)
 	}
 	return s, nil
 }
 
-func (s *Store) configure(ctx context.Context, isMemory bool) error {
+func isMemoryDBPath(path string) bool {
+	return path == ":memory:" || strings.HasPrefix(path, "file::memory:") || strings.Contains(path, "mode=memory")
+}
+
+func connectionPragmas(isMemory bool) []string {
 	pragmas := []string{
-		"PRAGMA foreign_keys = ON",
 		"PRAGMA busy_timeout = 5000",
+		"PRAGMA foreign_keys = ON",
 	}
 	if !isMemory {
-		pragmas = append(pragmas,
-			"PRAGMA journal_mode = WAL",
-			"PRAGMA synchronous = NORMAL",
-		)
+		pragmas = append(pragmas, "PRAGMA synchronous = NORMAL")
 	}
-	for _, p := range pragmas {
-		if _, err := s.db.ExecContext(ctx, p); err != nil {
-			return fmt.Errorf("apply %q: %w", p, err)
+	return pragmas
+}
+
+func sqliteDSNForPath(path string, isMemory, isURI bool) string {
+	if isMemory || isURI || !strings.ContainsAny(path, "?#%") {
+		return path
+	}
+	replacer := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
+	return "file:" + replacer.Replace(filepath.ToSlash(path))
+}
+
+func prepareDBFile(path string) error {
+	dir := filepath.Dir(path)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create server db directory: %w", err)
 		}
+	}
+	// Pre-create and tighten the main DB file to 0600 before opening SQLite so
+	// SQLite inherits owner-only permissions when creating -wal and -shm sidecar files.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("prepare server db file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close prepared server db file: %w", err)
+	}
+	_ = os.Chmod(path, 0o600)
+	return nil
+}
+
+func restrictDBPermissions(path string) {
+	// Restrict DB and WAL/SHM sidecar permissions so stored jwt_secret and password hashes are owner-readable only.
+	for _, target := range []string{path, path + "-wal", path + "-shm"} {
+		_ = os.Chmod(target, 0o600)
+	}
+}
+
+func (s *Store) configure(ctx context.Context, isMemory bool) error {
+	if isMemory {
+		return s.db.PingContext(ctx)
+	}
+	if _, err := s.db.ExecContext(ctx, "PRAGMA journal_mode = WAL"); err != nil {
+		return fmt.Errorf("apply %q: %w", "PRAGMA journal_mode = WAL", err)
 	}
 	return nil
 }

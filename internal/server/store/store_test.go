@@ -1,11 +1,16 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/futuretea/tickgo/internal/syncproto"
 )
@@ -290,4 +295,282 @@ func TestSyncStoreRejectsDeletedUserAtomically(t *testing.T) {
 			t.Fatalf("Bob ApplyPush = (%+v, %v), want 1 accepted", push, err)
 		}
 	})
+}
+
+func TestOpenPreservesPragmasAfterCanceledQueryAndEnforcesCascade(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "server.db")
+	s, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q) failed: %v", dbPath, err)
+	}
+	defer s.Close()
+
+	// Seed user + session + sync_entities/change_log rows.
+	u, err := s.CreateUser(ctx, "cascade@example.com", "hash-cascade")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if _, err := s.CreateSession(ctx, u.ID, "dev-1", "tok-hash-1", time.Now().Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := s.ApplyPush(ctx, u.ID, []syncproto.ChangeRecord{{
+		EntityType:      syncproto.EntityTask,
+		EntityID:        "task-cascade-1",
+		UpdatedAtMs:     1000,
+		UpdatedByDevice: "dev-1",
+		Payload:         json.RawMessage(`{"id":"task-cascade-1","title":"Keep cascade alive"}`),
+	}}); err != nil {
+		t.Fatalf("ApplyPush: %v", err)
+	}
+
+	// Create a connection-scoped TEMP table before cancellation so we can positively
+	// prove that database/sql discarded and replaced the physical SQLite connection.
+	if _, err := s.db.ExecContext(ctx, `CREATE TEMP TABLE _conn_probe (x INTEGER)`); err != nil {
+		t.Fatalf("create connection probe temp table: %v", err)
+	}
+	var probeBefore int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_temp_master WHERE name = '_conn_probe'`).Scan(&probeBefore); err != nil || probeBefore != 1 {
+		t.Fatalf("temp probe before cancel = (%d, %v), want (1, nil)", probeBefore, err)
+	}
+
+	// Interrupt an in-flight SQLite query via context cancellation so modernc.org/sqlite marks
+	// the physical connection unusable and database/sql opens a replacement connection.
+	cancelCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	var sink int64
+	if err := s.db.QueryRowContext(
+		cancelCtx,
+		`WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 500000000) SELECT sum(x) FROM cnt`,
+	).Scan(&sink); err == nil {
+		t.Fatal("expected recursive query to be interrupted by canceled context")
+	} else if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("interrupted query err = %v, want context.DeadlineExceeded", err)
+	}
+
+	// Connection-scoped TEMP table MUST be gone, proving a brand-new physical connection was opened.
+	var probeAfter int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_temp_master WHERE name = '_conn_probe'`).Scan(&probeAfter); err != nil || probeAfter != 0 {
+		t.Fatalf("expected physical connection replacement (temp probe count=0), got (%d, %v)", probeAfter, err)
+	}
+
+	// Verify the replacement physical connection STILL has all required per-connection PRAGMAs.
+	var fk, busy, syncMode int
+	var journal string
+	if err := s.db.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk); err != nil {
+		t.Fatalf("PRAGMA foreign_keys: %v", err)
+	}
+	if err := s.db.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busy); err != nil {
+		t.Fatalf("PRAGMA busy_timeout: %v", err)
+	}
+	if err := s.db.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&syncMode); err != nil {
+		t.Fatalf("PRAGMA synchronous: %v", err)
+	}
+	if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil {
+		t.Fatalf("PRAGMA journal_mode: %v", err)
+	}
+	if fk != 1 {
+		t.Fatalf("replacement conn PRAGMA foreign_keys = %d, want 1", fk)
+	}
+	if busy != 5000 {
+		t.Fatalf("replacement conn PRAGMA busy_timeout = %d, want 5000", busy)
+	}
+	if syncMode != 1 {
+		t.Fatalf("replacement conn PRAGMA synchronous = %d, want 1 (NORMAL)", syncMode)
+	}
+	if !strings.EqualFold(journal, "wal") {
+		t.Fatalf("replacement conn PRAGMA journal_mode = %q, want wal", journal)
+	}
+
+	// Verify FK constraints reject orphan session inserts on the recycled connection.
+	if _, err := s.CreateSession(ctx, "nonexistent-user-id", "dev-orphan", "tok-orphan", time.Now().Add(time.Hour).UnixMilli()); err == nil {
+		t.Fatal("expected FK constraint error creating session for nonexistent user on recycled conn")
+	}
+
+	// Verify ON DELETE CASCADE still removes sessions, sync_entities, and change_log on DeleteUser.
+	deleted, err := s.DeleteUser(ctx, "cascade@example.com")
+	if err != nil || deleted.ID != u.ID {
+		t.Fatalf("DeleteUser = (%+v, %v), want ID=%q", deleted, err, u.ID)
+	}
+	for _, table := range []string{"sessions", "sync_entities", "change_log"} {
+		var count int
+		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE user_id = ?", u.ID).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Fatalf("expected 0 orphaned rows in %s after DeleteUser on recycled conn, got %d", table, count)
+		}
+	}
+}
+
+func TestOpenRestrictsDBAndWALSHMPermissionsAndSpecialPaths(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Fresh DB inside a pre-existing 0755 dir must create .db, -wal, and -shm with 0600 permissions.
+	dir := filepath.Join(t.TempDir(), "public-dir")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatalf("Chmod dir: %v", err)
+	}
+	dbPath := filepath.Join(dir, "tickgo-server.db")
+	s, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dbPath, err)
+	}
+	secret1, err := s.EnsureJWTSecret(ctx)
+	if err != nil || len(secret1) == 0 {
+		t.Fatalf("EnsureJWTSecret: (len=%d, %v)", len(secret1), err)
+	}
+	if _, err := s.CreateUser(ctx, "perms@example.com", "hash-1"); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	assertPerm0600 := func(p string) {
+		t.Helper()
+		if runtime.GOOS == "windows" {
+			return
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("Stat(%q): %v", p, err)
+		}
+		if got := fi.Mode().Perm(); got != 0o600 {
+			t.Fatalf("file %q mode = %04o, want 0600", filepath.Base(p), got)
+		}
+	}
+	assertPerm0600(dbPath)
+	assertPerm0600(dbPath + "-wal")
+	assertPerm0600(dbPath + "-shm")
+
+	// 2a. Pre-existing on-disk 0644 .db/-wal/-shm (simulating crash-recovery / legacy sidecars)
+	// MUST be tightened to 0600 directly by Open() (testing restrictDBPermissions without losing WAL/SHM).
+	crashDir := filepath.Join(t.TempDir(), "crash-recovery")
+	if err := os.MkdirAll(crashDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll crashDir: %v", err)
+	}
+	crashDBPath := filepath.Join(crashDir, "tickgo-server.db")
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		data, err := os.ReadFile(dbPath + suffix)
+		if err != nil {
+			t.Fatalf("ReadFile(%q): %v", dbPath+suffix, err)
+		}
+		dst := crashDBPath + suffix
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			t.Fatalf("WriteFile(%q): %v", dst, err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(dst, 0o644); err != nil {
+				t.Fatalf("Chmod(%q, 0644): %v", dst, err)
+			}
+			fi, err := os.Stat(dst)
+			if err != nil || fi.Mode().Perm() != 0o644 {
+				t.Fatalf("pre-Open %q mode = %v (err=%v), want 0644", filepath.Base(dst), fi.Mode().Perm(), err)
+			}
+		}
+	}
+	sCrash, err := Open(ctx, crashDBPath)
+	if err != nil {
+		t.Fatalf("Open crash-recovery DB %q: %v", crashDBPath, err)
+	}
+	// Assert immediately after Open() (before any extra writes) that all three pre-existing files are 0600.
+	assertPerm0600(crashDBPath)
+	assertPerm0600(crashDBPath + "-wal")
+	assertPerm0600(crashDBPath + "-shm")
+	crashSecret, err := sCrash.EnsureJWTSecret(ctx)
+	if err != nil || !bytes.Equal(crashSecret, secret1) {
+		t.Fatalf("crash-recovery jwt_secret mismatch: len=%d err=%v", len(crashSecret), err)
+	}
+	if _, err := sCrash.GetUserByEmail(ctx, "perms@example.com"); err != nil {
+		t.Fatalf("crash-recovery user lost: %v", err)
+	}
+	if err := sCrash.Close(); err != nil {
+		t.Fatalf("Close crash-recovery DB: %v", err)
+	}
+
+	// 2b. Clean close + reopen with loosened 0644 .db tightens .db and newly created -wal/-shm without truncating data.
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dbPath, 0o644); err != nil {
+			t.Fatalf("loosen chmod %q: %v", dbPath, err)
+		}
+	}
+	s2, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen Open(%q): %v", dbPath, err)
+	}
+	defer s2.Close()
+	secret2, err := s2.EnsureJWTSecret(ctx)
+	if err != nil || !bytes.Equal(secret2, secret1) {
+		t.Fatalf("reopened jwt_secret mismatch: len=%d err=%v", len(secret2), err)
+	}
+	if _, err := s2.GetUserByEmail(ctx, "perms@example.com"); err != nil {
+		t.Fatalf("reopened user lost: %v", err)
+	}
+	if _, err := s2.CreateUser(ctx, "perms2@example.com", "hash-2"); err != nil {
+		t.Fatalf("CreateUser after reopen: %v", err)
+	}
+	assertPerm0600(dbPath)
+	assertPerm0600(dbPath + "-wal")
+	assertPerm0600(dbPath + "-shm")
+
+	// Verify BackupTo still succeeds and restricts backup file mode to 0600.
+	backupPath := filepath.Join(dir, "snapshot.db")
+	if err := s2.BackupTo(ctx, backupPath); err != nil {
+		t.Fatalf("BackupTo: %v", err)
+	}
+	assertPerm0600(backupPath)
+
+	// 3. Plain filesystem paths containing #, ?, and valid %XX hex sequences must persist non-empty
+	// SQLite data at the exact target path with 0600 permissions and zero truncated/decoded sibling files.
+	specialDir := t.TempDir()
+	specialPath := filepath.Join(specialDir, "server#v1?100%20.db")
+	sSpecial, err := Open(ctx, specialPath)
+	if err != nil {
+		t.Fatalf("Open special path %q: %v", specialPath, err)
+	}
+	if _, err := sSpecial.CreateUser(ctx, "special@example.com", "hash-s"); err != nil {
+		t.Fatalf("CreateUser special path: %v", err)
+	}
+	if err := sSpecial.Close(); err != nil {
+		t.Fatalf("Close special path: %v", err)
+	}
+	assertPerm0600(specialPath)
+	specialInfo, err := os.Stat(specialPath)
+	if err != nil || specialInfo.Size() == 0 {
+		t.Fatalf("specialPath %q size = %v (err=%v), want > 0 bytes", specialPath, specialInfo, err)
+	}
+	entries, err := os.ReadDir(specialDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%q): %v", specialDir, err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(specialPath) {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("specialDir entries = %v, want only [%q]", names, filepath.Base(specialPath))
+	}
+	sSpecial2, err := Open(ctx, specialPath)
+	if err != nil {
+		t.Fatalf("reopen special path %q: %v", specialPath, err)
+	}
+	if _, err := sSpecial2.GetUserByEmail(ctx, "special@example.com"); err != nil {
+		t.Fatalf("reopened special path user missing: %v", err)
+	}
+	_ = sSpecial2.Close()
+
+	// 4. Memory URI with query parameters must not create a literal file on disk.
+	memURI := "file::memory:?cache=shared"
+	sMem, err := Open(ctx, memURI)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", memURI, err)
+	}
+	defer sMem.Close()
+	if _, err := os.Stat(memURI); !os.IsNotExist(err) {
+		t.Fatalf("memory URI unexpectedly created literal file %q", memURI)
+	}
 }

@@ -76,10 +76,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := s.store.GetUserByEmail(r.Context(), email)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		// Execute Argon2id work against a dummy hash to reduce timing oracle on non-existent emails.
 		_ = auth.VerifyPassword(req.Password, dummyArgonHash)
 		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "invalid email or password")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to load account")
 		return
 	}
 	if !auth.VerifyPassword(req.Password, user.PasswordHash) {

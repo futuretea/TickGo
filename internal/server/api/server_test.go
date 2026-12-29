@@ -310,9 +310,17 @@ func TestTrustProxyUsesRightmostXFF(t *testing.T) {
 
 type faultyAuthStore struct {
 	*store.Store
-	getUserErr error
-	pushErr    error
-	pullErr    error
+	getUserErr  error
+	getEmailErr error
+	pushErr     error
+	pullErr     error
+}
+
+func (f faultyAuthStore) GetUserByEmail(ctx context.Context, email string) (store.User, error) {
+	if f.getEmailErr != nil {
+		return store.User{}, f.getEmailErr
+	}
+	return f.Store.GetUserByEmail(ctx, email)
 }
 
 func (f faultyAuthStore) GetUserByID(ctx context.Context, id string) (store.User, error) {
@@ -534,5 +542,32 @@ func TestDeletedUserRejectedAcrossSyncAndDBErrorsReturn500(t *testing.T) {
 			DeviceID:     "dev-2",
 		})
 		assertAPIErrorStatus(t, recRefNotFound, http.StatusUnauthorized, syncproto.CodeUnauthorized)
+
+		// Login: transient DB error on GetUserByEmail MUST return 500 INTERNAL (never 401),
+		// while store.ErrNotFound MUST still return 401 UNAUTHORIZED.
+		loginErrSrv, err := New(faultyAuthStore{
+			Store:       st,
+			getEmailErr: errors.New("database is locked"),
+		}, Config{Version: "0.1.0-test", JWTSecret: testSecret, DisableRateLimit: true})
+		if err != nil {
+			t.Fatalf("api.New login error store: %v", err)
+		}
+		defer loginErrSrv.Close()
+		recLoginDBErr := doJSON(t, loginErrSrv, http.MethodPost, "/api/v1/auth/login", "", syncproto.AuthCredentialsRequest{
+			Email: "dbdown@example.com", Password: "password123", DeviceID: "dev-1",
+		})
+		assertAPIErrorStatus(t, recLoginDBErr, http.StatusInternalServerError, "INTERNAL")
+
+		recLoginNotFound := doJSON(t, srv, http.MethodPost, "/api/v1/auth/login", "", syncproto.AuthCredentialsRequest{
+			Email: "nobody@example.com", Password: "password123", DeviceID: "dev-1",
+		})
+		assertAPIErrorStatus(t, recLoginNotFound, http.StatusUnauthorized, syncproto.CodeUnauthorized)
+
+		recLoginOK := doJSON(t, srv, http.MethodPost, "/api/v1/auth/login", "", syncproto.AuthCredentialsRequest{
+			Email: "dbdown@example.com", Password: "password123", DeviceID: "dev-1",
+		})
+		if recLoginOK.Code != http.StatusOK {
+			t.Fatalf("valid login status = %d, want 200 (body=%s)", recLoginOK.Code, recLoginOK.Body.String())
+		}
 	})
 }
