@@ -55,6 +55,14 @@ func (s *Server) handleToolCall(ctx context.Context, rawParams json.RawMessage, 
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	if s.readOnly {
+		if def, known := lookupToolDefinition(name); known && !def.Annotations.ReadOnlyHint {
+			if errW != nil {
+				_, _ = fmt.Fprintf(errW, "tickgo-mcp read-only mode blocked write tool %s\n", name)
+			}
+			return makeReadOnlyToolError(name), nil
+		}
+	}
 	payload, err := s.dispatchTool(ctx, name, args)
 	if err != nil {
 		if errors.Is(err, errUnknownTool) {
@@ -105,11 +113,15 @@ func (s *Server) toolSearchTasks(ctx context.Context, args json.RawMessage) (any
 		ListID           string `json:"listId"`
 		TagID            string `json:"tagId"`
 		IncludeCompleted bool   `json:"includeCompleted"`
+		Offset           int    `json:"offset"`
 		Limit            int    `json:"limit"`
 		Timezone         string `json:"timezone"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	if in.Offset < 0 {
+		return nil, fmt.Errorf("%w: offset must be >= 0", store.ErrActionValidation)
 	}
 	rawView := strings.TrimSpace(in.View)
 	view := domain.ViewAll
@@ -138,14 +150,17 @@ func (s *Server) toolSearchTasks(ctx context.Context, args json.RawMessage) (any
 		limit = 200
 	}
 	total := len(tasks)
-	truncated := total > limit
-	if truncated {
-		tasks = tasks[:limit]
+	start := min(in.Offset, total)
+	end := start + min(limit, total-start)
+	page := tasks[start:end]
+	if page == nil {
+		page = []store.TaskView{}
 	}
 	return map[string]any{
 		"total":     total,
-		"truncated": truncated,
-		"tasks":     tasks,
+		"offset":    in.Offset,
+		"truncated": end < total,
+		"tasks":     page,
 	}, nil
 }
 
@@ -246,6 +261,19 @@ func makeToolSuccess(payload any) toolCallResult {
 	}
 }
 
+func makeReadOnlyToolError(toolName string) toolCallResult {
+	payload := map[string]any{
+		"code":  "read_only_mode",
+		"error": fmt.Sprintf("tool %q is disabled because tickgo mcp is running in --read-only mode", toolName),
+		"hint":  "Restart MCP without --read-only to enable mutations.",
+	}
+	b, _ := json.Marshal(payload)
+	return toolCallResult{
+		Content: []toolTextContent{{Type: "text", Text: string(b)}},
+		IsError: true,
+	}
+}
+
 func makeToolError(err error) toolCallResult {
 	code := "error"
 	hint := ""
@@ -267,6 +295,14 @@ func makeToolError(err error) toolCallResult {
 	payload := map[string]any{"error": err.Error(), "code": code}
 	if hint != "" {
 		payload["hint"] = hint
+	}
+	if conflictErr != nil {
+		payload["batchId"] = conflictErr.BatchID
+		conflicts := conflictErr.Conflicts
+		if conflicts == nil {
+			conflicts = []store.UndoConflictItem{}
+		}
+		payload["conflicts"] = conflicts
 	}
 	b, _ := json.Marshal(payload)
 	return toolCallResult{

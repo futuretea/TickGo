@@ -17,10 +17,14 @@ import (
 
 func dispatchCommand(ctx context.Context, g globalOpts, args []string, env Env) error {
 	switch args[0] {
+	case "version":
+		return cmdVersion(g, args[1:], env)
 	case "context":
 		return cmdContext(ctx, g, args[1:], env)
 	case "lists":
 		return cmdLists(ctx, g, args[1:], env)
+	case "tags":
+		return cmdTags(ctx, g, args[1:], env)
 	case "tasks":
 		return cmdTasks(ctx, g, args[1:], env)
 	case "add":
@@ -75,7 +79,7 @@ func cmdContext(ctx context.Context, g globalOpts, args []string, env Env) error
 
 func cmdTasks(ctx context.Context, g globalOpts, args []string, env Env) error {
 	if len(args) == 0 {
-		return &cliError{exitCode: exitUsage, code: "usage_error", message: "tasks requires a subcommand (list or view)", hint: "Run `tickgo tasks list` or `tickgo tasks view <task-id>`."}
+		return &cliError{exitCode: exitUsage, code: "usage_error", message: "tasks requires a subcommand (list, view, done, or update)", hint: "Run `tickgo tasks --help` for available subcommands."}
 	}
 	if isHelpArg(args[0]) {
 		return printSubcommandHelp(env.Stdout, "tasks")
@@ -85,6 +89,10 @@ func cmdTasks(ctx context.Context, g globalOpts, args []string, env Env) error {
 		return cmdTasksList(ctx, g, args[1:], env)
 	case "view":
 		return cmdTasksView(ctx, g, args[1:], env)
+	case "done":
+		return cmdTasksDone(ctx, g, args[1:], env)
+	case "update":
+		return cmdTasksUpdate(ctx, g, args[1:], env)
 	default:
 		return &cliError{exitCode: exitUsage, code: "unknown_command", message: fmt.Sprintf("unknown tasks subcommand %q", args[0])}
 	}
@@ -97,6 +105,7 @@ func cmdTasksList(ctx context.Context, g globalOpts, args []string, env Env) err
 	tagID := fs.String("tag", "", "tag ID")
 	query := fs.String("query", "", "search query")
 	includeCompleted := fs.Bool("include-completed", false, "include completed and wont_do archived tasks")
+	offset := fs.Int("offset", 0, "number of matching tasks to skip before returning results")
 	limit := fs.Int("limit", 50, "max tasks")
 	asJSON := fs.Bool("json", false, "output JSON")
 	fields := fs.String("fields", "", "comma-separated JSON field whitelist")
@@ -105,6 +114,9 @@ func cmdTasksList(ctx context.Context, g globalOpts, args []string, env Env) err
 	}
 	if *fields != "" && !*asJSON {
 		return &cliError{exitCode: exitUsage, code: "usage_error", message: "--fields requires --json"}
+	}
+	if *offset < 0 {
+		return &cliError{exitCode: exitUsage, code: "invalid_offset", message: fmt.Sprintf("invalid offset %d (must be >= 0)", *offset)}
 	}
 	view, err := resolveTasksListView(*viewFlag, *listID, *tagID, *query)
 	if err != nil {
@@ -127,8 +139,9 @@ func cmdTasksList(ctx context.Context, g globalOpts, args []string, env Env) err
 	if err != nil {
 		return err
 	}
-	if *limit > 0 && len(tasks) > *limit {
-		tasks = tasks[:*limit]
+	tasks, err = paginateTasks(tasks, *offset, *limit)
+	if err != nil {
+		return err
 	}
 	if *asJSON {
 		if *fields != "" {
@@ -475,18 +488,25 @@ func cmdReview(ctx context.Context, g globalOpts, args []string, env Env) error 
 }
 
 func cmdMCP(ctx context.Context, g globalOpts, args []string, env Env) error {
-	if len(args) == 1 && isHelpArg(args[0]) {
-		return printSubcommandHelp(env.Stdout, "mcp")
+	fs := newFlagSet("mcp")
+	readOnly := fs.Bool("read-only", false, "run MCP server in read-only mode (requires existing DB, disables write tools)")
+	if err := parseFlagsNoArgs(fs, args, g.jsonErr, env.Stdout); err != nil {
+		return err
 	}
-	if len(args) > 0 {
-		return &cliError{exitCode: exitUsage, code: "usage_error", message: "mcp accepts global flags before 'mcp', not trailing arguments"}
+	var (
+		st  *store.Store
+		err error
+	)
+	if *readOnly {
+		st, _, err = openReadOnlyDB(ctx, g, env)
+	} else {
+		st, _, err = openWritableDB(ctx, g, env)
 	}
-	st, _, err := openWritableDB(ctx, g, env)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	return mcp.NewServer(st, Version).WithDefaultTimezone(g.tzFlag).Serve(ctx, env.Stdin, env.Stdout, env.Stderr)
+	return mcp.NewServer(st, Version).WithDefaultTimezone(g.tzFlag).WithReadOnly(*readOnly).Serve(ctx, env.Stdin, env.Stdout, env.Stderr)
 }
 
 func cmdDoctor(ctx context.Context, g globalOpts, args []string, env Env) error {

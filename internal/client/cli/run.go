@@ -61,22 +61,32 @@ type globalOpts struct {
 }
 
 type cliError struct {
-	exitCode int
-	code     string
-	message  string
-	hint     string
+	exitCode  int
+	code      string
+	message   string
+	hint      string
+	batchID   string
+	conflicts []store.UndoConflictItem
 }
 
 func (e *cliError) Error() string { return e.message }
 
 // Run executes the tickgo CLI with args and env and returns the process exit code.
 func Run(ctx context.Context, args []string, env Env) int {
-	g, subArgs, showHelp, err := parseGlobalOpts(args)
+	g, subArgs, showHelp, showVersion, err := parseGlobalOpts(args)
 	if err != nil {
 		writeCLIError(env.Stderr, hasJSONFlag(args, globalValueFlags), &cliError{exitCode: exitUsage, code: "usage_error", message: err.Error(), hint: "Run `tickgo --help` for usage."})
 		return exitUsage
 	}
-	if showHelp || len(subArgs) == 0 || subArgs[0] == "help" {
+	if showHelp {
+		printRootUsage(env.Stdout)
+		return exitOK
+	}
+	if showVersion {
+		_, _ = fmt.Fprintf(env.Stdout, "tickgo v%s\n", Version)
+		return exitOK
+	}
+	if len(subArgs) == 0 || subArgs[0] == "help" {
 		printRootUsage(env.Stdout)
 		return exitOK
 	}
@@ -92,27 +102,33 @@ func Run(ctx context.Context, args []string, env Env) int {
 	return ce.exitCode
 }
 
-func parseGlobalOpts(args []string) (globalOpts, []string, bool, error) {
+func parseGlobalOpts(args []string) (globalOpts, []string, bool, bool, error) {
 	var g globalOpts
+	showVersion := false
 	i := 0
 	for i < len(args) {
 		a := args[i]
 		if a == "--" {
-			return g, args[i+1:], false, nil
+			return g, args[i+1:], false, showVersion, nil
 		}
 		if a == "-h" || a == "--help" {
-			return g, nil, true, nil
+			return g, nil, true, false, nil
+		}
+		if a == "-v" || a == "--version" {
+			showVersion = true
+			i++
+			continue
 		}
 		if !strings.HasPrefix(a, "-") {
-			return g, args[i:], false, nil
+			return g, args[i:], false, showVersion, nil
 		}
 		consumed, err := applyGlobalFlag(&g, args[i:])
 		if err != nil {
-			return g, nil, false, err
+			return g, nil, false, false, err
 		}
 		i += consumed
 	}
-	return g, nil, false, nil
+	return g, nil, false, showVersion, nil
 }
 
 func applyGlobalFlag(g *globalOpts, rest []string) (int, error) {
@@ -364,10 +380,12 @@ func classifyError(err error) *cliError {
 	var conflictErr *store.UndoConflictError
 	if errors.As(err, &conflictErr) {
 		return &cliError{
-			exitCode: exitConflict,
-			code:     "undo_conflict",
-			message:  conflictErr.Error(),
-			hint:     "Review conflicting entities or re-run with --force to override.",
+			exitCode:  exitConflict,
+			code:      "undo_conflict",
+			message:   conflictErr.Error(),
+			hint:      "Review conflicting entities or re-run with --force to override.",
+			batchID:   conflictErr.BatchID,
+			conflicts: conflictErr.Conflicts,
 		}
 	}
 	switch {

@@ -26,6 +26,7 @@ type Server struct {
 	store     *store.Store
 	version   string
 	defaultTZ string
+	readOnly  bool
 }
 
 // NewServer creates a zero-dependency stdio MCP server backed by st.
@@ -40,6 +41,12 @@ func NewServer(st *store.Store, version string) *Server {
 // timezone-aware MCP tools when a call omits or blanks arguments.timezone.
 func (s *Server) WithDefaultTimezone(tz string) *Server {
 	s.defaultTZ = strings.TrimSpace(tz)
+	return s
+}
+
+// WithReadOnly configures process-level read-only enforcement for MCP tools.
+func (s *Server) WithReadOnly(readOnly bool) *Server {
+	s.readOnly = readOnly
 	return s
 }
 
@@ -208,7 +215,7 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		return map[string]any{"tools": toolDefinitions()}, nil
+		return map[string]any{"tools": toolDefinitionsFor(s.readOnly)}, nil
 	case "tools/call":
 		return s.handleToolCall(ctx, params, errW)
 	default:

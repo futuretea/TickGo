@@ -46,6 +46,29 @@ func toolDefinitions() []toolDefinition {
 	}
 }
 
+func toolDefinitionsFor(readOnly bool) []toolDefinition {
+	all := toolDefinitions()
+	if !readOnly {
+		return all
+	}
+	filtered := make([]toolDefinition, 0, len(all))
+	for _, def := range all {
+		if def.Annotations.ReadOnlyHint {
+			filtered = append(filtered, def)
+		}
+	}
+	return filtered
+}
+
+func lookupToolDefinition(name string) (toolDefinition, bool) {
+	for _, def := range toolDefinitions() {
+		if def.Name == name {
+			return def, true
+		}
+	}
+	return toolDefinition{}, false
+}
+
 func workspaceContextToolDef() toolDefinition {
 	return toolDefinition{
 		Name:        "tickgo_workspace_context",
@@ -54,10 +77,11 @@ func workspaceContextToolDef() toolDefinition {
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"horizonDays":  map[string]any{"type": "integer", "description": "Upcoming calendar days to inspect starting tomorrow (1-31, default 7)."},
-				"listId":       map[string]any{"type": "string", "description": "Optional list ID filter."},
-				"maxPerBucket": map[string]any{"type": "integer", "description": "Max task summaries per bucket (1-200, default 30)."},
-				"timezone":     map[string]any{"type": "string", "description": "Optional IANA timezone (defaults to local system timezone)."},
+				"horizonDays":      map[string]any{"type": "integer", "description": "Upcoming calendar days to inspect starting tomorrow (1-31, default 7)."},
+				"listId":           map[string]any{"type": "string", "description": "Optional list ID filter."},
+				"maxPerBucket":     map[string]any{"type": "integer", "description": "Max task summaries per bucket (1-200, default 30)."},
+				"recentBatchLimit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Max recent local action batches to include (1-50, default 5)."},
+				"timezone":         map[string]any{"type": "string", "description": "Optional IANA timezone (defaults to local system timezone)."},
 			},
 		},
 	}
@@ -76,6 +100,7 @@ func searchTasksToolDef() toolDefinition {
 				"listId":           map[string]any{"type": "string"},
 				"tagId":            map[string]any{"type": "string"},
 				"includeCompleted": map[string]any{"type": "boolean", "description": "Include completed and wont_do archived tasks."},
+				"offset":           map[string]any{"type": "integer", "minimum": 0, "description": "Number of matching tasks to skip before returning results (default 0)."},
 				"limit":            map[string]any{"type": "integer", "description": "Max results to return (1-200, default 50)."},
 				"timezone":         map[string]any{"type": "string"},
 			},
@@ -152,6 +177,8 @@ func batchActionsToolDef() toolDefinition {
 							"op":             map[string]any{"type": "string", "enum": []string{"create_list", "create_task", "quick_add", "update_task", "complete_task", "add_subtasks", "set_subtask_done"}},
 							"ref":            map[string]any{"type": "string"},
 							"name":           map[string]any{"type": "string"},
+							"color":          map[string]any{"type": "string", "description": "Optional hex color for create_list (defaults to #6366f1)."},
+							"icon":           map[string]any{"type": "string", "description": "Optional icon identifier for create_list."},
 							"rawText":        map[string]any{"type": "string"},
 							"taskId":         map[string]any{"type": "string"},
 							"listId":         map[string]any{"type": "string"},

@@ -26,6 +26,17 @@ type listsReport struct {
 	Lists      []cliListItem `json:"lists"`
 }
 
+type cliTagItem struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	ActiveCount int64  `json:"activeCount"`
+}
+
+type tagsReport struct {
+	Tags []cliTagItem `json:"tags"`
+}
+
 type doctorReport struct {
 	Version           string         `json:"version"`
 	ResolvedDBPath    ResolvedDBPath `json:"db"`
@@ -64,13 +75,18 @@ func writeJSON(w io.Writer, v any) error {
 
 func writeCLIError(w io.Writer, asJSON bool, ce *cliError) {
 	if asJSON {
-		payload := map[string]any{
-			"error": map[string]any{
-				"code":    ce.code,
-				"message": ce.message,
-				"hint":    ce.hint,
-			},
+		errObj := map[string]any{
+			"code":    ce.code,
+			"message": ce.message,
+			"hint":    ce.hint,
 		}
+		if ce.batchID != "" {
+			errObj["batchId"] = ce.batchID
+		}
+		if len(ce.conflicts) > 0 {
+			errObj["conflicts"] = ce.conflicts
+		}
+		payload := map[string]any{"error": errObj}
 		_ = json.NewEncoder(w).Encode(payload)
 		return
 	}
@@ -85,12 +101,17 @@ func printRootUsage(w io.Writer) {
 
 Usage:
   tickgo [--db <path> | --data-dir <dir> | --dev] [--init] [--tz <IANA>] <command>
+  tickgo --version | -v
 
 Commands:
+  version       Show CLI/MCP build version (--json)
   context       Show bounded workspace overview (overdue, today, unscheduled, upcoming load)
   lists         List custom lists with IDs, archived flags, and active task counts
-  tasks list    List or search tasks (--view, --query, --list, --tag, --limit, --json, --fields)
+  tags          List active tags with IDs, colors, and active task counts
+  tasks list    List or search tasks (--view, --query, --list, --tag, --offset, --limit, --json, --fields)
   tasks view    View full details and subtasks of a single task
+  tasks done    Complete or reopen a task (--reopen, --json)
+  tasks update  Update task fields atomically (--title, --priority, --due, --tags, ..., --json)
   add           Quick-add a task using TickGo inline syntax (or '-' for stdin)
   batch preview Validate and dry-run a batch JSON plan without modifying SQLite
   batch apply   Atomically apply a reversible batch JSON plan (--dry-run supported)
@@ -99,7 +120,7 @@ Commands:
   review        Summarize recent completions, focus time, and stalled todo signals (--days, --list)
   export        Export a portable credential-free JSON backup (--out, --force, --json)
   import        Import a JSON backup safely (--file <path> | --stdin, --overwrite, --json)
-  mcp           Start JSON-RPC 2.0 stdio MCP server
+  mcp           Start JSON-RPC 2.0 stdio MCP server (--read-only)
   doctor        Check database path resolution, SQLite driver, and MCP config
 
 Allowed --fields for tasks list --json:
@@ -347,6 +368,37 @@ func writeListsText(w io.Writer, r listsReport) {
 		}
 		_, _ = fmt.Fprintf(w, "%s  %s (%d active)%s\n", l.ID, l.Name, l.ActiveCount, tag)
 	}
+}
+
+func writeTagsText(w io.Writer, r tagsReport) {
+	if len(r.Tags) == 0 {
+		_, _ = fmt.Fprintln(w, "No tags.")
+		return
+	}
+	for _, tg := range r.Tags {
+		_, _ = fmt.Fprintf(w, "%s  #%s (%d active)\n", tg.ID, tg.Name, tg.ActiveCount)
+	}
+}
+
+func writeTaskDoneText(w io.Writer, res store.BatchResult, wantDone bool) {
+	eff := res.Effects[0]
+	if eff.Noop {
+		state := "done"
+		if !wantDone {
+			state = "todo"
+		}
+		_, _ = fmt.Fprintf(w, "Task %s is already %s (batch %s)\n", eff.TargetID, state, res.BatchID)
+		return
+	}
+	verb := "Completed"
+	if !wantDone {
+		verb = "Reopened"
+	}
+	extra := ""
+	if eff.SpawnedID != "" {
+		extra = fmt.Sprintf(", spawned=%s", eff.SpawnedID)
+	}
+	_, _ = fmt.Fprintf(w, "%s task %s (batch %s%s): %s\n", verb, eff.TargetID, res.BatchID, extra, eff.Summary)
 }
 
 func writeReviewText(w io.Writer, r analytics.ReviewSummary) {
