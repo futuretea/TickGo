@@ -231,6 +231,25 @@ describe("lib helpers", () => {
     expect(formatUserError("测试连接失败", new Error("dial tcp 127.0.0.1:11434: connect: connection refused"))).toContain(
       "无法连接到模型服务"
     );
+    expect(
+      formatUserError("生成计划失败", new Error("AI generation failed: AI response was truncated by output token limit (finish_reason=length)"))
+    ).toContain("长度上限被截断");
+    expect(
+      formatUserError("生成计划失败", new Error("AI generation failed: AI response was blocked by provider content filter (finish_reason=content-filter)"))
+    ).toContain("内容安全策略拦截");
+    expect(
+      formatUserError("生成计划失败", new Error("AI generation failed: AI response stopped due to an upstream provider error (finish_reason=error)"))
+    ).toContain("异常终止");
+    expect(
+      formatUserError("生成计划失败", new Error("AI generation failed: stream transport error: unexpected EOF"))
+    ).toContain("意外中断");
+    expect(
+      formatUserError("生成计划失败", new Error("AI generation failed: AI response stream ended before completion"))
+    ).toContain("意外中断");
+    // Backup snapshot unexpected EOF MUST still hit the backup snapshot pattern, never AI stream interruption.
+    expect(
+      formatUserError("导入备份失败", new Error("invalid backup snapshot: unexpected EOF"))
+    ).toContain("备份文件格式无效或已损坏");
     expect(formatUserError("保存任务失败", new Error("自定义错误"))).toBe("保存任务失败：自定义错误");
     expect(formatUserError("保存任务失败", "")).toBe("保存任务失败，请稍后重试。");
   });

@@ -3,12 +3,15 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"charm.land/fantasy"
 )
 
 func TestDeepSeekNativeToolCallAndReasoningStreaming(t *testing.T) {
@@ -151,10 +154,13 @@ func TestAnthropicNativeMessagesSSEWithThinkingAndToolUse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var sawReason bool
+	var sawReason, sawToolProg bool
 	prop, err := eng.ProposeCaptureStream(ctx, CaptureRequest{RawText: "写设计文档", Timezone: "UTC"}, func(ev StreamEvent) {
 		if ev.Kind == "reasoning" {
 			sawReason = true
+		}
+		if ev.Kind == "tool_progress" && ev.Chars > 0 {
+			sawToolProg = true
 		}
 	})
 	if err != nil {
@@ -163,8 +169,8 @@ func TestAnthropicNativeMessagesSSEWithThinkingAndToolUse(t *testing.T) {
 	if gotKey.Load() != "sk-ant-test-key" {
 		t.Fatalf("expected x-api-key header, got %v", gotKey.Load())
 	}
-	if !sawReason || !strings.Contains(prop.Reasoning, "正在评估任务结构") {
-		t.Fatalf("expected Anthropic thinking delta, got reasoning=%q", prop.Reasoning)
+	if !sawReason || !sawToolProg || !strings.Contains(prop.Reasoning, "正在评估任务结构") {
+		t.Fatalf("expected Anthropic thinking delta and tool_progress, got sawReason=%v sawToolProg=%v reasoning=%q", sawReason, sawToolProg, prop.Reasoning)
 	}
 	if len(prop.Items) != 1 || prop.Items[0].TargetTitle != "编写设计文档" {
 		t.Fatalf("unexpected Anthropic proposal: %+v", prop.Items)
@@ -712,6 +718,405 @@ func TestOllamaListModelsNoFallbackOnAuthSecurityOrServerErrors(t *testing.T) {
 		}
 		if totalHits.Load() != 0 {
 			t.Fatalf("expected 0 HTTP requests for pre-canceled ctx, got %d", totalHits.Load())
+		}
+	})
+}
+
+func TestStreamRejectsTruncatedFilteredAndErrorFinishesAcrossProviders(t *testing.T) {
+	ctx := context.Background()
+	// Truncated right after the first valid op — jsonrepair turns this into a valid-looking 1-task proposal if not blocked!
+	truncatedToolJSON := `{"assistantMessage":"已整理","summary":"半截提案","ops":[{"op":"create_task","title":"完整任务1"},{"op":"create_task","title":"被截断`
+
+	t.Run("deepseek_tool_call_truncated_length", func(t *testing.T) {
+		st := openTestStore(t)
+		var attempts atomic.Int32
+		srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			chunks := []map[string]any{
+				{"id": "ds-len", "object": "chat.completion.chunk", "choices": []map[string]any{{"index": 0, "delta": map[string]any{"tool_calls": []map[string]any{{"index": 0, "id": "call_1", "type": "function", "function": map[string]any{"name": "submit_task_proposal", "arguments": truncatedToolJSON}}}}}}},
+				{"id": "ds-len", "object": "chat.completion.chunk", "choices": []map[string]any{{"index": 0, "delta": map[string]any{}, "finish_reason": "length"}}},
+			}
+			for _, c := range chunks {
+				b, _ := json.Marshal(c)
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+			}
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		})
+		eng := NewEngine(st, newMemSecrets(), nil)
+		if _, err := eng.SaveConfig(ctx, SaveConfigInput{Enabled: true, Preset: PresetDeepSeek, BaseURL: srv.URL, Model: "deepseek-chat", APIKey: "sk-test"}); err != nil {
+			t.Fatal(err)
+		}
+		if prop, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "测试截断", Timezone: "UTC"}); err == nil {
+			t.Fatalf("expected truncation error, got silent repaired proposal: %+v", prop)
+		} else if !strings.Contains(err.Error(), "finish_reason=length") {
+			t.Fatalf("expected finish_reason=length error, got: %v", err)
+		}
+		if attempts.Load() != 1 {
+			t.Fatalf("expected 1 attempt without fallback, got %d", attempts.Load())
+		}
+	})
+
+	t.Run("deepseek_content_filter_and_error_no_fallback", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			finishReason string
+			wantSubstr   string
+		}{
+			{name: "content_filter_after_reasoning", finishReason: "content_filter", wantSubstr: "finish_reason=content-filter"},
+			{name: "insufficient_system_resource_error", finishReason: "insufficient_system_resource", wantSubstr: "finish_reason=error"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				st := openTestStore(t)
+				var attempts atomic.Int32
+				srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+					attempts.Add(1)
+					w.Header().Set("Content-Type", "text/event-stream")
+					chunks := []map[string]any{
+						{"id": "ds-abn", "object": "chat.completion.chunk", "choices": []map[string]any{{"index": 0, "delta": map[string]any{"reasoning_content": "先分析上下文。"}}}},
+						{"id": "ds-abn", "object": "chat.completion.chunk", "choices": []map[string]any{{"index": 0, "delta": map[string]any{}, "finish_reason": tc.finishReason}}},
+					}
+					for _, c := range chunks {
+						b, _ := json.Marshal(c)
+						_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+					}
+					_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+				})
+				eng := NewEngine(st, newMemSecrets(), nil)
+				if _, err := eng.SaveConfig(ctx, SaveConfigInput{Enabled: true, Preset: PresetDeepSeek, BaseURL: srv.URL, Model: "deepseek-chat", APIKey: "sk-test"}); err != nil {
+					t.Fatal(err)
+				}
+				if prop, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "测试异常终止", Timezone: "UTC"}); err == nil {
+					t.Fatalf("expected error for %s, got proposal: %+v", tc.finishReason, prop)
+				} else if !strings.Contains(err.Error(), tc.wantSubstr) {
+					t.Fatalf("error = %q, want %q", err.Error(), tc.wantSubstr)
+				}
+				if attempts.Load() != 1 {
+					t.Fatalf("expected 1 attempt without fallback, got %d", attempts.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("anthropic_max_tokens_truncated_tool_use", func(t *testing.T) {
+		st := openTestStore(t)
+		var attempts atomic.Int32
+		srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeEv := func(ev string, payload any) {
+				b, _ := json.Marshal(payload)
+				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev, b)
+			}
+			writeEv("message_start", map[string]any{"type": "message_start", "message": map[string]any{"id": "msg_trunc", "type": "message", "role": "assistant", "model": "claude-sonnet-5-6", "content": []any{}, "usage": map[string]any{"input_tokens": 10, "output_tokens": 0}}})
+			writeEv("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "tool_use", "id": "toolu_1", "name": "submit_task_proposal", "input": map[string]any{}}})
+			writeEv("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": truncatedToolJSON}})
+			writeEv("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "max_tokens"}, "usage": map[string]any{"output_tokens": 4096}})
+			writeEv("message_stop", map[string]any{"type": "message_stop"})
+		})
+		eng := NewEngine(st, newMemSecrets(), nil)
+		if _, err := eng.SaveConfig(ctx, SaveConfigInput{Enabled: true, Preset: PresetAnthropic, BaseURL: srv.URL, Model: "claude-sonnet-5-6", APIKey: "sk-ant"}); err != nil {
+			t.Fatal(err)
+		}
+		if prop, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "测试 Anthropic 截断", Timezone: "UTC"}); err == nil {
+			t.Fatalf("expected Anthropic max_tokens truncation error, got proposal: %+v", prop)
+		} else if !strings.Contains(err.Error(), "finish_reason=length") {
+			t.Fatalf("expected finish_reason=length error, got: %v", err)
+		}
+		if attempts.Load() != 1 {
+			t.Fatalf("expected 1 attempt without fallback, got %d", attempts.Load())
+		}
+	})
+
+	t.Run("openai_responses_incomplete_and_midstream_failed_no_fallback", func(t *testing.T) {
+		t.Run("incomplete_max_output_tokens", func(t *testing.T) {
+			st := openTestStore(t)
+			var attempts atomic.Int32
+			srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				writeEv := func(ev string, payload any) {
+					b, _ := json.Marshal(payload)
+					_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev, b)
+				}
+				writeEv("response.created", map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_1", "created_at": 1700000000, "model": "gpt-5"}})
+				writeEv("response.output_item.added", map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": "submit_task_proposal", "arguments": ""}})
+				writeEv("response.function_call_arguments.delta", map[string]any{"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": truncatedToolJSON})
+				writeEv("response.output_item.done", map[string]any{"type": "response.output_item.done", "output_index": 0, "item": map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": "submit_task_proposal", "arguments": truncatedToolJSON}})
+				writeEv("response.incomplete", map[string]any{"type": "response.incomplete", "response": map[string]any{"id": "resp_1", "status": "incomplete", "incomplete_details": map[string]any{"reason": "max_output_tokens"}}})
+			})
+			eng := NewEngine(st, newMemSecrets(), nil)
+			if _, err := eng.SaveConfig(ctx, SaveConfigInput{Enabled: true, Preset: PresetOpenAI, BaseURL: srv.URL, Model: "gpt-5", APIKey: "sk-openai"}); err != nil {
+				t.Fatal(err)
+			}
+			if prop, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "Responses 截断", Timezone: "UTC"}); err == nil {
+				t.Fatalf("expected Responses incomplete error, got proposal: %+v", prop)
+			} else if !strings.Contains(err.Error(), "finish_reason=length") {
+				t.Fatalf("expected finish_reason=length error, got: %v", err)
+			}
+			if attempts.Load() != 1 {
+				t.Fatalf("expected 1 attempt without fallback, got %d", attempts.Load())
+			}
+		})
+
+		t.Run("midstream_response_failed_after_tool_delta_no_double_billing", func(t *testing.T) {
+			st := openTestStore(t)
+			var attempts atomic.Int32
+			srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				writeEv := func(ev string, payload any) {
+					b, _ := json.Marshal(payload)
+					_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev, b)
+				}
+				writeEv("response.created", map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_2", "created_at": 1700000000, "model": "gpt-5"}})
+				writeEv("response.output_item.added", map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "fc_2", "type": "function_call", "call_id": "call_2", "name": "submit_task_proposal", "arguments": ""}})
+				writeEv("response.function_call_arguments.delta", map[string]any{"type": "response.function_call_arguments.delta", "item_id": "fc_2", "output_index": 0, "delta": `{"summary":"in-progress"`})
+				writeEv("response.failed", map[string]any{"type": "response.failed", "response": map[string]any{"id": "resp_2", "status": "failed", "error": map[string]any{"code": "server_error", "message": "invalid tool runtime state"}}})
+			})
+			eng := NewEngine(st, newMemSecrets(), nil)
+			if _, err := eng.SaveConfig(ctx, SaveConfigInput{Enabled: true, Preset: PresetOpenAI, BaseURL: srv.URL, Model: "gpt-5", APIKey: "sk-openai"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "中途失败防重复计费", Timezone: "UTC"}); err == nil {
+				t.Fatal("expected mid-stream response.failed error, got nil")
+			}
+			if attempts.Load() != 1 {
+				t.Fatalf("expected 1 attempt (no fallback after partial tool deltas), got %d", attempts.Load())
+			}
+		})
+	})
+
+	t.Run("google_text_mode_max_tokens_and_safety_rejected", func(t *testing.T) {
+		for _, tc := range []struct {
+			reason     string
+			wantSubstr string
+		}{
+			{reason: "MAX_TOKENS", wantSubstr: "finish_reason=length"},
+			{reason: "SAFETY", wantSubstr: "finish_reason=content-filter"},
+		} {
+			t.Run(tc.reason, func(t *testing.T) {
+				st := openTestStore(t)
+				var attempts atomic.Int32
+				srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+					attempts.Add(1)
+					w.Header().Set("Content-Type", "text/event-stream")
+					chunk, _ := json.Marshal(map[string]any{
+						"candidates": []map[string]any{{
+							"content": map[string]any{
+								"role":  "model",
+								"parts": []map[string]any{{"text": truncatedToolJSON}},
+							},
+							"finishReason": tc.reason,
+						}},
+					})
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk)
+				})
+				eng := NewEngine(st, newMemSecrets(), nil)
+				if _, err := eng.SaveConfig(ctx, SaveConfigInput{Enabled: true, Preset: PresetGoogle, BaseURL: srv.URL, Model: "gemini-3.8-flash", APIKey: "gem-key"}); err != nil {
+					t.Fatal(err)
+				}
+				if prop, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "测试 Gemini 截断", Timezone: "UTC"}); err == nil {
+					t.Fatalf("expected error for Google %s, got proposal: %+v", tc.reason, prop)
+				} else if !strings.Contains(err.Error(), tc.wantSubstr) {
+					t.Fatalf("error = %q, want %q", err.Error(), tc.wantSubstr)
+				}
+				if attempts.Load() != 1 {
+					t.Fatalf("expected 1 attempt without fallback, got %d", attempts.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("custom_gateway_unknown_finish_reason_allowed", func(t *testing.T) {
+		st := openTestStore(t)
+		validArgs := `{"assistantMessage":"ok","summary":"自定义网关完成","ops":[{"op":"create_task","title":"网关兼容任务"}]}`
+		srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			chunks := []map[string]any{
+				{"id": "gw-1", "object": "chat.completion.chunk", "choices": []map[string]any{{"index": 0, "delta": map[string]any{"tool_calls": []map[string]any{{"index": 0, "id": "call_gw", "type": "function", "function": map[string]any{"name": "submit_task_proposal", "arguments": validArgs}}}}}}},
+				{"id": "gw-1", "object": "chat.completion.chunk", "choices": []map[string]any{{"index": 0, "delta": map[string]any{}, "finish_reason": "eos"}}},
+			}
+			for _, c := range chunks {
+				b, _ := json.Marshal(c)
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+			}
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		})
+		eng := NewEngine(st, newMemSecrets(), nil)
+		if _, err := eng.SaveConfig(ctx, SaveConfigInput{Enabled: true, Preset: PresetCustom, BaseURL: srv.URL, Model: "local-vllm", APIKey: "sk-gw"}); err != nil {
+			t.Fatal(err)
+		}
+		prop, err := eng.ProposeCapture(ctx, CaptureRequest{RawText: "网关兼容任务", Timezone: "UTC"})
+		if err != nil {
+			t.Fatalf("expected non-standard 'eos' finish_reason (FinishReasonUnknown) to succeed, got: %v", err)
+		}
+		if len(prop.Items) != 1 || prop.Items[0].TargetTitle != "网关兼容任务" {
+			t.Fatalf("unexpected proposal: %+v", prop.Items)
+		}
+	})
+}
+
+type stubStreamModel struct {
+	fantasy.LanguageModel
+	streamFn func(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error)
+}
+
+func (m *stubStreamModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+	return m.streamFn(ctx, call)
+}
+
+func TestConsumeModelStreamDirectEdgeCasesAndFallbackGuards(t *testing.T) {
+	// 1. FinishReasonOther with complete ToolCall succeeds; partial ToolInputDelta without ToolCall is NOT promoted.
+	t.Run("finish_reason_other_and_no_toolbuf_promotion", func(t *testing.T) {
+		completeModel := &stubStreamModel{
+			streamFn: func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+				return func(yield func(fantasy.StreamPart) bool) {
+					if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolInputDelta, Delta: `{"ok":true}`}) {
+						return
+					}
+					if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ToolCallInput: `{"ok":true}`}) {
+						return
+					}
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonOther})
+				}, nil
+			},
+		}
+		out, err := consumeModelStream(context.Background(), completeModel, fantasy.Call{}, nil)
+		if err != nil || out.toolInput != `{"ok":true}` || out.toolChars != len(`{"ok":true}`) {
+			t.Fatalf("expected FinishReasonOther with ToolCall to succeed, got out=%+v err=%v", out, err)
+		}
+
+		deltaOnlyModel := &stubStreamModel{
+			streamFn: func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+				return func(yield func(fantasy.StreamPart) bool) {
+					if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolInputDelta, Delta: `{"ops":[{"op":"create_task"`}) {
+						return
+					}
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonOther})
+				}, nil
+			},
+		}
+		var progressChars int
+		out, err = consumeModelStream(context.Background(), deltaOnlyModel, fantasy.Call{}, func(ev StreamEvent) {
+			if ev.Kind == "tool_progress" {
+				progressChars = ev.Chars
+			}
+		})
+		if err != nil {
+			t.Fatalf("unexpected error on FinishReasonOther delta-only stream: %v", err)
+		}
+		if out.toolInput != "" {
+			t.Fatalf("expected no toolBuf promotion when StreamPartTypeToolCall absent, got %q", out.toolInput)
+		}
+		if out.toolChars == 0 || progressChars != out.toolChars {
+			t.Fatalf("expected toolChars and tool_progress to be tracked, got toolChars=%d progress=%d", out.toolChars, progressChars)
+		}
+	})
+
+	// 2. Stream ending cleanly without StreamPartTypeFinish returns errStreamIncomplete.
+	t.Run("missing_finish_returns_incomplete_error", func(t *testing.T) {
+		m := &stubStreamModel{
+			streamFn: func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+				return func(yield func(fantasy.StreamPart) bool) {
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, Delta: `{"summary":"no-finish"}`})
+				}, nil
+			},
+		}
+		if _, err := consumeModelStream(context.Background(), m, fantasy.Call{}, nil); !errors.Is(err, errStreamIncomplete) {
+			t.Fatalf("expected errStreamIncomplete, got %v", err)
+		}
+	})
+
+	// 3. Post-loop ctx.Err() takes precedence over !sawFinish when context cancels on final part.
+	t.Run("post_loop_ctx_cancel_precedes_incomplete", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		m := &stubStreamModel{
+			streamFn: func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+				return func(yield func(fantasy.StreamPart) bool) {
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeReasoningDelta, Delta: "thinking"})
+					cancel()
+				}, nil
+			},
+		}
+		if _, err := consumeModelStream(ctx, m, fantasy.Call{}, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from post-loop check, got %v", err)
+		}
+	})
+
+	// 4. StreamPartTypeError with nil Error returns errStreamFinishError instead of silently continuing.
+	t.Run("nil_error_stream_part_fails_closed", func(t *testing.T) {
+		m := &stubStreamModel{
+			streamFn: func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+				return func(yield func(fantasy.StreamPart) bool) {
+					if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: nil}) {
+						return
+					}
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop})
+				}, nil
+			},
+		}
+		if _, err := consumeModelStream(context.Background(), m, fantasy.Call{}, nil); !errors.Is(err, errStreamFinishError) {
+			t.Fatalf("expected errStreamFinishError on nil StreamPartTypeError, got %v", err)
+		}
+	})
+
+	// 5. TestConnection intentionally passes MaxOutputTokens=16 and MUST NOT reject finish_reason=length.
+	t.Run("test_connection_permits_finish_reason_length", func(t *testing.T) {
+		st := openTestStore(t)
+		srv := mockOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "ping-len",
+				"object": "chat.completion",
+				"choices": []map[string]any{{
+					"index":         0,
+					"message":       map[string]any{"role": "assistant", "content": "ok"},
+					"finish_reason": "length",
+				}},
+			})
+		})
+		eng := NewEngine(st, newMemSecrets(), nil)
+		res, err := eng.TestConnection(context.Background(), ConnectionTestInput{
+			Preset:  PresetDeepSeek,
+			BaseURL: srv.URL,
+			Model:   "deepseek-reasoner",
+			APIKey:  "sk-ping",
+		})
+		if err != nil || !res.OK {
+			t.Fatalf("expected TestConnection to succeed when finish_reason=length under MaxOutputTokens=16, got (%+v, %v)", res, err)
+		}
+	})
+
+	// 5. shouldFallbackWithoutTools structural guards.
+	t.Run("should_fallback_without_tools_guards", func(t *testing.T) {
+		bg := context.Background()
+		for _, blockedErr := range []error{
+			errStreamTruncated,
+			errStreamContentFiltered,
+			errStreamFinishError,
+			errStreamIncomplete,
+			fantasy.NewIncompleteStreamError(),
+			fmt.Errorf("wrapped: %w", io.ErrUnexpectedEOF),
+		} {
+			if shouldFallbackWithoutTools(bg, blockedErr, streamOutcome{}) {
+				t.Fatalf("expected no fallback for %v", blockedErr)
+			}
+		}
+		toolInvalidErr := errors.New("tool choice is invalid")
+		if shouldFallbackWithoutTools(bg, toolInvalidErr, streamOutcome{reasoning: "partial"}) {
+			t.Fatal("expected no fallback once reasoning was emitted")
+		}
+		if shouldFallbackWithoutTools(bg, toolInvalidErr, streamOutcome{toolChars: 12}) {
+			t.Fatal("expected no fallback once toolChars > 0")
+		}
+		badReq := &fantasy.ProviderError{StatusCode: http.StatusBadRequest, Message: "tool_choice rejected"}
+		if !shouldFallbackWithoutTools(bg, badReq, streamOutcome{}) {
+			t.Fatal("expected 400 ProviderError on empty streamOutcome to allow fallback")
+		}
+		if shouldFallbackWithoutTools(bg, &fantasy.ProviderError{StatusCode: http.StatusUnauthorized}, streamOutcome{}) {
+			t.Fatal("expected 401 ProviderError to never fall back")
 		}
 	})
 }

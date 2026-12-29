@@ -897,5 +897,10 @@ describe("AICopilotModal invariants", () => {
     expect(isAIConfigError(new Error("task not found"))).toBe(false);
     expect(isAIConfigError(new Error('op[0] (update_task): task "0195" not found'))).toBe(false);
     expect(isAIConfigError(new Error("action batch not found"))).toBe(false);
+    expect(isAIConfigError(new Error("AI generation failed: AI response was truncated by output token limit (finish_reason=length)"))).toBe(false);
+    expect(isAIConfigError(new Error("AI generation failed: AI response was blocked by provider content filter (finish_reason=content-filter)"))).toBe(false);
+    expect(isAIConfigError(new Error("AI generation failed: AI response stopped due to an upstream provider error (finish_reason=error)"))).toBe(false);
+    expect(isAIConfigError(new Error("AI generation failed: AI response stream ended before completion"))).toBe(false);
+    expect(isAIConfigError(new Error("AI generation failed: stream transport error: unexpected EOF"))).toBe(false);
   });
 });

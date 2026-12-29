@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -21,6 +22,13 @@ const (
 	maxStoredReasoningRunes = 8000
 	toolProgressStepChars   = 120
 	noAuthPlaceholderKey    = "tickgo-no-auth"
+)
+
+var (
+	errStreamTruncated       = errors.New("AI response was truncated by output token limit (finish_reason=length)")
+	errStreamContentFiltered = errors.New("AI response was blocked by provider content filter (finish_reason=content-filter)")
+	errStreamFinishError     = errors.New("AI response stopped due to an upstream provider error (finish_reason=error)")
+	errStreamIncomplete      = errors.New("AI response stream ended before completion")
 )
 
 func buildLanguageModel(
@@ -125,6 +133,7 @@ type streamOutcome struct {
 	toolInput string
 	text      string
 	reasoning string
+	toolChars int
 }
 
 func (e *Engine) streamStructuredCall(
@@ -184,9 +193,24 @@ type streamAccumulator struct {
 	out               streamOutcome
 	textBuf           strings.Builder
 	reasonBuf         strings.Builder
-	toolBuf           strings.Builder
+	toolChars         int
 	lastProgressChars int
 	reasonSent        int
+	sawFinish         bool
+}
+
+func finishReasonError(reason fantasy.FinishReason) error {
+	switch reason {
+	case fantasy.FinishReasonLength:
+		return errStreamTruncated
+	case fantasy.FinishReasonContentFilter:
+		return errStreamContentFiltered
+	case fantasy.FinishReasonError:
+		return errStreamFinishError
+	default:
+		// Denylist only: permit Stop, ToolCalls, and custom gateway Unknown/Other finish reasons.
+		return nil
+	}
 }
 
 func (a *streamAccumulator) handlePart(part fantasy.StreamPart, emit StreamSink) error {
@@ -196,18 +220,27 @@ func (a *streamAccumulator) handlePart(part fantasy.StreamPart, emit StreamSink)
 	case fantasy.StreamPartTypeToolInputStart:
 		emitEvent(emit, StreamEvent{Kind: "status", Delta: "正在生成结构化计划…"})
 	case fantasy.StreamPartTypeToolInputDelta:
-		a.addToolDelta(part.Delta, emit)
+		delta := part.Delta
+		if delta == "" {
+			// Anthropic populates PartialJSON in ToolCallInput while leaving Delta empty.
+			delta = part.ToolCallInput
+		}
+		a.addToolDelta(delta, emit)
 	case fantasy.StreamPartTypeToolCall:
 		if strings.TrimSpace(part.ToolCallInput) != "" {
 			a.out.toolInput = part.ToolCallInput
 		}
 	case fantasy.StreamPartTypeTextDelta:
 		a.addTextDelta(part.Delta, emit)
+	case fantasy.StreamPartTypeFinish:
+		a.sawFinish = true
+		return finishReasonError(part.FinishReason)
 	case fantasy.StreamPartTypeError:
 		if part.Error != nil {
 			// Preserve typed *fantasy.ProviderError for shouldFallbackWithoutTools; caller sanitizes before returning.
 			return part.Error
 		}
+		return errStreamFinishError
 	}
 	return nil
 }
@@ -217,7 +250,7 @@ func (a *streamAccumulator) addTextDelta(delta string, emit StreamSink) {
 		return
 	}
 	a.textBuf.WriteString(delta)
-	if a.toolBuf.Len() == 0 && (a.textBuf.Len() == len(delta) || a.textBuf.Len()-a.lastProgressChars >= toolProgressStepChars) {
+	if a.toolChars == 0 && (a.textBuf.Len() == len(delta) || a.textBuf.Len()-a.lastProgressChars >= toolProgressStepChars) {
 		a.lastProgressChars = a.textBuf.Len()
 		emitEvent(emit, StreamEvent{Kind: "tool_progress", Chars: a.textBuf.Len()})
 	}
@@ -237,19 +270,20 @@ func (a *streamAccumulator) addReasoning(delta string, emit StreamSink) {
 }
 
 func (a *streamAccumulator) addToolDelta(delta string, emit StreamSink) {
-	a.toolBuf.WriteString(delta)
-	if a.toolBuf.Len() == len(delta) || a.toolBuf.Len()-a.lastProgressChars >= toolProgressStepChars {
-		a.lastProgressChars = a.toolBuf.Len()
-		emitEvent(emit, StreamEvent{Kind: "tool_progress", Chars: a.toolBuf.Len()})
+	if delta == "" {
+		return
+	}
+	a.toolChars += len(delta)
+	if a.toolChars == len(delta) || a.toolChars-a.lastProgressChars >= toolProgressStepChars {
+		a.lastProgressChars = a.toolChars
+		emitEvent(emit, StreamEvent{Kind: "tool_progress", Chars: a.toolChars})
 	}
 }
 
 func (a *streamAccumulator) finish() streamOutcome {
-	if a.out.toolInput == "" && a.toolBuf.Len() > 0 {
-		a.out.toolInput = a.toolBuf.String()
-	}
 	a.out.text = a.textBuf.String()
 	a.out.reasoning = a.reasonBuf.String()
+	a.out.toolChars = a.toolChars
 	return a.out
 }
 
@@ -272,6 +306,12 @@ func consumeModelStream(
 			return acc.finish(), err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return acc.finish(), err
+	}
+	if !acc.sawFinish {
+		return acc.finish(), errStreamIncomplete
+	}
 	return acc.finish(), nil
 }
 
@@ -287,15 +327,23 @@ func extractStructuredPayload(out streamOutcome) (string, error) {
 	return "", errors.New("AI response did not contain structured output")
 }
 
+func isNonFallbackStreamError(err error) bool {
+	return errors.Is(err, errStreamTruncated) ||
+		errors.Is(err, errStreamContentFiltered) ||
+		errors.Is(err, errStreamFinishError) ||
+		errors.Is(err, errStreamIncomplete) ||
+		errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 func shouldFallbackWithoutTools(ctx context.Context, err error, out streamOutcome) bool {
-	if ctx.Err() != nil || out.toolInput != "" || out.text != "" {
+	if ctx.Err() != nil || isNonFallbackStreamError(err) {
+		return false
+	}
+	if out.toolInput != "" || out.text != "" || out.reasoning != "" || out.toolChars > 0 {
 		return false
 	}
 	var provErr *fantasy.ProviderError
 	if errors.As(err, &provErr) {
-		if provErr.StatusCode == http.StatusUnauthorized || provErr.StatusCode == http.StatusForbidden {
-			return false
-		}
 		return provErr.StatusCode == http.StatusBadRequest || provErr.StatusCode == http.StatusUnprocessableEntity
 	}
 	msg := strings.ToLower(err.Error())
