@@ -1213,4 +1213,49 @@ describe("Cross-component & state-ownership regressions", () => {
       view.unmount();
     });
   });
+
+  test("Sidebar search input prevents IME composition Enter submission while preserving normal Enter submit", () => {
+    const onCloseMobile = mock(() => {});
+    const onSearchChange = mock((_q: string) => {});
+    const view = render(
+      <Sidebar
+        navMode={{ kind: "tasks", view: "today" }}
+        onSelectNav={() => {}}
+        searchQuery="测试"
+        onSearchChange={onSearchChange}
+        counts={null}
+        lists={[listA]}
+        tags={[tagA]}
+        pomodoro={null}
+        syncStatus={null}
+        onOpenSync={() => {}}
+        onCreateList={async () => true}
+        onUpdateList={async () => true}
+        onRequestDeleteList={() => {}}
+        onCreateTag={async () => undefined}
+        onUpdateTag={async () => true}
+        onRequestDeleteTag={() => {}}
+        onCloseMobile={onCloseMobile}
+      />
+    );
+    try {
+      const input = view.getByLabelText("搜索任务") as HTMLInputElement;
+      const form = input.closest("form")!;
+
+      // Active IME Enter (standard isComposing + keyCode 229) must call preventDefault() -> returns false
+      expect(fireEvent.keyDown(input, { key: "Enter", isComposing: true, keyCode: 229 })).toBe(false);
+      // WebKit/Safari fallback (keyCode 229 without isComposing) must also call preventDefault() -> returns false
+      expect(fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })).toBe(false);
+      // Normal Enter outside IME composition must NOT be prevented -> returns true
+      expect(fireEvent.keyDown(input, { key: "Enter", isComposing: false, keyCode: 13 })).toBe(true);
+      // Non-Enter key during IME composition must NOT be prevented -> returns true
+      expect(fireEvent.keyDown(input, { key: "a", isComposing: true, keyCode: 229 })).toBe(true);
+
+      // Normal form submit still closes mobile drawer
+      fireEvent.submit(form);
+      expect(onCloseMobile).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
 });

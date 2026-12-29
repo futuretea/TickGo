@@ -1567,4 +1567,207 @@ describe("Core interactive flows & UX regressions", () => {
       view.unmount();
     }
   });
+
+  test("useWorkspace clears Pomodoro search selection synchronously, cancels in-flight getDetail, flushes dirty detail without refetch, and preserves non-Pomodoro selection", async () => {
+    const origServices = {
+      listLists: ListService.list,
+      listTags: TagService.list,
+      counts: TaskService.sidebarCounts,
+      query: TaskService.query,
+      getDetail: TaskService.getDetail,
+      update: TaskService.update,
+      pomoState: PomodoroService.state,
+      pomoStats: PomodoroService.stats,
+      syncStatus: SyncService.status,
+      appInfo: AppService.info,
+      onData: events.dataChanged.on,
+      onPomo: events.pomodoroTick.on,
+      onSync: events.syncStatus.on,
+    };
+
+    let dataChangedCb: (() => void) | undefined;
+    let deferNextDetail = false;
+    let resolveInFlight: ((d: TaskDetail) => void) | null = null;
+    const getDetailSpy = mock((id: string) => {
+      if (deferNextDetail) {
+        deferNextDetail = false;
+        return new Promise<TaskDetail>((resolve) => {
+          resolveInFlight = resolve;
+        });
+      }
+      return Promise.resolve({ ...detailA, id });
+    });
+    const updateSpy = mock(async (id: string, patch: TaskUpdateInput) => ({
+      ...taskA,
+      id,
+      title: patch.title ?? taskA.title,
+    }));
+
+    (ListService as unknown as { list: () => Promise<List[]> }).list = async () => [listA];
+    (TagService as unknown as { list: () => Promise<Tag[]> }).list = async () => [tagA];
+    (TaskService as unknown as { sidebarCounts: () => Promise<null> }).sidebarCounts = async () => null;
+    (TaskService as unknown as { query: (f: TaskFilter) => Promise<TaskView[]> }).query = async () => [taskA];
+    (TaskService as unknown as { getDetail: (id: string) => Promise<TaskDetail> }).getDetail = getDetailSpy;
+    (TaskService as unknown as { update: (id: string, patch: TaskUpdateInput) => Promise<TaskView> }).update = updateSpy;
+    (PomodoroService as unknown as { state: () => Promise<null> }).state = async () => null;
+    (PomodoroService as unknown as { stats: () => Promise<null> }).stats = async () => null;
+    (SyncService as unknown as { status: () => Promise<null> }).status = async () => null;
+    (AppService as unknown as { info: () => Promise<null> }).info = async () => null;
+    (events.dataChanged as unknown as { on: (cb: () => void) => () => void }).on = (cb) => {
+      dataChangedCb = cb;
+      return () => {};
+    };
+    (events.pomodoroTick as unknown as { on: () => () => void }).on = () => () => {};
+    (events.syncStatus as unknown as { on: () => () => void }).on = () => () => {};
+
+    let latestWs!: WorkspaceState;
+    function PomodoroSearchHarness() {
+      const ws = useWorkspace();
+      const mut = useWorkspaceMutations(ws, () => {});
+      latestWs = ws;
+      const showDetailPane = Boolean(ws.detail) && (ws.isSearching || ws.navMode.kind !== "pomodoro");
+      return (
+        <div>
+          <input aria-label="pomo-search" value={ws.searchQuery} onChange={(e) => ws.setSearchQuery(e.target.value)} />
+          <output data-testid="selected-id">{ws.selectedTaskId ?? "none"}</output>
+          {showDetailPane && ws.detail && (
+            <TaskDetailPane
+              detail={ws.detail}
+              lists={ws.lists}
+              tags={ws.tags}
+              onClose={() => ws.selectTask(null)}
+              onUpdateTask={mut.updateTask}
+              onToggleComplete={async () => {}}
+              onRequestDeleteTask={() => {}}
+              onSetTags={async () => true}
+              onCreateTag={async () => undefined}
+              onCreateSubtask={async () => true}
+              onToggleSubtask={async () => {}}
+              onUpdateSubtaskTitle={async () => true}
+              onRequestDeleteSubtask={() => {}}
+              onStartFocus={() => {}}
+            />
+          )}
+        </div>
+      );
+    }
+
+    const view = render(<PomodoroSearchHarness />);
+    try {
+      await waitFor(() => expect(latestWs.loading).toBe(false));
+      const searchInput = view.getByLabelText("pomo-search") as HTMLInputElement;
+
+      // 1) Pomodoro -> search -> select task -> clear "" synchronously clears selection, stops background getDetail, and prevents ghost reopen
+      act(() => latestWs.setNavMode({ kind: "pomodoro" }));
+      fireEvent.change(searchInput, { target: { value: "设计" } });
+      act(() => latestWs.selectTask("task-1"));
+      await waitFor(() => expect(view.getByLabelText("任务标题")).toBeTruthy());
+      expect(latestWs.selectedTaskIdRef.current).toBe("task-1");
+
+      const callsAfterSelect = getDetailSpy.mock.calls.length;
+      fireEvent.change(searchInput, { target: { value: "" } });
+      expect(latestWs.selectedTaskIdRef.current).toBeNull();
+      expect(view.getByTestId("selected-id").textContent).toBe("none");
+      expect(latestWs.detail).toBeNull();
+      expect(view.queryByLabelText("任务标题")).toBeNull();
+
+      // Background refresh / dataChanged must NOT fetch stale detail
+      act(() => {
+        dataChangedCb?.();
+        latestWs.scheduleRefresh(10);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 70));
+      });
+      expect(getDetailSpy.mock.calls.length).toBe(callsAfterSelect);
+
+      // Starting a new search must NOT resurrect old TaskDetailPane
+      fireEvent.change(searchInput, { target: { value: "新" } });
+      expect(latestWs.selectedTaskId).toBeNull();
+      expect(latestWs.detail).toBeNull();
+      expect(view.queryByLabelText("任务标题")).toBeNull();
+
+      // 2) Editing non-empty -> non-empty query in Pomodoro preserves selection; whitespace-only clear clears it
+      act(() => latestWs.selectTask("task-1"));
+      await waitFor(() => expect(view.getByLabelText("任务标题")).toBeTruthy());
+      fireEvent.change(searchInput, { target: { value: "架构" } });
+      expect(latestWs.selectedTaskId).toBe("task-1");
+      expect(view.getByLabelText("任务标题")).toBeTruthy();
+
+      fireEvent.change(searchInput, { target: { value: "   " } });
+      expect(latestWs.selectedTaskIdRef.current).toBeNull();
+      expect(latestWs.selectedTaskId).toBeNull();
+      expect(latestWs.detail).toBeNull();
+      expect(view.queryByLabelText("任务标题")).toBeNull();
+
+      // 3) Clearing search while getDetail is in-flight cancels stale response
+      deferNextDetail = true;
+      resolveInFlight = null;
+      fireEvent.change(searchInput, { target: { value: "挂起" } });
+      act(() => latestWs.selectTask("task-1"));
+      expect(latestWs.selectedTaskId).toBe("task-1");
+      expect(typeof resolveInFlight).toBe("function");
+
+      fireEvent.change(searchInput, { target: { value: "" } });
+      expect(latestWs.selectedTaskIdRef.current).toBeNull();
+      expect(latestWs.selectedTaskId).toBeNull();
+      await act(async () => {
+        resolveInFlight?.({ ...detailA, id: "task-1" });
+      });
+      expect(latestWs.selectedTaskId).toBeNull();
+      expect(latestWs.detail).toBeNull();
+      fireEvent.change(searchInput, { target: { value: "再搜" } });
+      expect(view.queryByLabelText("任务标题")).toBeNull();
+
+      // 4) Clearing search in Pomodoro while TaskDetailPane has dirty draft flushes TaskService.update without follow-up getDetail
+      act(() => latestWs.selectTask("task-1"));
+      await waitFor(() => expect(view.getByLabelText("任务标题")).toBeTruthy());
+      fireEvent.change(view.getByLabelText("任务标题"), { target: { value: "番茄搜索中修改的标题" } });
+      const detailCallsBeforeDirtyClear = getDetailSpy.mock.calls.length;
+      fireEvent.change(searchInput, { target: { value: "" } });
+      expect(latestWs.selectedTaskIdRef.current).toBeNull();
+      await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+      expect(updateSpy).toHaveBeenCalledWith("task-1", { title: "番茄搜索中修改的标题" });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 70));
+      });
+      expect(getDetailSpy.mock.calls.length).toBe(detailCallsBeforeDirtyClear);
+
+      // 5) Non-Pomodoro views (today & calendar) preserve selectedTaskId & detail on search clear
+      act(() => latestWs.setNavMode({ kind: "tasks", view: "today" }));
+      fireEvent.change(searchInput, { target: { value: "设计" } });
+      act(() => latestWs.selectTask("task-1"));
+      await waitFor(() => expect(view.getByLabelText("任务标题")).toBeTruthy());
+      fireEvent.change(searchInput, { target: { value: "" } });
+      expect(latestWs.selectedTaskIdRef.current).toBe("task-1");
+      expect(latestWs.selectedTaskId).toBe("task-1");
+      expect(latestWs.detail?.id).toBe("task-1");
+      expect(view.getByLabelText("任务标题")).toBeTruthy();
+
+      act(() => latestWs.setNavMode({ kind: "calendar" }));
+      fireEvent.change(searchInput, { target: { value: "设计" } });
+      act(() => latestWs.selectTask("task-1"));
+      await waitFor(() => expect(view.getByLabelText("任务标题")).toBeTruthy());
+      fireEvent.change(searchInput, { target: { value: "" } });
+      expect(latestWs.selectedTaskIdRef.current).toBe("task-1");
+      expect(latestWs.selectedTaskId).toBe("task-1");
+      expect(latestWs.detail?.id).toBe("task-1");
+      expect(view.getByLabelText("任务标题")).toBeTruthy();
+    } finally {
+      view.unmount();
+      (ListService as unknown as { list: typeof ListService.list }).list = origServices.listLists;
+      (TagService as unknown as { list: typeof TagService.list }).list = origServices.listTags;
+      (TaskService as unknown as { sidebarCounts: typeof TaskService.sidebarCounts }).sidebarCounts = origServices.counts;
+      (TaskService as unknown as { query: typeof TaskService.query }).query = origServices.query;
+      (TaskService as unknown as { getDetail: typeof TaskService.getDetail }).getDetail = origServices.getDetail;
+      (TaskService as unknown as { update: typeof TaskService.update }).update = origServices.update;
+      (PomodoroService as unknown as { state: typeof PomodoroService.state }).state = origServices.pomoState;
+      (PomodoroService as unknown as { stats: typeof PomodoroService.stats }).stats = origServices.pomoStats;
+      (SyncService as unknown as { status: typeof SyncService.status }).status = origServices.syncStatus;
+      (AppService as unknown as { info: typeof AppService.info }).info = origServices.appInfo;
+      (events.dataChanged as unknown as { on: typeof events.dataChanged.on }).on = origServices.onData;
+      (events.pomodoroTick as unknown as { on: typeof events.pomodoroTick.on }).on = origServices.onPomo;
+      (events.syncStatus as unknown as { on: typeof events.syncStatus.on }).on = origServices.onSync;
+    }
+  });
 });

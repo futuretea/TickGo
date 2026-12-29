@@ -14,6 +14,7 @@ import {
   SunIcon,
   TimerIcon,
 } from "../../components/Icons";
+import { preventIMEFormSubmit } from "../../lib/keyboard";
 import { syncIconColorClass } from "../../lib/syncDisplay";
 import type { NavMode } from "../../lib/types";
 import { ListSection } from "./ListSection";
@@ -152,6 +153,7 @@ function SidebarSearchBox({
           aria-label="搜索任务"
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          onKeyDown={preventIMEFormSubmit}
           placeholder="搜索任务…"
           className="tg-input min-h-10 w-full rounded-lg py-1.5 pr-10 pl-8 text-sm md:min-h-9 md:pr-8"
         />

@@ -392,16 +392,25 @@ function useWorkspaceError() {
   return { error: state.message, errorRetryable: state.retryable, setError };
 }
 
+const INITIAL_NAV_MODE: NavMode = { kind: "tasks", view: "today" };
+
 function useWorkspaceControls(selectTask: (id: string | null) => void) {
-  const [navMode, setNavModeState] = useState<NavMode>({ kind: "tasks", view: "today" });
+  const [navMode, setNavModeState] = useState<NavMode>(INITIAL_NAV_MODE);
+  const navModeRef = useRef<NavMode>(INITIAL_NAV_MODE);
   const [searchQuery, setSearchQueryState] = useState("");
   const [includeCompleted, setIncludeCompletedState] = useState(false);
   const [searchIncludeOverride, setSearchIncludeOverride] = useState<boolean | null>(null);
 
-  const setSearchQuery = useCallback((q: string) => {
-    setSearchQueryState(q);
-    if (!q.trim()) setSearchIncludeOverride(null);
-  }, []);
+  const setSearchQuery = useCallback(
+    (q: string) => {
+      setSearchQueryState(q);
+      if (!q.trim()) {
+        setSearchIncludeOverride(null);
+        if (navModeRef.current.kind === "pomodoro") selectTask(null);
+      }
+    },
+    [selectTask]
+  );
 
   const isCompletedView = navMode.kind === "tasks" && navMode.view === "completed";
   const effectiveIncludeCompleted = searchQuery.trim()
@@ -418,6 +427,7 @@ function useWorkspaceControls(selectTask: (id: string | null) => void) {
 
   const setNavMode = useCallback(
     (mode: NavMode) => {
+      navModeRef.current = mode;
       setNavModeState(mode);
       setSearchQueryState("");
       setSearchIncludeOverride(null);
