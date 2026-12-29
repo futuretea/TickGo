@@ -172,6 +172,30 @@ describe("lib helpers", () => {
     expect(parseQuickAddPreview("普通任务")).toEqual({ tags: [] });
   });
 
+  test("parseQuickAddPreview recognizes fullwidth Chinese priority tokens matching Go backend", () => {
+    expect(parseQuickAddPreview("提交评审 ！高 明天")).toEqual({
+      priority: 3,
+      priorityLabel: "高优先级",
+      dueLabel: "明天",
+      tags: [],
+    });
+    expect(parseQuickAddPreview("整理笔记 ！中")).toEqual({
+      priority: 2,
+      priorityLabel: "中优先级",
+      tags: [],
+    });
+    expect(parseQuickAddPreview("杂项 ！低")).toEqual({
+      priority: 1,
+      priorityLabel: "低优先级",
+      tags: [],
+    });
+    expect(parseQuickAddPreview("归档 ！无")).toEqual({
+      priority: 0,
+      priorityLabel: "无优先级",
+      tags: [],
+    });
+  });
+
   test("formatSyncError localizes sync diagnostics without misattributing to Ollama and preserves custom messages", () => {
     const connRefused = formatSyncError(new Error("dial tcp 127.0.0.1:8080: connect: connection refused"));
     expect(connRefused).toContain("无法连接到同步服务器");

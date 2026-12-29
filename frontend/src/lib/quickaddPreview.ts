@@ -9,16 +9,20 @@ export interface QuickAddPreview {
 
 const PRIORITY_TOKENS: Record<string, { value: Priority; label: string }> = {
   "!高": { value: 3, label: "高优先级" },
+  "！高": { value: 3, label: "高优先级" },
   "!3": { value: 3, label: "高优先级" },
   "!high": { value: 3, label: "高优先级" },
   "!中": { value: 2, label: "中优先级" },
+  "！中": { value: 2, label: "中优先级" },
   "!2": { value: 2, label: "中优先级" },
   "!med": { value: 2, label: "中优先级" },
   "!medium": { value: 2, label: "中优先级" },
   "!低": { value: 1, label: "低优先级" },
+  "！低": { value: 1, label: "低优先级" },
   "!1": { value: 1, label: "低优先级" },
   "!low": { value: 1, label: "低优先级" },
   "!无": { value: 0, label: "无优先级" },
+  "！无": { value: 0, label: "无优先级" },
   "!0": { value: 0, label: "无优先级" },
   "!none": { value: 0, label: "无优先级" },
 };
