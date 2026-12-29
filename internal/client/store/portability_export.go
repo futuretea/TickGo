@@ -182,10 +182,11 @@ func queryActiveTagsExportTx(tx *sqlite.Tx) ([]domain.Tag, error) {
 
 func queryActiveTasksExportTx(tx *sqlite.Tx, hasTimeBlock bool) ([]domain.Task, error) {
 	rows, err := tx.Query(`
-		SELECT ` + taskSelectColsFor("", hasTimeBlock) + `
-		FROM tasks
-		WHERE deleted_at_ms IS NULL
-		ORDER BY created_at_ms ASC, id ASC
+		SELECT ` + taskSelectColsWithActiveListFor(hasTimeBlock) + `
+		FROM tasks t
+		` + activeListJoinSQL + `
+		WHERE t.deleted_at_ms IS NULL
+		ORDER BY t.created_at_ms ASC, t.id ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -246,12 +247,13 @@ func queryActiveTaskTagsExportTx(tx *sqlite.Tx) ([]TaskTagPayload, error) {
 
 func queryActiveFocusExportTx(tx *sqlite.Tx) ([]domain.FocusSession, error) {
 	rows, err := tx.Query(`
-		SELECT id, task_id, mode, planned_sec, actual_sec,
-		       started_at_ms, ended_at_ms, status, note,
-		       updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-		FROM focus_sessions
-		WHERE deleted_at_ms IS NULL
-		ORDER BY started_at_ms ASC, id ASC
+		SELECT f.id, t.id, f.mode, f.planned_sec, f.actual_sec,
+		       f.started_at_ms, f.ended_at_ms, f.status, f.note,
+		       f.updated_at_ms, f.updated_by_device, f.deleted_at_ms, f.server_seq
+		FROM focus_sessions f
+		LEFT JOIN tasks t ON t.id = f.task_id AND t.deleted_at_ms IS NULL
+		WHERE f.deleted_at_ms IS NULL
+		ORDER BY f.started_at_ms ASC, f.id ASC
 	`)
 	if err != nil {
 		return nil, err

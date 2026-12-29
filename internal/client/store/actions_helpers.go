@@ -535,7 +535,13 @@ func isRowNotFoundErr(err error) bool {
 }
 
 func queryActiveTaskTagIDsTx(tx *sqlite.Tx, taskID string) ([]string, error) {
-	rows, err := tx.Query(`SELECT tag_id FROM task_tags WHERE task_id = ? AND deleted_at_ms IS NULL ORDER BY tag_id ASC`, taskID)
+	rows, err := tx.Query(`
+		SELECT tt.tag_id
+		FROM task_tags tt
+		JOIN tags g ON g.id = tt.tag_id AND g.deleted_at_ms IS NULL
+		WHERE tt.task_id = ? AND tt.deleted_at_ms IS NULL
+		ORDER BY tt.tag_id ASC
+	`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -547,7 +553,12 @@ func queryActiveTaskTagIDsTx(tx *sqlite.Tx, taskID string) ([]string, error) {
 }
 
 func queryActiveTaskTagVersionsTx(tx *sqlite.Tx, taskID string) (map[string]int64, error) {
-	rows, err := tx.Query(`SELECT tag_id, updated_at_ms FROM task_tags WHERE task_id = ? AND deleted_at_ms IS NULL`, taskID)
+	rows, err := tx.Query(`
+		SELECT tt.tag_id, tt.updated_at_ms
+		FROM task_tags tt
+		JOIN tags g ON g.id = tt.tag_id AND g.deleted_at_ms IS NULL
+		WHERE tt.task_id = ? AND tt.deleted_at_ms IS NULL
+	`, taskID)
 	if err != nil {
 		return nil, err
 	}

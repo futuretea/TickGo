@@ -52,6 +52,17 @@ func quickAddTaskTx(tx *sqlite.Tx, s *Store, in QuickAddInput) (domain.Task, []s
 	if err != nil {
 		return domain.Task{}, nil, err
 	}
+	listID := normalizeOptionalStringPtr(in.DefaultListID)
+	if err := ensureActiveListIDTx(tx, listID); err != nil {
+		return domain.Task{}, nil, err
+	}
+	if err := ensureActiveTagIDsTx(tx, in.DefaultTagIDs); err != nil {
+		return domain.Task{}, nil, err
+	}
+	dueAtMs, dueAllDay, startAtMs, durationMin, err := resolveQuickAddSchedule(parsed, in)
+	if err != nil {
+		return domain.Task{}, nil, err
+	}
 	tagIDs, err := resolveQuickAddTagIDsTx(tx, s, in.DefaultTagIDs, parsed.TagNames)
 	if err != nil {
 		return domain.Task{}, nil, err
@@ -61,30 +72,11 @@ func quickAddTaskTx(tx *sqlite.Tx, s *Store, in QuickAddInput) (domain.Task, []s
 	if priority == domain.PriorityNone && in.DefaultPriority != domain.PriorityNone {
 		priority = in.DefaultPriority
 	}
-	dueAtMs, dueAllDay := parsed.DueAtMs, parsed.DueAllDay
-	var startAtMs *int64
-	durationMin := 0
-	if dueAtMs == nil && in.DefaultStartAtMs != nil {
-		dur := in.DefaultDurationMin
-		if dur == 0 {
-			dur = domain.DefaultTimeBlockMinutes
-		}
-		if err := domain.ValidateTimeBlock(in.DefaultStartAtMs, dur); err != nil {
-			return domain.Task{}, nil, err
-		}
-		startAtMs = cloneInt64Ptr(in.DefaultStartAtMs)
-		durationMin = dur
-		endMs := domain.TimeBlockDueAtMs(*startAtMs, durationMin, in.Timezone)
-		dueAtMs = &endMs
-		dueAllDay = false
-	} else if dueAtMs == nil && in.DefaultDueAtMs != nil {
-		dueAtMs, dueAllDay = in.DefaultDueAtMs, in.DefaultDueAllDay
-	}
 
 	now := s.nextTimestampMs()
 	task := domain.Task{
 		ID:          domain.NewIDAt(time.UnixMilli(now)),
-		ListID:      normalizeOptionalStringPtr(in.DefaultListID),
+		ListID:      listID,
 		Title:       title,
 		Status:      domain.StatusTodo,
 		Priority:    priority,
@@ -109,6 +101,29 @@ func quickAddTaskTx(tx *sqlite.Tx, s *Store, in QuickAddInput) (domain.Task, []s
 		}
 	}
 	return task, tagIDs, nil
+}
+
+func resolveQuickAddSchedule(parsed domain.QuickAddParsed, in QuickAddInput) (*int64, bool, *int64, int, error) {
+	dueAtMs, dueAllDay := parsed.DueAtMs, parsed.DueAllDay
+	if dueAtMs != nil {
+		return dueAtMs, dueAllDay, nil, 0, nil
+	}
+	if in.DefaultStartAtMs != nil {
+		dur := in.DefaultDurationMin
+		if dur == 0 {
+			dur = domain.DefaultTimeBlockMinutes
+		}
+		if err := domain.ValidateTimeBlock(in.DefaultStartAtMs, dur); err != nil {
+			return nil, false, nil, 0, err
+		}
+		startAtMs := cloneInt64Ptr(in.DefaultStartAtMs)
+		endMs := domain.TimeBlockDueAtMs(*startAtMs, dur, in.Timezone)
+		return &endMs, false, startAtMs, dur, nil
+	}
+	if in.DefaultDueAtMs != nil {
+		return in.DefaultDueAtMs, in.DefaultDueAllDay, nil, 0, nil
+	}
+	return nil, dueAllDay, nil, 0, nil
 }
 
 func resolveQuickAddTagIDsTx(tx *sqlite.Tx, s *Store, defaultTagIDs, inlineTagNames []string) ([]string, error) {

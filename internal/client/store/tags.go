@@ -200,7 +200,15 @@ func (s *Store) SetTaskTags(ctx context.Context, taskID string, tagIDs []string)
 	})
 }
 
+type taskTagState struct {
+	updatedAt int64
+	deleted   bool
+}
+
 func setTaskTagsTx(tx *sqlite.Tx, s *Store, taskID string, desired []string) error {
+	if err := ensureActiveTagIDsTx(tx, desired); err != nil {
+		return err
+	}
 	existingRows, err := tx.Query(
 		`SELECT tag_id, updated_at_ms, deleted_at_ms FROM task_tags WHERE task_id = ?`,
 		taskID,
@@ -208,13 +216,9 @@ func setTaskTagsTx(tx *sqlite.Tx, s *Store, taskID string, desired []string) err
 	if err != nil {
 		return err
 	}
-	type assocState struct {
-		updatedAt int64
-		deleted   bool
-	}
-	current := make(map[string]assocState, len(existingRows.Values))
+	current := make(map[string]taskTagState, len(existingRows.Values))
 	for _, r := range existingRows.Values {
-		current[asString(r[0])] = assocState{
+		current[asString(r[0])] = taskTagState{
 			updatedAt: asInt64(r[1]),
 			deleted:   r[2] != nil,
 		}
@@ -247,6 +251,10 @@ func setTaskTagsTx(tx *sqlite.Tx, s *Store, taskID string, desired []string) err
 		}
 	}
 
+	return tombstoneRemovedTaskTagsTx(tx, s, taskID, current, desiredSet)
+}
+
+func tombstoneRemovedTaskTagsTx(tx *sqlite.Tx, s *Store, taskID string, current map[string]taskTagState, desiredSet map[string]bool) error {
 	for tagID, st := range current {
 		if desiredSet[tagID] || st.deleted {
 			continue

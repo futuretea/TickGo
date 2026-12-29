@@ -105,6 +105,9 @@ func (s *Store) CreateTaskWithInput(ctx context.Context, in TaskCreateInput) (do
 	}
 
 	err = s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		if err := ensureActiveListIDTx(tx, task.ListID); err != nil {
+			return err
+		}
 		if err := insertTaskTx(tx, task); err != nil {
 			return err
 		}
@@ -130,6 +133,9 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in TaskUpdateInput) (
 			return err
 		}
 		if err := applyTaskPatch(&task, in); err != nil {
+			return err
+		}
+		if err := ensureActiveListIDTx(tx, task.ListID); err != nil {
 			return err
 		}
 		now := domain.NextMonotonicMs(s.nextTimestampMs(), task.UpdatedAtMs)
@@ -204,45 +210,6 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	})
 }
 
-func softDeleteTaskCascadeTx(tx *sqlite.Tx, s *Store, task domain.Task) ([]string, error) {
-	subRows, err := tx.Query(
-		`SELECT id, task_id, title, done, sort_order, updated_at_ms, updated_by_device, deleted_at_ms, server_seq
-		FROM subtasks WHERE task_id = ? AND deleted_at_ms IS NULL ORDER BY sort_order ASC, id ASC`,
-		task.ID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	deletedSubIDs := make([]string, 0, len(subRows.Values))
-	for _, r := range subRows.Values {
-		sub := scanSubtask(r)
-		if err := softDeleteSubtaskTx(tx, s, sub); err != nil {
-			return nil, err
-		}
-		deletedSubIDs = append(deletedSubIDs, sub.ID)
-	}
-	if err := setTaskTagsTx(tx, s, task.ID, nil); err != nil {
-		return nil, err
-	}
-	now := domain.NextMonotonicMs(s.nextTimestampMs(), task.UpdatedAtMs)
-	task.DeletedAtMs = &now
-	task.UpdatedAtMs = now
-	task.UpdatedByDevice = s.deviceID
-	if _, err := tx.Execute(
-		`UPDATE tasks SET deleted_at_ms = ?, updated_at_ms = ?, updated_by_device = ? WHERE id = ?`,
-		now, task.UpdatedAtMs, task.UpdatedByDevice, task.ID,
-	); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Execute(`DELETE FROM tasks_fts WHERE task_id = ?`, task.ID); err != nil {
-		return nil, err
-	}
-	if err := enqueueOutboxTx(tx, syncproto.EntityTask, task.ID, task.UpdatedAtMs, task.UpdatedByDevice, task.DeletedAtMs, task); err != nil {
-		return nil, err
-	}
-	return deletedSubIDs, nil
-}
-
 func (s *Store) spawnNextOccurrenceTx(tx *sqlite.Tx, completed domain.Task, fallbackTZ string) (*domain.Task, error) {
 	rule, err := domain.ParseRecurrence(completed.RecurrenceRule)
 	if err != nil || rule == nil {
@@ -313,7 +280,11 @@ func (s *Store) spawnNextOccurrenceTx(tx *sqlite.Tx, completed domain.Task, fall
 
 func (s *Store) cloneTaskTagsTx(tx *sqlite.Tx, srcTaskID, dstTaskID string) error {
 	tagRows, err := tx.Query(
-		`SELECT tag_id FROM task_tags WHERE task_id = ? AND deleted_at_ms IS NULL`,
+		`SELECT tt.tag_id
+		FROM task_tags tt
+		JOIN tags g ON g.id = tt.tag_id AND g.deleted_at_ms IS NULL
+		WHERE tt.task_id = ? AND tt.deleted_at_ms IS NULL
+		ORDER BY tt.tag_id ASC`,
 		srcTaskID,
 	)
 	if err != nil || len(tagRows.Values) == 0 {
@@ -547,8 +518,10 @@ func getTaskTx(tx *sqlite.Tx, id string) (domain.Task, error) {
 
 func getTaskWithColsTx(tx *sqlite.Tx, id string, hasTimeBlock bool) (domain.Task, error) {
 	rows, err := tx.Query(
-		`SELECT `+taskSelectColsFor("", hasTimeBlock)+`
-		FROM tasks WHERE id = ? AND deleted_at_ms IS NULL`,
+		`SELECT `+taskSelectColsWithActiveListFor(hasTimeBlock)+`
+		FROM tasks t
+		`+activeListJoinSQL+`
+		WHERE t.id = ? AND t.deleted_at_ms IS NULL`,
 		id,
 	)
 	if err != nil {

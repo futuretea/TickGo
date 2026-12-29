@@ -121,21 +121,21 @@ func detectTimeBlockCols(ctx context.Context, db *sqlite.DB) bool {
 	return hasStart && hasDur
 }
 
-func (s *Store) taskSelectCols(prefix string) string {
-	return taskSelectColsFor(prefix, s.hasTimeBlockCols)
+func taskSelectColsFor(prefix string, hasTimeBlock bool) string {
+	return taskSelectColsWithExpr(prefix, prefix+"list_id", hasTimeBlock)
 }
 
-func taskSelectColsFor(prefix string, hasTimeBlock bool) string {
+func taskSelectColsWithExpr(prefix, listIDExpr string, hasTimeBlock bool) string {
 	tbCols := "NULL, 0"
 	if hasTimeBlock {
 		tbCols = prefix + "start_at_ms, " + prefix + "duration_min"
 	}
 	return fmt.Sprintf(
-		"%sid, %slist_id, %stitle, %snotes, %sstatus, %spriority, "+
+		"%sid, %s, %stitle, %snotes, %sstatus, %spriority, "+
 			"%sdue_at_ms, %sdue_all_day, %sdue_tz, %sremind_at_ms, %srecurrence_rule, "+
 			"%scompleted_at_ms, %ssort_order, %screated_at_ms, "+
 			"%supdated_at_ms, %supdated_by_device, %sdeleted_at_ms, %sserver_seq, %s",
-		prefix, prefix, prefix, prefix, prefix, prefix,
+		prefix, listIDExpr, prefix, prefix, prefix, prefix,
 		prefix, prefix, prefix, prefix, prefix,
 		prefix, prefix, prefix,
 		prefix, prefix, prefix, prefix, tbCols,
@@ -208,10 +208,11 @@ func (s *Store) CreateTask(ctx context.Context, rawTitle string) (domain.Task, e
 // ListTasks returns all non-deleted tasks ordered newest first.
 func (s *Store) ListTasks(ctx context.Context) ([]domain.Task, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT `+s.taskSelectCols("")+`
-		FROM tasks
-		WHERE deleted_at_ms IS NULL
-		ORDER BY created_at_ms DESC, id DESC
+		SELECT `+s.taskSelectColsWithActiveList()+`
+		FROM tasks t
+		`+activeListJoinSQL+`
+		WHERE t.deleted_at_ms IS NULL
+		ORDER BY t.created_at_ms DESC, t.id DESC
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)

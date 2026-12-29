@@ -61,10 +61,11 @@ func (s *Store) ListCompletedTasksSince(ctx context.Context, startMs int64, limi
 		limit = 200
 	}
 	rows, err := s.db.Query(ctx, `
-		SELECT id, list_id, title, priority, due_at_ms, due_all_day, COALESCE(completed_at_ms, updated_at_ms)
-		FROM tasks
-		WHERE deleted_at_ms IS NULL AND status = 'done' AND COALESCE(completed_at_ms, updated_at_ms) >= ?
-		ORDER BY COALESCE(completed_at_ms, updated_at_ms) DESC, id DESC
+		SELECT t.id, l.id, t.title, t.priority, t.due_at_ms, t.due_all_day, COALESCE(t.completed_at_ms, t.updated_at_ms)
+		FROM tasks t
+		`+activeListJoinSQL+`
+		WHERE t.deleted_at_ms IS NULL AND t.status = 'done' AND COALESCE(t.completed_at_ms, t.updated_at_ms) >= ?
+		ORDER BY COALESCE(t.completed_at_ms, t.updated_at_ms) DESC, t.id DESC
 		LIMIT ?
 	`, startMs, limit)
 	if err != nil {
@@ -115,9 +116,10 @@ func (s *Store) ListFocusSessionsWithTitleSince(ctx context.Context, startMs int
 // ListActiveTodoTasks returns non-deleted active todo tasks (excluding done and wont_do).
 func (s *Store) ListActiveTodoTasks(ctx context.Context) ([]domain.Task, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT id, list_id, title, priority, due_at_ms, due_all_day, created_at_ms
-		FROM tasks
-		WHERE deleted_at_ms IS NULL AND status = 'todo'
+		SELECT t.id, l.id, t.title, t.priority, t.due_at_ms, t.due_all_day, t.created_at_ms
+		FROM tasks t
+		`+activeListJoinSQL+`
+		WHERE t.deleted_at_ms IS NULL AND t.status = 'todo'
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("query stalled todo tasks: %w", err)
@@ -147,8 +149,9 @@ func (s *Store) QueryTasks(ctx context.Context, f TaskFilter) ([]TaskView, error
 
 	whereSQL, orderBy, args := buildTaskFilterClause(f, nowMs)
 	query := `
-		SELECT ` + s.taskSelectCols("t.") + `
+		SELECT ` + s.taskSelectColsWithActiveList() + `
 		FROM tasks t
+		` + activeListJoinSQL + `
 		WHERE ` + whereSQL + `
 		ORDER BY ` + orderBy
 
@@ -175,12 +178,13 @@ func buildTaskFilterClause(f TaskFilter, nowMs int64) (whereSQL, orderBy string,
 	conds := []string{"t.deleted_at_ms IS NULL"}
 	conds, args = appendViewCondition(conds, args, f, nowMs)
 	if f.View != domain.ViewList && f.ListID != "" {
-		conds = append(conds, "t.list_id = ?")
+		conds = append(conds, "l.id = ?")
 		args = append(args, f.ListID)
 	}
 	if f.View != domain.ViewTag && f.TagID != "" {
 		conds = append(conds, `EXISTS (
 			SELECT 1 FROM task_tags tt
+			JOIN tags g ON g.id = tt.tag_id AND g.deleted_at_ms IS NULL
 			WHERE tt.task_id = t.id AND tt.tag_id = ? AND tt.deleted_at_ms IS NULL
 		)`)
 		args = append(args, f.TagID)
@@ -205,7 +209,7 @@ func buildTaskFilterClause(f TaskFilter, nowMs int64) (whereSQL, orderBy string,
 func appendViewCondition(conds []string, args []any, f TaskFilter, nowMs int64) ([]string, []any) {
 	switch f.View {
 	case domain.ViewInbox:
-		return append(conds, "t.list_id IS NULL"), args
+		return append(conds, "l.id IS NULL"), args
 	case domain.ViewToday:
 		endToday := domain.EndOfDayMs(nowMs, f.Timezone, 0)
 		return append(conds, "t.due_at_ms IS NOT NULL AND t.due_at_ms <= ?"), append(args, endToday)
@@ -215,10 +219,11 @@ func appendViewCondition(conds []string, args []any, f TaskFilter, nowMs int64) 
 	case domain.ViewCompleted:
 		return append(conds, "t.status IN ('done', 'wont_do')"), args
 	case domain.ViewList:
-		return append(conds, "t.list_id = ?"), append(args, f.ListID)
+		return append(conds, "l.id = ?"), append(args, f.ListID)
 	case domain.ViewTag:
 		return append(conds, `EXISTS (
 			SELECT 1 FROM task_tags tt
+			JOIN tags g ON g.id = tt.tag_id AND g.deleted_at_ms IS NULL
 			WHERE tt.task_id = t.id AND tt.tag_id = ? AND tt.deleted_at_ms IS NULL
 		)`), append(args, f.TagID)
 	default:
@@ -302,13 +307,14 @@ func (s *Store) SidebarCounts(ctx context.Context, nowMs int64, tzName string) (
 	err := s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
 		r, err := tx.Query(`
 			SELECT
-				COALESCE(SUM(CASE WHEN status = 'todo' AND list_id IS NULL THEN 1 ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN status = 'todo' AND due_at_ms IS NOT NULL AND due_at_ms <= ? THEN 1 ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN status = 'todo' AND due_at_ms IS NOT NULL AND due_at_ms <= ? THEN 1 ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN status = 'todo' THEN 1 ELSE 0 END), 0),
-				COALESCE(SUM(CASE WHEN status IN ('done', 'wont_do') THEN 1 ELSE 0 END), 0)
-			FROM tasks
-			WHERE deleted_at_ms IS NULL
+				COALESCE(SUM(CASE WHEN t.status = 'todo' AND l.id IS NULL THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN t.status = 'todo' AND t.due_at_ms IS NOT NULL AND t.due_at_ms <= ? THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN t.status = 'todo' AND t.due_at_ms IS NOT NULL AND t.due_at_ms <= ? THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN t.status = 'todo' THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN t.status IN ('done', 'wont_do') THEN 1 ELSE 0 END), 0)
+			FROM tasks t
+			`+activeListJoinSQL+`
+			WHERE t.deleted_at_ms IS NULL
 		`, endToday, end7)
 		if err != nil {
 			return err
@@ -323,10 +329,11 @@ func (s *Store) SidebarCounts(ctx context.Context, nowMs int64, tzName string) (
 		}
 
 		listRows, err := tx.Query(`
-			SELECT list_id, COUNT(*)
-			FROM tasks
-			WHERE deleted_at_ms IS NULL AND status = 'todo' AND list_id IS NOT NULL
-			GROUP BY list_id
+			SELECT l.id, COUNT(*)
+			FROM tasks t
+			JOIN lists l ON l.id = t.list_id AND l.deleted_at_ms IS NULL
+			WHERE t.deleted_at_ms IS NULL AND t.status = 'todo'
+			GROUP BY l.id
 		`)
 		if err != nil {
 			return err
@@ -339,7 +346,8 @@ func (s *Store) SidebarCounts(ctx context.Context, nowMs int64, tzName string) (
 			SELECT tt.tag_id, COUNT(*)
 			FROM task_tags tt
 			JOIN tasks t ON t.id = tt.task_id
-			WHERE tt.deleted_at_ms IS NULL AND t.deleted_at_ms IS NULL AND t.status = 'todo'
+			JOIN tags g ON g.id = tt.tag_id
+			WHERE tt.deleted_at_ms IS NULL AND t.deleted_at_ms IS NULL AND g.deleted_at_ms IS NULL AND t.status = 'todo'
 			GROUP BY tt.tag_id
 		`)
 		if err != nil {
@@ -374,7 +382,11 @@ func hydrateTaskViewsTx(tx *sqlite.Tx, tasks []domain.Task) ([]TaskView, error) 
 	inClause := strings.Join(placeholders, ",")
 
 	tagRows, err := tx.Query(
-		`SELECT task_id, tag_id FROM task_tags WHERE deleted_at_ms IS NULL AND task_id IN (`+inClause+`) ORDER BY tag_id ASC`,
+		`SELECT tt.task_id, tt.tag_id
+		FROM task_tags tt
+		JOIN tags g ON g.id = tt.tag_id AND g.deleted_at_ms IS NULL
+		WHERE tt.deleted_at_ms IS NULL AND tt.task_id IN (`+inClause+`)
+		ORDER BY tt.tag_id ASC`,
 		args...,
 	)
 	if err != nil {
