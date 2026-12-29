@@ -1,5 +1,6 @@
+import { StrictMode } from "react";
 import { describe, expect, mock, test } from "bun:test";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import type { AppInfo, ExportResult, ImportConflictMode, ImportResult } from "../../generated/mygo";
 import { formatUserError } from "../../lib/errors";
 import {
@@ -261,5 +262,492 @@ describe("DataPortabilityModal export, import, and validation", () => {
       expect(importMock).toHaveBeenCalledWith(payload, "overwrite");
       expect(onImported).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+function makeDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeDeferredFile(name: string, size = 64): { file: File; deferred: Deferred<string> } {
+  const deferred = makeDeferred<string>();
+  const file = { name, size, text: () => deferred.promise } as unknown as File;
+  return { file, deferred };
+}
+
+function emptyExportResult(exportedAtMs = 1700000000000): ExportResult {
+  return {
+    version: 1, exportedAtMs, listsCount: 1, tagsCount: 0,
+    tasksCount: 1, subtasksCount: 0, taskTagsCount: 0, focusCount: 0,
+    json: '{"version":1,"lists":[],"tags":[],"tasks":[],"subtasks":[],"taskTags":[],"focusSessions":[]}',
+  };
+}
+
+function emptyImportResult(mode: ImportConflictMode = "skip"): ImportResult {
+  return {
+    mode, listsImported: 1, listsSkipped: 0, tagsImported: 0, tagsSkipped: 0,
+    tasksImported: 1, tasksSkipped: 0, subtasksImported: 0, subtasksSkipped: 0,
+    taskTagsImported: 0, taskTagsSkipped: 0, focusImported: 0, focusSkipped: 0,
+  };
+}
+
+describe("DataPortabilityModal async races and lifecycle guards", () => {
+  test("enforces latest-wins file reads, clears old preview synchronously, and ignores late stale resolutions or rejections", async () => {
+    const importMock = mock(async (_raw: string, mode: ImportConflictMode) => emptyImportResult(mode));
+    const client: PortabilityClient = {
+      exportData: mock(async () => emptyExportResult()),
+      importData: importMock,
+    };
+
+    const view = render(
+      <StrictMode>
+        <DataPortabilityModal open={true} appInfo={sampleInfo} client={client} onClose={() => {}} onImported={() => {}} />
+      </StrictMode>
+    );
+    const fileInput = view.getByLabelText("选择 JSON 备份文件") as HTMLInputElement;
+
+    // 1) Load an initial valid preview.
+    const initialPayload = JSON.stringify({ version: 1, tasks: [{ id: "old" }] });
+    fireEvent.change(fileInput, { target: { files: [new File([initialPayload], "old.json", { type: "application/json" })] } });
+    await waitFor(() => expect(view.getByText("old.json")).toBeTruthy());
+
+    // 2) Start slow File A: old preview must clear immediately and button shows non-blocking "读取中…" without adding role="status".
+    const slowA = makeDeferredFile("slow-a.json");
+    fireEvent.change(fileInput, { target: { files: [slowA.file] } });
+    expect(view.queryByText("old.json")).toBeNull();
+    expect(view.queryByRole("button", { name: "确认导入" })).toBeNull();
+    expect(view.queryByRole("status")).toBeNull();
+    const pickerBtn = view.getByRole("button", { name: "读取中…" }) as HTMLButtonElement;
+    expect(pickerBtn.disabled).toBe(false);
+
+    // 3) Select fast File B while File A is still pending.
+    const payloadB = JSON.stringify({ version: 1, tasks: [{ id: "b1" }, { id: "b2" }] });
+    const fastB = makeDeferredFile("fast-b.json");
+    fireEvent.change(fileInput, { target: { files: [fastB.file] } });
+    await act(async () => {
+      fastB.deferred.resolve(payloadB);
+      await fastB.deferred.promise;
+    });
+    await waitFor(() => {
+      expect(view.getByText("fast-b.json")).toBeTruthy();
+      expect(view.getByRole("button", { name: "重新选择 JSON 文件" })).toBeTruthy();
+    });
+
+    // 4) Late resolution of slow File A must NOT clobber File B's preview or show an alert.
+    await act(async () => {
+      slowA.deferred.resolve("{corrupt-late-a");
+      await slowA.deferred.promise;
+    });
+    expect(view.getByText("fast-b.json")).toBeTruthy();
+    expect(view.queryByText("slow-a.json")).toBeNull();
+    expect(view.queryByRole("alert")).toBeNull();
+
+    // 5) Start slow File C (which will reject later), then supersede with fast File D.
+    const slowC = makeDeferredFile("slow-c.json");
+    fireEvent.change(fileInput, { target: { files: [slowC.file] } });
+    const payloadD = JSON.stringify({ version: 1, tasks: [{ id: "d1" }] });
+    const fastD = makeDeferredFile("fast-d.json");
+    fireEvent.change(fileInput, { target: { files: [fastD.file] } });
+    await act(async () => {
+      fastD.deferred.resolve(payloadD);
+      await fastD.deferred.promise;
+    });
+    await waitFor(() => expect(view.getByText("fast-d.json")).toBeTruthy());
+
+    await act(async () => {
+      slowC.deferred.reject(new Error("stale disk error"));
+      await slowC.deferred.promise.catch(() => {});
+    });
+    expect(view.getByText("fast-d.json")).toBeTruthy();
+    expect(view.queryByRole("alert")).toBeNull();
+
+    // Confirming imports File D's exact payload.
+    fireEvent.click(view.getByRole("button", { name: "确认导入" }));
+    await waitFor(() => {
+      expect(importMock).toHaveBeenCalledTimes(1);
+      expect(importMock).toHaveBeenCalledWith(payloadD, "skip");
+    });
+  });
+
+  test("clears reading indicator when superseded by an oversized file or when file.text rejects", async () => {
+    const client: PortabilityClient = {
+      exportData: mock(async () => emptyExportResult()),
+      importData: mock(async (_raw: string, mode: ImportConflictMode) => emptyImportResult(mode)),
+    };
+    const view = render(
+      <DataPortabilityModal open={true} appInfo={sampleInfo} client={client} onClose={() => {}} onImported={() => {}} />
+    );
+    const fileInput = view.getByLabelText("选择 JSON 备份文件") as HTMLInputElement;
+
+    const slowA = makeDeferredFile("slow.json");
+    fireEvent.change(fileInput, { target: { files: [slowA.file] } });
+    expect(view.getByRole("button", { name: "读取中…" })).toBeTruthy();
+
+    // Selecting an oversized file immediately cancels the pending read and clears "读取中…".
+    const huge = { name: "huge.json", size: 33 * 1024 * 1024, text: async () => "" } as unknown as File;
+    fireEvent.change(fileInput, { target: { files: [huge] } });
+    expect(view.getByRole("button", { name: "选择 JSON 文件并导入" })).toBeTruthy();
+    expect(view.getByRole("alert").textContent).toContain("超出 32 MB 上限");
+
+    // Late resolution of slowA must not replace the oversized error or open a preview.
+    await act(async () => {
+      slowA.deferred.resolve('{"version":1}');
+      await slowA.deferred.promise;
+    });
+    expect(view.getByRole("alert").textContent).toContain("超出 32 MB 上限");
+    expect(view.queryByRole("button", { name: "确认导入" })).toBeNull();
+
+    // Rejecting file.text() clears "读取中…" and shows a friendly alert.
+    const failing = makeDeferredFile("unreadable.json");
+    fireEvent.change(fileInput, { target: { files: [failing.file] } });
+    expect(view.getByRole("button", { name: "读取中…" })).toBeTruthy();
+    await act(async () => {
+      failing.deferred.reject(new Error("permission denied"));
+      await failing.deferred.promise.catch(() => {});
+    });
+    await waitFor(() => {
+      expect(view.getByRole("button", { name: "选择 JSON 文件并导入" })).toBeTruthy();
+      expect(view.getByRole("alert").textContent).toContain("导入备份失败");
+    });
+  });
+
+  test("keeps dismissal and export responsive during slow file reads and invalidates stale reads across close/reopen", async () => {
+    const exportDeferred = makeDeferred<ExportResult>();
+    const exportMock = mock(() => exportDeferred.promise);
+    const client: PortabilityClient = {
+      exportData: exportMock,
+      importData: mock(async (_raw: string, mode: ImportConflictMode) => emptyImportResult(mode)),
+    };
+    const onClose = mock(() => {});
+    const downloads: Array<{ filename: string; content: string }> = [];
+
+    const view = render(
+      <DataPortabilityModal
+        open={true}
+        appInfo={sampleInfo}
+        client={client}
+        downloadFile={(filename, content) => downloads.push({ filename, content })}
+        onClose={onClose}
+        onImported={() => {}}
+      />
+    );
+    const fileInput = view.getByLabelText("选择 JSON 备份文件") as HTMLInputElement;
+
+    // Slow file read must NOT trap Escape, Close button, or backdrop click.
+    const slowA = makeDeferredFile("hung-icloud.json");
+    fireEvent.change(fileInput, { target: { files: [slowA.file] } });
+    expect(view.getByRole("button", { name: "读取中…" })).toBeTruthy();
+    expect((view.getByRole("button", { name: "关闭本地数据备份" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const scrim = view.getByRole("dialog").parentElement!;
+    fireEvent.click(scrim);
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    // Export remains clickable while reading, cancels the pending read, and ignores late slowA resolution.
+    fireEvent.click(view.getByRole("button", { name: "导出 JSON 备份" }));
+    expect(exportMock).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("button", { name: "读取中…" })).toBeNull();
+    await act(async () => {
+      exportDeferred.resolve(emptyExportResult());
+      await exportDeferred.promise;
+    });
+    await act(async () => {
+      slowA.deferred.resolve('{"version":1}');
+      await slowA.deferred.promise;
+    });
+    expect(view.queryByText("hung-icloud.json")).toBeNull();
+    expect(downloads).toHaveLength(1);
+
+    // Close and reopen while another slow read is pending: late read must not leak into reopened session.
+    const slowB = makeDeferredFile("stale-session.json");
+    fireEvent.change(fileInput, { target: { files: [slowB.file] } });
+    expect(view.getByRole("button", { name: "读取中…" })).toBeTruthy();
+
+    view.rerender(
+      <DataPortabilityModal open={false} appInfo={sampleInfo} client={client} onClose={onClose} onImported={() => {}} />
+    );
+    view.rerender(
+      <DataPortabilityModal open={true} appInfo={sampleInfo} client={client} onClose={onClose} onImported={() => {}} />
+    );
+    expect(view.getByRole("button", { name: "选择 JSON 文件并导入" })).toBeTruthy();
+    await act(async () => {
+      slowB.deferred.resolve('{"version":1,"tasks":[{"id":"leaked"}]}');
+      await slowB.deferred.promise;
+    });
+    expect(view.queryByText("stale-session.json")).toBeNull();
+    expect(view.queryByRole("button", { name: "确认导入" })).toBeNull();
+  });
+
+  test("guards same-tick double submit, prevents same-tick cancel+confirm submission, and preserves preview on export or failed import", async () => {
+    const exportDeferred = makeDeferred<ExportResult>();
+    const importDeferred = makeDeferred<ImportResult>();
+    const exportMock = mock(() => exportDeferred.promise);
+    const importMock = mock(() => importDeferred.promise);
+    const client: PortabilityClient = {
+      exportData: exportMock,
+      importData: importMock,
+    };
+
+    const view = render(
+      <DataPortabilityModal open={true} appInfo={sampleInfo} client={client} downloadFile={() => {}} onClose={() => {}} onImported={() => {}} />
+    );
+    const fileInput = view.getByLabelText("选择 JSON 备份文件") as HTMLInputElement;
+
+    // Load a valid preview first.
+    const payload = JSON.stringify({ version: 1, tasks: [{ id: "keep-me" }] });
+    fireEvent.change(fileInput, { target: { files: [new File([payload], "keep.json", { type: "application/json" })] } });
+    await waitFor(() => expect(view.getByText("keep.json")).toBeTruthy());
+
+    // Same-tick double click on Export (before React flushes disabled={busy}) invokes exportData only once AND preserves preview afterwards.
+    const exportBtn = view.getByRole("button", { name: "导出 JSON 备份" });
+    act(() => {
+      exportBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      exportBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(exportMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      exportDeferred.resolve(emptyExportResult());
+      await exportDeferred.promise;
+    });
+    await waitFor(() => expect(view.getByRole("button", { name: "导出 JSON 备份" })).toBeTruthy());
+    expect(view.getByText("keep.json")).toBeTruthy();
+
+    // Same-tick double click on Confirm Import (before React flushes disabled={busy}) invokes importData only once; rejection preserves preview draft.
+    const confirmBtn = view.getByRole("button", { name: "确认导入" });
+    act(() => {
+      confirmBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      confirmBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(importMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      importDeferred.reject(new Error("invalid backup snapshot: bad task"));
+      await importDeferred.promise.catch(() => {});
+    });
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("备份文件格式无效或已损坏"));
+    expect(view.getByText("keep.json")).toBeTruthy();
+
+    // Same-tick Cancel + Confirm (before React unmounts preview card) must NOT submit the cancelled preview.
+    const cancelBtn = view.getByRole("button", { name: "取消" });
+    const confirmAgainBtn = view.getByRole("button", { name: "确认导入" });
+    act(() => {
+      cancelBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      confirmAgainBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(importMock).toHaveBeenCalledTimes(1);
+
+    // Same-tick new file selection + Confirm on previous preview card must NOT submit the stale file.
+    fireEvent.change(fileInput, { target: { files: [new File([payload], "prev.json", { type: "application/json" })] } });
+    await waitFor(() => expect(view.getByText("prev.json")).toBeTruthy());
+    const staleConfirmBtn = view.getByRole("button", { name: "确认导入" });
+    const nextSlow = makeDeferredFile("next-slow.json");
+    act(() => {
+      Object.defineProperty(fileInput, "files", { value: [nextSlow.file], configurable: true });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      staleConfirmBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(importMock).toHaveBeenCalledTimes(1);
+    expect(view.getByRole("button", { name: "读取中…" })).toBeTruthy();
+    await act(async () => {
+      nextSlow.deferred.resolve(JSON.stringify({ version: 1, tasks: [{ id: "next" }] }));
+      await nextSlow.deferred.promise;
+    });
+    await waitFor(() => expect(view.getByText("next-slow.json")).toBeTruthy());
+  });
+
+  test("does not leak notices/downloads or deadlock busy across programmatic open toggles and unmount", async () => {
+    const firstExport = makeDeferred<ExportResult>();
+    const secondExport = makeDeferred<ExportResult>();
+    let exportCalls = 0;
+    const exportMock = mock(() => {
+      exportCalls += 1;
+      return exportCalls === 1 ? firstExport.promise : secondExport.promise;
+    });
+    const firstImport = makeDeferred<ImportResult>();
+    const importMock = mock(() => firstImport.promise);
+    const client: PortabilityClient = {
+      exportData: exportMock,
+      importData: importMock,
+    };
+    const downloads: Array<{ filename: string; content: string }> = [];
+    const onImported = mock(() => {});
+
+    const view = render(
+      <StrictMode>
+        <DataPortabilityModal
+          open={true}
+          appInfo={sampleInfo}
+          client={client}
+          downloadFile={(filename, content) => downloads.push({ filename, content })}
+          onClose={() => {}}
+          onImported={onImported}
+        />
+      </StrictMode>
+    );
+
+    // 1) Start export, programmatically close & reopen while in flight.
+    fireEvent.click(view.getByRole("button", { name: "导出 JSON 备份" }));
+    expect(exportMock).toHaveBeenCalledTimes(1);
+    view.rerender(
+      <StrictMode>
+        <DataPortabilityModal
+          open={false}
+          appInfo={sampleInfo}
+          client={client}
+          downloadFile={(filename, content) => downloads.push({ filename, content })}
+          onClose={() => {}}
+          onImported={onImported}
+        />
+      </StrictMode>
+    );
+    view.rerender(
+      <StrictMode>
+        <DataPortabilityModal
+          open={true}
+          appInfo={sampleInfo}
+          client={client}
+          downloadFile={(filename, content) => downloads.push({ filename, content })}
+          onClose={() => {}}
+          onImported={onImported}
+        />
+      </StrictMode>
+    );
+
+    // Reopened modal remains locked while old export is still running (no concurrent export).
+    expect(view.getByRole("button", { name: "导出中…" })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "导出中…" }));
+    expect(exportMock).toHaveBeenCalledTimes(1);
+
+    // When old export settles: no download/notice leak into new session, AND busy unlocks cleanly!
+    await act(async () => {
+      firstExport.resolve(emptyExportResult());
+      await firstExport.promise;
+    });
+    expect(downloads).toHaveLength(0);
+    expect(view.queryByRole("status")).toBeNull();
+    await waitFor(() => expect(view.getByRole("button", { name: "导出 JSON 备份" })).toBeTruthy());
+
+    // 2) Start import, programmatically close & reopen while in flight.
+    const fileInput = view.getByLabelText("选择 JSON 备份文件") as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [new File(['{"version":1}'], "imp.json", { type: "application/json" })] } });
+    await waitFor(() => expect(view.getByRole("button", { name: "确认导入" })).toBeTruthy());
+    fireEvent.click(view.getByRole("button", { name: "确认导入" }));
+    expect(importMock).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <StrictMode>
+        <DataPortabilityModal
+          open={false}
+          appInfo={sampleInfo}
+          client={client}
+          downloadFile={(filename, content) => downloads.push({ filename, content })}
+          onClose={() => {}}
+          onImported={onImported}
+        />
+      </StrictMode>
+    );
+    view.rerender(
+      <StrictMode>
+        <DataPortabilityModal
+          open={true}
+          appInfo={sampleInfo}
+          client={client}
+          downloadFile={(filename, content) => downloads.push({ filename, content })}
+          onClose={() => {}}
+          onImported={onImported}
+        />
+      </StrictMode>
+    );
+
+    // Committed import still notifies mounted parent via onImported, does NOT leak stale notice, and unlocks busy!
+    await act(async () => {
+      firstImport.resolve(emptyImportResult("skip"));
+      await firstImport.promise;
+    });
+    expect(onImported).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("status")).toBeNull();
+    await waitFor(() => expect(view.getByRole("button", { name: "导出 JSON 备份" })).toBeTruthy());
+
+    // 3) Unmount mid-export: settling must NOT invoke downloadFile.
+    fireEvent.click(view.getByRole("button", { name: "导出 JSON 备份" }));
+    expect(exportMock).toHaveBeenCalledTimes(2);
+    view.unmount();
+    await act(async () => {
+      secondExport.resolve(emptyExportResult());
+      await secondExport.promise;
+    });
+    expect(downloads).toHaveLength(0);
+
+    // 4) Unmount mid-import: settling must NOT invoke onImported on an unmounted component.
+    const unmountImport = makeDeferred<ImportResult>();
+    const onImportedUnmount = mock(() => {});
+    const unmountView = render(
+      <DataPortabilityModal
+        open={true}
+        appInfo={sampleInfo}
+        client={{ exportData: mock(async () => emptyExportResult()), importData: mock(() => unmountImport.promise) }}
+        onClose={() => {}}
+        onImported={onImportedUnmount}
+      />
+    );
+    const input2 = unmountView.getByLabelText("选择 JSON 备份文件") as HTMLInputElement;
+    fireEvent.change(input2, { target: { files: [new File(['{"version":1}'], "u.json", { type: "application/json" })] } });
+    await waitFor(() => expect(unmountView.getByRole("button", { name: "确认导入" })).toBeTruthy());
+    fireEvent.click(unmountView.getByRole("button", { name: "确认导入" }));
+    unmountView.unmount();
+    await act(async () => {
+      unmountImport.resolve(emptyImportResult("skip"));
+      await unmountImport.promise;
+    });
+    expect(onImportedUnmount).toHaveBeenCalledTimes(0);
+
+    // 5) Rejected export after programmatic close/reopen must NOT leak stale alert and must still unlock busy.
+    const failingExport = makeDeferred<ExportResult>();
+    const retryView = render(
+      <DataPortabilityModal
+        open={true}
+        appInfo={sampleInfo}
+        client={{ exportData: mock(() => failingExport.promise), importData: mock(async () => emptyImportResult()) }}
+        onClose={() => {}}
+        onImported={() => {}}
+      />
+    );
+    fireEvent.click(retryView.getByRole("button", { name: "导出 JSON 备份" }));
+    retryView.rerender(
+      <DataPortabilityModal
+        open={false}
+        appInfo={sampleInfo}
+        client={{ exportData: mock(() => failingExport.promise), importData: mock(async () => emptyImportResult()) }}
+        onClose={() => {}}
+        onImported={() => {}}
+      />
+    );
+    retryView.rerender(
+      <DataPortabilityModal
+        open={true}
+        appInfo={sampleInfo}
+        client={{ exportData: mock(() => failingExport.promise), importData: mock(async () => emptyImportResult()) }}
+        onClose={() => {}}
+        onImported={() => {}}
+      />
+    );
+    await act(async () => {
+      failingExport.reject(new Error("old session failed"));
+      await failingExport.promise.catch(() => {});
+    });
+    expect(retryView.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(retryView.getByRole("button", { name: "导出 JSON 备份" })).toBeTruthy());
   });
 });

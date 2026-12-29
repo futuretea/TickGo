@@ -1,66 +1,20 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
-import {
-  AppService,
-  type AppInfo,
-  type ExportResult,
-  type ImportConflictMode,
-  type ImportResult,
-} from "../../generated/mygo";
+import { useId, useRef, type ChangeEvent } from "react";
+import { AppService, type AppInfo, type ImportConflictMode } from "../../generated/mygo";
 import { ArchiveBoxIcon, CloseIcon } from "../../components/Icons";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { formatSyncTimestamp } from "../../lib/date";
-import { formatUserError } from "../../lib/errors";
+import {
+  usePortabilityController,
+  type PendingImportPreview,
+  type PortabilityClient,
+} from "./usePortabilityController";
 
-const MAX_IMPORT_FILE_BYTES = 32 * 1024 * 1024;
-const SUPPORTED_BACKUP_VERSION = 1;
-
-interface PendingImportPreview {
-  filename: string;
-  raw: string;
-  exportedAtMs?: number;
-  listsCount: number;
-  tagsCount: number;
-  tasksCount: number;
-  subtasksCount: number;
-  focusCount: number;
-}
-
-function arrayFieldLength(obj: Record<string, unknown>, key: string): number {
-  const val = obj[key];
-  return Array.isArray(val) ? val.length : 0;
-}
-
-export function parseBackupPreview(raw: string, filename: string): PendingImportPreview {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error("invalid backup snapshot: decode JSON");
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("invalid backup snapshot: root must be a JSON object");
-  }
-  const obj = parsed as Record<string, unknown>;
-  if (obj.version !== SUPPORTED_BACKUP_VERSION) {
-    throw new Error(`unsupported snapshot version ${String(obj.version ?? "unknown")}`);
-  }
-  const exportedAtMs = typeof obj.exportedAtMs === "number" && obj.exportedAtMs > 0 ? obj.exportedAtMs : undefined;
-  return {
-    filename,
-    raw,
-    exportedAtMs,
-    listsCount: arrayFieldLength(obj, "lists"),
-    tagsCount: arrayFieldLength(obj, "tags"),
-    tasksCount: arrayFieldLength(obj, "tasks"),
-    subtasksCount: arrayFieldLength(obj, "subtasks"),
-    focusCount: arrayFieldLength(obj, "focusSessions"),
-  };
-}
-
-export interface PortabilityClient {
-  exportData: () => Promise<ExportResult>;
-  importData: (rawJSON: string, mode: ImportConflictMode) => Promise<ImportResult>;
-}
+export {
+  buildBackupFilename,
+  formatImportSummary,
+  parseBackupPreview,
+  type PortabilityClient,
+} from "./usePortabilityController";
 
 interface DataPortabilityModalProps {
   open: boolean;
@@ -69,12 +23,6 @@ interface DataPortabilityModalProps {
   downloadFile?: (filename: string, content: string) => void;
   onClose: () => void;
   onImported: (summary: string) => void;
-}
-
-export function buildBackupFilename(exportedAtMs: number): string {
-  const d = new Date(exportedAtMs);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `tickgo-backup-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.json`;
 }
 
 function triggerJsonDownload(filename: string, content: string): void {
@@ -88,31 +36,6 @@ function triggerJsonDownload(filename: string, content: string): void {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-export function formatImportSummary(res: ImportResult): string {
-  const imported =
-    res.listsImported +
-    res.tagsImported +
-    res.tasksImported +
-    res.subtasksImported +
-    res.taskTagsImported +
-    res.focusImported;
-  const skipped =
-    res.listsSkipped +
-    res.tagsSkipped +
-    res.tasksSkipped +
-    res.subtasksSkipped +
-    res.taskTagsSkipped +
-    res.focusSkipped;
-  if (imported === 0) {
-    return `导入完成：未新增记录（已跳过 ${skipped} 条已存在条目）`;
-  }
-  return `导入完成：任务 ${res.tasksImported} 条、清单 ${res.listsImported} 个、标签 ${res.tagsImported} 个、子任务 ${res.subtasksImported} 条、专注 ${res.focusImported} 条（跳过 ${skipped} 条）`;
-}
-
-function formatExportSummary(res: ExportResult, filename: string): string {
-  return `已导出 ${filename}（清单 ${res.listsCount}、标签 ${res.tagsCount}、任务 ${res.tasksCount}、子任务 ${res.subtasksCount}、专注 ${res.focusCount}）`;
 }
 
 function ModalHeader({ titleId, busy, onClose }: { titleId: string; busy: boolean; onClose: () => void }) {
@@ -296,6 +219,7 @@ function ImportSection({
   mode,
   busy,
   importing,
+  readingFile,
   pendingImport,
   importNotice,
   fileInputRef,
@@ -307,6 +231,7 @@ function ImportSection({
   mode: ImportConflictMode;
   busy: boolean;
   importing: boolean;
+  readingFile: boolean;
   pendingImport: PendingImportPreview | null;
   importNotice: string | null;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
@@ -338,7 +263,7 @@ function ImportSection({
         onClick={() => fileInputRef.current?.click()}
         className="tg-btn-secondary min-h-10 w-full rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
       >
-        {importing ? "导入中…" : pendingImport ? "重新选择 JSON 文件" : "选择 JSON 文件并导入"}
+        {importing ? "导入中…" : readingFile ? "读取中…" : pendingImport ? "重新选择 JSON 文件" : "选择 JSON 文件并导入"}
       </button>
       {pendingImport && (
         <PendingImportPreviewCard
@@ -357,95 +282,6 @@ function ImportSection({
       )}
     </section>
   );
-}
-
-async function readAndPreviewBackupFile(file: File): Promise<{ preview?: PendingImportPreview; error?: string }> {
-  if (file.size > MAX_IMPORT_FILE_BYTES) {
-    return { error: "导入失败：备份文件超出 32 MB 上限。" };
-  }
-  try {
-    const text = await file.text();
-    return { preview: parseBackupPreview(text, file.name) };
-  } catch (parseErr) {
-    return { error: formatUserError("导入备份失败", parseErr) };
-  }
-}
-
-function usePortabilityController(
-  open: boolean,
-  client: PortabilityClient,
-  downloadFile: (filename: string, content: string) => void,
-  onImported: (summary: string) => void
-) {
-  const [mode, setMode] = useState<ImportConflictMode>("skip");
-  const [busyAction, setBusyAction] = useState<"export" | "import" | null>(null);
-  const [pendingImport, setPendingImport] = useState<PendingImportPreview | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [exportNotice, setExportNotice] = useState<string | null>(null);
-  const [importNotice, setImportNotice] = useState<string | null>(null);
-  const busy = busyAction !== null;
-
-  useEffect(() => {
-    if (!open) return;
-    setErr(null);
-    setExportNotice(null);
-    setImportNotice(null);
-    setPendingImport(null);
-    setMode("skip");
-  }, [open]);
-
-  const handleExport = async () => {
-    if (busy) return;
-    setBusyAction("export");
-    setErr(null);
-    setExportNotice(null);
-    try {
-      const res = await client.exportData();
-      const filename = buildBackupFilename(res.exportedAtMs);
-      downloadFile(filename, res.json);
-      setExportNotice(formatExportSummary(res, filename));
-    } catch (e) {
-      setErr(formatUserError("导出备份失败", e));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file || busy) return;
-    setErr(null);
-    setImportNotice(null);
-    const outcome = await readAndPreviewBackupFile(file);
-    setPendingImport(outcome.preview ?? null);
-    if (outcome.error) setErr(outcome.error);
-  };
-
-  const handleConfirmImport = async () => {
-    if (!pendingImport || busy) return;
-    setBusyAction("import");
-    setErr(null);
-    setImportNotice(null);
-    try {
-      const res = await client.importData(pendingImport.raw, mode);
-      const summary = formatImportSummary(res);
-      setPendingImport(null);
-      setImportNotice(summary);
-      onImported(summary);
-    } catch (e) {
-      setErr(formatUserError("导入备份失败", e));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  return {
-    mode, setMode, busy, busyAction, pendingImport,
-    clearPendingImport: () => setPendingImport(null),
-    err, exportNotice, importNotice,
-    handleExport, handleFileSelected, handleConfirmImport,
-  };
 }
 
 export function DataPortabilityModal({
@@ -494,6 +330,7 @@ export function DataPortabilityModal({
             mode={c.mode}
             busy={c.busy}
             importing={c.busyAction === "import"}
+            readingFile={c.readingFile}
             pendingImport={c.pendingImport}
             importNotice={c.importNotice}
             fileInputRef={fileInputRef}
