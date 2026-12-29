@@ -160,7 +160,7 @@ describe("DataPortabilityModal export, import, and validation", () => {
     fireEvent.change(fileInput, { target: { files: [hugeFile] } });
     await waitFor(() => {
       expect(view.getByRole("alert").textContent).toContain("超出 32 MB 上限");
-      expect(view.queryByRole("status")).toBeNull();
+      expect(view.queryByRole("status") === null).toBe(true);
     });
 
     // Hidden file input is excluded from keyboard Tab order.
