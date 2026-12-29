@@ -227,19 +227,27 @@ func appendViewCondition(conds []string, args []any, f TaskFilter, nowMs int64) 
 }
 
 func appendSearchCondition(conds []string, args []any, rawQuery string) ([]string, []any) {
-	q := strings.TrimSpace(rawQuery)
-	if q == "" {
+	tokens := strings.Fields(rawQuery)
+	if len(tokens) == 0 {
 		return conds, args
 	}
-	likePattern := "%" + escapeLike(q) + "%"
-	if ftsQuery := buildFTSPrefixQuery(q); ftsQuery != "" {
+
+	likeParts := make([]string, 0, len(tokens))
+	likeArgs := make([]any, 0, len(tokens)*2)
+	for _, tok := range tokens {
+		pat := "%" + escapeLike(tok) + "%"
+		likeParts = append(likeParts, `(t.title LIKE ? ESCAPE '\' OR t.notes LIKE ? ESCAPE '\')`)
+		likeArgs = append(likeArgs, pat, pat)
+	}
+	likeClause := strings.Join(likeParts, " AND ")
+
+	if ftsQuery := buildFTSPrefixQuery(tokens); ftsQuery != "" {
 		return append(conds, `(
 			t.id IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?)
-			OR t.title LIKE ? ESCAPE '\'
-			OR t.notes LIKE ? ESCAPE '\'
-		)`), append(args, ftsQuery, likePattern, likePattern)
+			OR (`+likeClause+`)
+		)`), append(append(args, ftsQuery), likeArgs...)
 	}
-	return append(conds, `(t.title LIKE ? ESCAPE '\' OR t.notes LIKE ? ESCAPE '\')`), append(args, likePattern, likePattern)
+	return append(conds, `(`+likeClause+`)`), append(args, likeArgs...)
 }
 
 // GetTaskDetail returns a single task with its tags and ordered subtasks.
@@ -403,19 +411,29 @@ func escapeLike(s string) string {
 	return s
 }
 
-func buildFTSPrefixQuery(raw string) string {
-	tokens := strings.Fields(raw)
+func buildFTSPrefixQuery(tokens []string) string {
+	if len(tokens) == 0 {
+		return ""
+	}
 	parts := make([]string, 0, len(tokens))
 	for _, tok := range tokens {
-		cleaned := strings.Map(func(r rune) rune {
-			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
-				return r
-			}
-			return -1
-		}, tok)
-		if cleaned != "" {
-			parts = append(parts, `"`+cleaned+`"*`)
+		if !isASCIIAlnumToken(tok) {
+			return ""
 		}
+		parts = append(parts, `"`+tok+`"*`)
 	}
 	return strings.Join(parts, " AND ")
+}
+
+func isASCIIAlnumToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
 }

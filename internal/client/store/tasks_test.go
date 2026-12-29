@@ -350,3 +350,102 @@ func TestWontDoTerminalLifecycleQueriesCountsAndArchiveOrder(t *testing.T) {
 		t.Fatalf("unexpected SidebarCounts after restore: %+v", countsAfter)
 	}
 }
+
+func TestQueryTasksSearchAccuracy(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer st.Close()
+
+	create := func(title, notes string) string {
+		t.Helper()
+		task, cErr := st.CreateTaskWithInput(ctx, TaskCreateInput{
+			Title: title,
+			Notes: notes,
+		})
+		if cErr != nil {
+			t.Fatalf("create %q failed: %v", title, cErr)
+		}
+		return task.ID
+	}
+
+	tMixDirect := create("修复后端 API 限流", "紧急排查")
+	tMixCross := create("修复登录问题", "后端 API 返回 500")
+	tAPIOnly := create("Write API docs", "REST endpoints")
+	tFixUIOnly := create("修复 UI 样式", "移动端按钮对齐")
+	tCpp := create("Prepare C++ benchmark report", "Include latency P99 numbers")
+	tCallDentist := create("Call dentist", "Confirm P99 insurance code")
+	tCLang := create("C language notes", "pointers and structs")
+	tUnderscore := create("Fix foo_bar parser", "edge case")
+	tSpacedFoo := create("Fix foo bar parser", "fooXbar variant")
+	tWildcard := create("Reach 100% test pass", `path C:\work\v1.2 and 项目-1`)
+	tWildcardDistractor := create("Reach 1000 items", "项目 2 v1X2")
+	tMilk := create("去超市买牛奶", "全脂与燕麦")
+	tMilkPartial := create("去超市买面包", "")
+	tCafe := create("Visit café downtown", "NOT urgent OR deferred AND calm")
+
+	cases := []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{name: "mixed_cjk_ascii", query: "修复 API", want: []string{tMixDirect, tMixCross}},
+		{name: "mixed_cjk_ascii_lowercase", query: "修复 api", want: []string{tMixDirect, tMixCross}},
+		{name: "mixed_cjk_ascii_fullwidth_space", query: "修复\u3000API", want: []string{tMixDirect, tMixCross}},
+		{name: "mixed_cjk_ascii_no_false_positive_api_only", query: "修复 API 限流", want: []string{tMixDirect}},
+		{name: "punctuation_cpp_no_c_prefix_leak", query: "C++", want: []string{tCpp}},
+		{name: "punctuation_cpp_case_insensitive", query: "c++", want: []string{tCpp}},
+		{name: "punctuation_and_notes_cross_column", query: "C++ P99", want: []string{tCpp}},
+		{name: "underscore_literal_no_space_or_wildcard_leak", query: "foo_bar", want: []string{tUnderscore}},
+		{name: "like_percent_literal", query: "100%", want: []string{tWildcard}},
+		{name: "like_backslash_and_dot_literal", query: `C:\work\v1.2`, want: []string{tWildcard}},
+		{name: "dot_version_literal", query: "v1.2", want: []string{tWildcard}},
+		{name: "hyphen_cjk_literal", query: "项目-1", want: []string{tWildcard}},
+		{name: "cjk_multi_token_non_adjacent", query: "去超市 牛奶", want: []string{tMilk}},
+		{name: "cjk_single_token", query: "牛奶", want: []string{tMilk}},
+		{name: "ascii_multi_token_cross_column", query: "bench P99", want: []string{tCpp}},
+		{name: "ascii_midword_multi_token_cross_column", query: "mark P99", want: []string{tCpp}},
+		{name: "ascii_fts_diacritic_folding", query: "cafe", want: []string{tCafe}},
+		{name: "fts_reserved_keywords_quoted", query: "NOT OR AND", want: []string{tCafe}},
+	}
+
+	// Ensure distractors exist and are referenced so compiler/lint stay happy.
+	_ = tAPIOnly
+	_ = tFixUIOnly
+	_ = tCallDentist
+	_ = tCLang
+	_ = tSpacedFoo
+	_ = tWildcardDistractor
+	_ = tMilkPartial
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, qErr := st.QueryTasks(ctx, TaskFilter{View: domain.ViewAll, SearchQuery: tc.query})
+			if qErr != nil {
+				t.Fatalf("QueryTasks(%q) failed: %v", tc.query, qErr)
+			}
+			gotSet := make(map[string]bool, len(got))
+			gotTitles := make([]string, 0, len(got))
+			for _, item := range got {
+				gotSet[item.ID] = true
+				gotTitles = append(gotTitles, item.Title)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("QueryTasks(%q) returned %d tasks %v, want %d", tc.query, len(got), gotTitles, len(tc.want))
+			}
+			for _, id := range tc.want {
+				if !gotSet[id] {
+					t.Fatalf("QueryTasks(%q) missing expected task %s; got %v", tc.query, id, gotTitles)
+				}
+			}
+		})
+	}
+
+	// Whitespace-only query behaves like empty search (returns all 14 tasks).
+	allRes, err := st.QueryTasks(ctx, TaskFilter{View: domain.ViewAll, SearchQuery: "   \t\u3000  "})
+	if err != nil || len(allRes) != 14 {
+		t.Fatalf("whitespace-only search returned %d tasks (err=%v), want 14", len(allRes), err)
+	}
+}
