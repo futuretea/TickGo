@@ -287,6 +287,10 @@ func (e *Engine) buildConfigView(cfg storedConfig) ConfigView {
 	if e.secrets == nil {
 		return view
 	}
+	_, origin, err := ValidateBaseURL(cfg.BaseURL)
+	if err != nil || cfg.KeyOrigins[cfg.Preset] == "" || cfg.KeyOrigins[cfg.Preset] != origin {
+		return view
+	}
 	val, secErr := e.secrets.Get(presetSecretKey(cfg.Preset))
 	if secErr != nil {
 		if errors.Is(secErr, errors.ErrUnsupported) {
@@ -296,10 +300,7 @@ func (e *Engine) buildConfigView(cfg storedConfig) ConfigView {
 		}
 		return view
 	}
-	_, origin, err := ValidateBaseURL(cfg.BaseURL)
-	if err == nil && cfg.KeyOrigins[cfg.Preset] == origin {
-		view.HasApiKey = strings.TrimSpace(val) != ""
-	}
+	view.HasApiKey = strings.TrimSpace(val) != ""
 	return view
 }
 

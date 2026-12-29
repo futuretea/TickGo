@@ -18,11 +18,12 @@ import (
 )
 
 type memSecrets struct {
-	mu     sync.Mutex
-	vals   map[string]string
-	getErr error
-	setErr error
-	onSet  func()
+	mu       sync.Mutex
+	vals     map[string]string
+	getCalls int
+	getErr   error
+	setErr   error
+	onSet    func()
 }
 
 func newMemSecrets() *memSecrets {
@@ -32,6 +33,7 @@ func newMemSecrets() *memSecrets {
 func (m *memSecrets) Get(key string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.getCalls++
 	if m.getErr != nil {
 		return "", m.getErr
 	}
@@ -232,7 +234,16 @@ func TestAIConfigIsolationWriteOrderAndRedaction(t *testing.T) {
 		t.Fatalf("sync_meta mutated despite Keychain Set failure: %s != %s", afterMeta, beforeMeta)
 	}
 
-	// 6. Keychain Get ErrUnsupported MUST gracefully degrade GetConfig instead of crashing workspace.
+	// 6. Keychain Get ErrUnsupported MUST gracefully degrade GetConfig (with KeychainWarning) when a saved key exists.
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOpenAI,
+		BaseURL: otherSrv.URL + "/v1",
+		Model:   "gpt-4o-mini",
+		APIKey:  secretKey,
+	}); err != nil {
+		t.Fatalf("SaveConfig openai before Keychain degradation check failed: %v", err)
+	}
 	sec.getErr = errors.ErrUnsupported
 	degraded, err := eng.GetConfig(ctx)
 	if err != nil || degraded.HasApiKey || degraded.KeychainWarning == "" {
@@ -834,5 +845,58 @@ func TestDiffViewShowsTimeBlockShiftAndClearWarnings(t *testing.T) {
 		if !strings.Contains(details, "09:30") || !strings.Contains(warnings, "时间块") {
 			t.Fatalf("op[%d] expected time-block clear diff & high-impact warning, details=%q warnings=%q", idx, details, warnings)
 		}
+	}
+}
+
+func TestGetConfigSkipsKeychainReadWithoutSavedKeyOrigin(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sec := newMemSecrets()
+	eng := NewEngine(st, sec, nil)
+
+	// Fresh default Ollama config has no saved KeyOrigin -> must not poke Keychain.
+	view, err := eng.GetConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetConfig default failed: %v", err)
+	}
+	if view.HasApiKey || sec.getCalls != 0 {
+		t.Fatalf("default GetConfig should skip Keychain read: hasApiKey=%v getCalls=%d", view.HasApiKey, sec.getCalls)
+	}
+
+	// Saving an OpenAI key binds KeyOrigin -> GetConfig reads Keychain once and reports HasApiKey=true.
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOpenAI,
+		BaseURL: "https://api.openai.com/v1",
+		Model:   "gpt-4o-mini",
+		APIKey:  "sk-lazy-check",
+	}); err != nil {
+		t.Fatalf("SaveConfig openai failed: %v", err)
+	}
+	sec.getCalls = 0
+	view, err = eng.GetConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetConfig openai failed: %v", err)
+	}
+	if !view.HasApiKey || sec.getCalls != 1 {
+		t.Fatalf("saved-key GetConfig = (hasApiKey=%v, getCalls=%d), want (true, 1)", view.HasApiKey, sec.getCalls)
+	}
+
+	// Switching BaseURL to a different origin unmatches KeyOrigin -> GetConfig skips Keychain read.
+	if _, err := eng.SaveConfig(ctx, SaveConfigInput{
+		Enabled: true,
+		Preset:  PresetOpenAI,
+		BaseURL: "https://proxy.example.com/v1",
+		Model:   "gpt-4o-mini",
+	}); err != nil {
+		t.Fatalf("SaveConfig different origin failed: %v", err)
+	}
+	sec.getCalls = 0
+	view, err = eng.GetConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetConfig mismatched origin failed: %v", err)
+	}
+	if view.HasApiKey || sec.getCalls != 0 {
+		t.Fatalf("mismatched-origin GetConfig should skip Keychain read: hasApiKey=%v getCalls=%d", view.HasApiKey, sec.getCalls)
 	}
 }

@@ -385,3 +385,58 @@ func TestSplitPagePullMinSeqResyncConcurrentRefreshAndTagCollisions(t *testing.T
 		t.Fatalf("expected unsynced local task in outbox to survive full snapshot prune: %v", err)
 	}
 }
+
+type countingSecretStore struct {
+	inner    SecretStore
+	mu       sync.Mutex
+	getCalls int
+}
+
+func (c *countingSecretStore) Get(key string) (string, error) {
+	c.mu.Lock()
+	c.getCalls++
+	c.mu.Unlock()
+	return c.inner.Get(key)
+}
+
+func (c *countingSecretStore) Set(key, value string) error { return c.inner.Set(key, value) }
+func (c *countingSecretStore) Delete(key string) error     { return c.inner.Delete(key) }
+
+func TestLocalOnlyStartupSkipsKeychainRead(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	// Without persisted server_url/user_id, startup must not poke OS Keychain.
+	sec := &countingSecretStore{inner: secrets.NewMemorySecrets()}
+	eng := New(ctx, st, sec, Callbacks{})
+	defer eng.Close()
+	if sec.getCalls != 0 {
+		t.Fatalf("local-only startup Get() calls = %d, want 0", sec.getCalls)
+	}
+	if status := eng.Status(ctx); status.LoggedIn {
+		t.Fatalf("expected LoggedIn=false for local-only store, got %+v", status)
+	}
+
+	// Once server_url and user_id are persisted, startup reads refresh token once to restore session.
+	if err := st.SetMeta(ctx, "server_url", "https://sync.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMeta(ctx, "user_id", "user-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sec.Set(secretRefreshToken, "tok-refresh"); err != nil {
+		t.Fatal(err)
+	}
+	eng2 := New(ctx, st, sec, Callbacks{})
+	defer eng2.Close()
+	if sec.getCalls != 1 {
+		t.Fatalf("logged-in startup Get() calls = %d, want 1", sec.getCalls)
+	}
+	if status := eng2.Status(ctx); !status.LoggedIn {
+		t.Fatalf("expected LoggedIn=true when server_url/user_id/refresh present, got %+v", status)
+	}
+}

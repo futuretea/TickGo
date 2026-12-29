@@ -106,7 +106,10 @@ func (e *Engine) loadPersistedMeta(ctx context.Context) {
 	userEmail, _ := e.store.GetMeta(ctx, "user_email")
 	lastSyncStr, _ := e.store.GetMeta(ctx, "last_sync_at_ms")
 	lastSync, _ := strconv.ParseInt(lastSyncStr, 10, 64)
-	refresh, _ := e.secrets.Get(secretRefreshToken)
+	refresh := ""
+	if serverURL != "" && userID != "" {
+		refresh, _ = e.secrets.Get(secretRefreshToken)
+	}
 
 	e.mu.Lock()
 	e.serverURL = serverURL

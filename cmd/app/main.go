@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -73,13 +74,14 @@ func startRuntime(services *service.Bundle, dataDirOverride string) *mygo.Window
 		log.Fatalf("open local store: %v", err)
 	}
 
-	secretPrefix := ""
-	if dataDirOverride != "" {
-		secretPrefix = localStore.DeviceID()
-	}
-	keychainSecrets := secrets.NewKeychainSecrets(secretPrefix)
-	syncEngine := newSyncEngine(appCtx, localStore, keychainSecrets)
-	aiEngine := ai.NewEngine(localStore, keychainSecrets, nil)
+	credSecrets := newSecretStore(
+		mygo.IsDev(),
+		os.Getenv("TICKGO_MEMORY_SECRETS"),
+		dataDirOverride,
+		localStore.DeviceID(),
+	)
+	syncEngine := newSyncEngine(appCtx, localStore, credSecrets)
+	aiEngine := ai.NewEngine(localStore, credSecrets, nil)
 	shell := platform.NewShell()
 	pomoEngine := pomodoro.NewEngine(
 		pomodoro.DefaultConfig(),
@@ -219,6 +221,24 @@ func registerLifecycleHooks(
 		shell.Close()
 		_ = localStore.Close()
 	})
+}
+
+func newSecretStore(isDev bool, memSecretsEnv, dataDirOverride, deviceID string) secrets.SecretStore {
+	switch strings.TrimSpace(memSecretsEnv) {
+	case "1":
+		return secrets.NewMemorySecrets()
+	case "0":
+		// Explicitly opt into OS Keychain even during local development.
+	default:
+		if isDev {
+			return secrets.NewMemorySecrets()
+		}
+	}
+	secretPrefix := ""
+	if dataDirOverride != "" {
+		secretPrefix = deviceID
+	}
+	return secrets.NewKeychainSecrets(secretPrefix)
 }
 
 func resolveDBPath(overrideDir string) (string, error) {
