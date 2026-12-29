@@ -43,7 +43,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to secure password")
+		s.writeInternalError(w, r, "auth_hash_password", "failed to secure password", err)
 		return
 	}
 	user, err := s.store.CreateUser(r.Context(), email, hash)
@@ -52,7 +52,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to create account")
+		s.writeInternalError(w, r, "auth_create_user", "failed to create account", err)
 		return
 	}
 
@@ -83,7 +83,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to load account")
+		s.writeInternalError(w, r, "auth_login_lookup", "failed to load account", err)
 		return
 	}
 	if !auth.VerifyPassword(req.Password, user.PasswordHash) {
@@ -111,7 +111,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 	newRefresh, err := auth.GenerateOpaqueToken()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to generate refresh token")
+		s.writeInternalError(w, r, "auth_refresh_generate_token", "failed to generate refresh token", err)
 		return
 	}
 	now := time.Now().UTC()
@@ -124,6 +124,12 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		now.Add(auth.RefreshTokenTTL).UnixMilli(),
 	)
 	if errors.Is(err, store.ErrTokenReuse) {
+		s.logger.Warn(
+			"refresh token reuse detected; session family revoked",
+			"user_id", sess.UserID,
+			"device_id", sess.DeviceID,
+			"client_ip", clientIP(r, s.cfg.TrustProxy),
+		)
 		if sess.UserID != "" {
 			s.hub.Disconnect(sess.UserID, sess.DeviceID)
 		}
@@ -135,7 +141,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to rotate session")
+		s.writeInternalError(w, r, "auth_refresh_rotate", "failed to rotate session", err)
 		return
 	}
 
@@ -145,12 +151,12 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to load account")
+		s.writeInternalError(w, r, "auth_refresh_lookup_user", "failed to load account", err)
 		return
 	}
 	access, expMs, err := s.tokens.IssueAccessToken(user.ID, sess.DeviceID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to issue access token")
+		s.writeInternalError(w, r, "auth_refresh_issue_access", "failed to issue access token", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, syncproto.AuthResponse{
@@ -174,7 +180,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if req.RefreshToken != "" {
 		userID, deviceID, err := s.store.RevokeSessionByHash(r.Context(), auth.HashOpaqueToken(req.RefreshToken))
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to revoke session")
+			s.writeInternalError(w, r, "auth_logout_revoke", "failed to revoke session", err)
 			return
 		}
 		if userID != "" {
@@ -187,17 +193,17 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, user store.User, deviceID string, status int) {
 	refreshRaw, err := auth.GenerateOpaqueToken()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to generate refresh token")
+		s.writeInternalError(w, r, "auth_session_generate_token", "failed to generate refresh token", err)
 		return
 	}
 	expRefreshMs := time.Now().UTC().Add(auth.RefreshTokenTTL).UnixMilli()
 	if _, err := s.store.CreateSession(r.Context(), user.ID, deviceID, auth.HashOpaqueToken(refreshRaw), expRefreshMs); err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to create session")
+		s.writeInternalError(w, r, "auth_session_create", "failed to create session", err)
 		return
 	}
 	access, expMs, err := s.tokens.IssueAccessToken(user.ID, deviceID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to issue access token")
+		s.writeInternalError(w, r, "auth_session_issue_access", "failed to issue access token", err)
 		return
 	}
 	writeJSON(w, status, syncproto.AuthResponse{

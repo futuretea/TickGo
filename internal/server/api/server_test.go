@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -568,6 +570,262 @@ func TestDeletedUserRejectedAcrossSyncAndDBErrorsReturn500(t *testing.T) {
 		})
 		if recLoginOK.Code != http.StatusOK {
 			t.Fatalf("valid login status = %d, want 200 (body=%s)", recLoginOK.Code, recLoginOK.Body.String())
+		}
+	})
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *lockedBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func TestStructuredDiagnosticLoggingAndRedaction(t *testing.T) {
+	t.Run("Logs500ErrorsWithoutLeakingSecretsOrRawQuery", func(t *testing.T) {
+		srv, st := newTestServer(t, true)
+		defer srv.Close()
+
+		const secretPassword = "super-secret-password-999"
+		const secretPayloadTitle = "TopSecretTaskPayloadTitleXYZ"
+		const secretQueryToken = "leak-query-secret-42"
+
+		recReg := doJSON(t, srv, http.MethodPost, "/api/v1/auth/register", "", syncproto.AuthCredentialsRequest{
+			Email: "logcheck@example.com", Password: secretPassword, DeviceID: "dev-log-1",
+		})
+		if recReg.Code != http.StatusCreated {
+			t.Fatalf("register status = %d", recReg.Code)
+		}
+		var authResp syncproto.AuthResponse
+		if err := json.Unmarshal(recReg.Body.Bytes(), &authResp); err != nil {
+			t.Fatalf("decode register: %v", err)
+		}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		errSrv, err := New(faultyAuthStore{
+			Store:       st,
+			getEmailErr: errors.New("database is locked"),
+			pushErr:     errors.New("disk I/O error"),
+			pullErr:     errors.New("sqlite busy"),
+		}, Config{
+			Version:          "0.1.0-test",
+			JWTSecret:        testSecret,
+			DisableRateLimit: true,
+			Logger:           logger,
+		})
+		if err != nil {
+			t.Fatalf("api.New errSrv: %v", err)
+		}
+		defer errSrv.Close()
+
+		recLogin := doJSON(t, errSrv, http.MethodPost, "/api/v1/auth/login?token="+secretQueryToken, "", syncproto.AuthCredentialsRequest{
+			Email: "logcheck@example.com", Password: secretPassword, DeviceID: "dev-log-1",
+		})
+		assertAPIErrorStatus(t, recLogin, http.StatusInternalServerError, "INTERNAL")
+
+		recPush := doJSON(t, errSrv, http.MethodPost, "/api/v1/sync/push?token="+secretQueryToken, authResp.AccessToken, syncproto.PushRequest{
+			DeviceID: "dev-log-1",
+			Changes: []syncproto.ChangeRecord{{
+				EntityType:      syncproto.EntityTask,
+				EntityID:        "task-secret-1",
+				UpdatedAtMs:     1000,
+				UpdatedByDevice: "dev-log-1",
+				Payload:         json.RawMessage(`{"id":"task-secret-1","title":"` + secretPayloadTitle + `"}`),
+			}},
+		})
+		assertAPIErrorStatus(t, recPush, http.StatusInternalServerError, "INTERNAL")
+
+		recPull := doJSON(t, errSrv, http.MethodGet, "/api/v1/sync/pull?after_seq=0&token="+secretQueryToken, authResp.AccessToken, nil)
+		assertAPIErrorStatus(t, recPull, http.StatusInternalServerError, "INTERNAL")
+
+		logs := logBuf.String()
+		for _, want := range []string{"level=ERROR", "database is locked", "disk I/O error", "sqlite busy"} {
+			if !strings.Contains(logs, want) {
+				t.Fatalf("expected logs to contain %q, got:\n%s", want, logs)
+			}
+		}
+		for _, forbidden := range []string{secretPassword, authResp.AccessToken, authResp.RefreshToken, secretPayloadTitle, secretQueryToken, "Bearer "} {
+			if strings.Contains(logs, forbidden) {
+				t.Fatalf("logs leaked sensitive value %q:\n%s", forbidden, logs)
+			}
+		}
+	})
+
+	t.Run("LogsTokenReuseWarningWithoutTokenPlaintext", func(t *testing.T) {
+		st, err := store.Open(context.Background(), ":memory:")
+		if err != nil {
+			t.Fatalf("open store: %v", err)
+		}
+		defer st.Close()
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		srv, err := New(st, Config{
+			Version:           "0.1.0-test",
+			AllowRegistration: true,
+			JWTSecret:         testSecret,
+			DisableRateLimit:  true,
+			Logger:            logger,
+		})
+		if err != nil {
+			t.Fatalf("api.New: %v", err)
+		}
+		defer srv.Close()
+
+		recReg := doJSON(t, srv, http.MethodPost, "/api/v1/auth/register", "", syncproto.AuthCredentialsRequest{
+			Email: "reuse@example.com", Password: "password123", DeviceID: "dev-reuse",
+		})
+		var regResp syncproto.AuthResponse
+		_ = json.Unmarshal(recReg.Body.Bytes(), &regResp)
+
+		recRef1 := doJSON(t, srv, http.MethodPost, "/api/v1/auth/refresh", "", syncproto.AuthRefreshRequest{
+			RefreshToken: regResp.RefreshToken, DeviceID: "dev-reuse",
+		})
+		if recRef1.Code != http.StatusOK {
+			t.Fatalf("first refresh status = %d", recRef1.Code)
+		}
+		var ref1Resp syncproto.AuthResponse
+		_ = json.Unmarshal(recRef1.Body.Bytes(), &ref1Resp)
+
+		logBuf.Reset()
+		recReplay := doJSON(t, srv, http.MethodPost, "/api/v1/auth/refresh", "", syncproto.AuthRefreshRequest{
+			RefreshToken: regResp.RefreshToken, DeviceID: "dev-reuse",
+		})
+		assertAPIErrorStatus(t, recReplay, http.StatusUnauthorized, syncproto.CodeUnauthorized)
+
+		logs := logBuf.String()
+		for _, want := range []string{"level=WARN", regResp.User.ID, "dev-reuse", "reuse"} {
+			if !strings.Contains(logs, want) {
+				t.Fatalf("expected token reuse WARN log containing %q, got:\n%s", want, logs)
+			}
+		}
+		for _, forbidden := range []string{regResp.RefreshToken, ref1Resp.RefreshToken, regResp.AccessToken, ref1Resp.AccessToken} {
+			if strings.Contains(logs, forbidden) {
+				t.Fatalf("token reuse log leaked secret %q:\n%s", forbidden, logs)
+			}
+		}
+	})
+
+	t.Run("Healthz200SilentAtInfoAnd503LogsError", func(t *testing.T) {
+		st, err := store.Open(context.Background(), ":memory:")
+		if err != nil {
+			t.Fatalf("open store: %v", err)
+		}
+		defer st.Close()
+
+		var infoBuf bytes.Buffer
+		srv, err := New(st, Config{
+			Version:          "0.1.0-test",
+			JWTSecret:        testSecret,
+			DisableRateLimit: true,
+			Logger:           slog.New(slog.NewTextHandler(&infoBuf, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		})
+		if err != nil {
+			t.Fatalf("api.New: %v", err)
+		}
+		defer srv.Close()
+
+		recOK := doJSON(t, srv, http.MethodGet, "/healthz", "", nil)
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("healthz status = %d, want 200", recOK.Code)
+		}
+		if infoBuf.Len() != 0 {
+			t.Fatalf("expected healthy /healthz to emit no INFO logs, got:\n%s", infoBuf.String())
+		}
+
+		var errBuf bytes.Buffer
+		failSrv, err := New(failingPingStore{Store: st, pingErr: errors.New("ping timeout")}, Config{
+			Version:   "0.1.0-test",
+			JWTSecret: testSecret,
+			Logger:    slog.New(slog.NewTextHandler(&errBuf, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		})
+		if err != nil {
+			t.Fatalf("api.New failing: %v", err)
+		}
+		defer failSrv.Close()
+
+		recFail := doJSON(t, failSrv, http.MethodGet, "/healthz", "", nil)
+		if recFail.Code != http.StatusServiceUnavailable {
+			t.Fatalf("degraded healthz status = %d, want 503", recFail.Code)
+		}
+		if !strings.Contains(errBuf.String(), "level=ERROR") || !strings.Contains(errBuf.String(), "ping timeout") {
+			t.Fatalf("expected degraded /healthz ERROR log with ping timeout, got:\n%s", errBuf.String())
+		}
+	})
+
+	t.Run("RateLimitEmitsSingleWarnAndWSUpgradePassesThroughHijacker", func(t *testing.T) {
+		st, err := store.Open(context.Background(), ":memory:")
+		if err != nil {
+			t.Fatalf("open store: %v", err)
+		}
+		defer st.Close()
+
+		var logBuf lockedBuffer
+		srv, err := New(st, Config{
+			Version:           "0.1.0-test",
+			AllowRegistration: true,
+			JWTSecret:         testSecret,
+			DisableRateLimit:  false,
+			Logger:            slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		})
+		if err != nil {
+			t.Fatalf("api.New: %v", err)
+		}
+		defer srv.Close()
+
+		recReg := doJSON(t, srv, http.MethodPost, "/api/v1/auth/register", "", syncproto.AuthCredentialsRequest{
+			Email: "wslog@example.com", Password: "password123", DeviceID: "dev-ws-1",
+		})
+		if recReg.Code != http.StatusCreated {
+			t.Fatalf("register status = %d", recReg.Code)
+		}
+		var regResp syncproto.AuthResponse
+		_ = json.Unmarshal(recReg.Body.Bytes(), &regResp)
+
+		// Verify real WebSocket upgrade & wakeup works through the logging ResponseWriter wrapper.
+		httpSrv := httptest.NewServer(srv)
+		defer httpSrv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/api/v1/sync/ws"
+		wsConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + regResp.AccessToken}},
+		})
+		if err != nil {
+			t.Fatalf("WS dial through logging wrapper failed: %v", err)
+		}
+		defer wsConn.CloseNow()
+
+		// Exhaust auth rate limiter (burst=12) using zero-Argon2id /auth/logout calls so CPU load cannot refill tokens.
+		for i := 0; i < 12; i++ {
+			_ = doJSON(t, srv, http.MethodPost, "/api/v1/auth/logout", "", syncproto.AuthLogoutRequest{})
+		}
+		logBuf.Reset()
+		rec429 := doJSON(t, srv, http.MethodPost, "/api/v1/auth/logout", "", syncproto.AuthLogoutRequest{})
+		assertAPIErrorStatus(t, rec429, http.StatusTooManyRequests, syncproto.CodeRateLimited)
+		if got := strings.Count(logBuf.String(), "level=WARN"); got != 1 {
+			t.Fatalf("expected exactly 1 WARN log for a single 429 response, got %d:\n%s", got, logBuf.String())
+		}
+		if strings.Contains(logBuf.String(), regResp.AccessToken) {
+			t.Fatalf("logs leaked access token:\n%s", logBuf.String())
 		}
 	})
 }

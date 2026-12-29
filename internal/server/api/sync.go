@@ -50,7 +50,7 @@ func (s *Server) authenticateOrWriteError(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "unauthorized")
 		return auth.Claims{}, false
 	}
-	writeError(w, http.StatusInternalServerError, "INTERNAL", "authentication check failed")
+	s.writeInternalError(w, r, "auth_verify_user", "authentication check failed", err)
 	return auth.Claims{}, false
 }
 
@@ -76,7 +76,7 @@ func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "sync push failed")
+		s.writeInternalError(w, r, "sync_push", "sync push failed", err)
 		return
 	}
 
@@ -119,7 +119,7 @@ func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "pull failed")
+		s.writeInternalError(w, r, "sync_pull", "pull failed", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -133,6 +133,13 @@ func (s *Server) handleSyncWS(w http.ResponseWriter, r *http.Request) {
 
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
+		s.logger.Warn(
+			"websocket accept failed",
+			"user_id", claims.Subject,
+			"device_id", claims.DeviceID,
+			"client_ip", clientIP(r, s.cfg.TrustProxy),
+			"err", err,
+		)
 		return
 	}
 	defer func() { _ = conn.CloseNow() }()

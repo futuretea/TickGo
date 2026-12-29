@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -85,7 +85,7 @@ func TestBootstrapAdminUserIdempotentAndPasswordFile(t *testing.T) {
 	}
 
 	var logBuf bytes.Buffer
-	logger := log.New(&logBuf, "", 0)
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	// Half-configured bootstrap fails fast.
 	if err := ensureBootstrapUser(ctx, st, serveConfig{AdminEmail: "owner@example.com"}, logger); err == nil {
@@ -357,5 +357,27 @@ func TestMissingDBGuardsSameSecondPruningAndEmptySecretFailures(t *testing.T) {
 	defer st.Close()
 	if _, err := resolveJWTSecret(context.Background(), st, serveConfig{JWTSecretFile: emptySecret}); err == nil {
 		t.Fatal("expected empty TICKGO_JWT_SECRET_FILE to fail")
+	}
+}
+
+func TestBuildHTTPServerConfiguresIdleTimeoutAndErrorLog(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	srv := buildHTTPServer("127.0.0.1:8080", http.NotFoundHandler(), logger)
+	if srv.ReadHeaderTimeout != 10*time.Second {
+		t.Fatalf("ReadHeaderTimeout = %v, want 10s", srv.ReadHeaderTimeout)
+	}
+	if srv.IdleTimeout != 60*time.Second {
+		t.Fatalf("IdleTimeout = %v, want 60s", srv.IdleTimeout)
+	}
+	if srv.WriteTimeout != 0 || srv.ReadTimeout != 0 {
+		t.Fatalf("expected zero ReadTimeout/WriteTimeout to keep WebSocket connections alive, got read=%v write=%v", srv.ReadTimeout, srv.WriteTimeout)
+	}
+	if srv.ErrorLog == nil {
+		t.Fatal("expected ErrorLog bridged to slog")
+	}
+	srv.ErrorLog.Print("tls handshake failed")
+	if !strings.Contains(buf.String(), "level=ERROR") || !strings.Contains(buf.String(), "tls handshake failed") {
+		t.Fatalf("expected bridged ErrorLog entry, got %q", buf.String())
 	}
 }

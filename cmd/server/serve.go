@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -32,7 +32,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		return errors.New("database path (--db / TICKGO_DB_PATH) cannot be empty")
 	}
 
-	logger := log.New(stderr, "", log.LstdFlags)
+	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -56,30 +56,44 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		AllowRegistration: cfg.AllowRegistration,
 		TrustProxy:        cfg.TrustProxy,
 		JWTSecret:         jwtSecret,
+		Logger:            logger,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize API server: %w", err)
 	}
 
 	if cfg.AllowRegistration && isWildcardAddr(cfg.Addr) {
-		logger.Printf("WARNING: open registration is enabled while listening on %s; set TICKGO_ALLOW_REGISTRATION=false after creating your account", cfg.Addr)
+		logger.Warn("open registration is enabled while listening on wildcard address; set TICKGO_ALLOW_REGISTRATION=false after creating your account", "addr", cfg.Addr)
 	}
 
 	return serveHTTP(ctx, cfg, handler, logger, stdout)
 }
 
-func serveHTTP(ctx context.Context, cfg serveConfig, handler *api.Server, logger *log.Logger, _ io.Writer) error {
-	httpServer := &http.Server{
-		Addr:              cfg.Addr,
+func buildHTTPServer(addr string, handler http.Handler, logger *slog.Logger) *http.Server {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &http.Server{
+		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
+}
+
+func serveHTTP(ctx context.Context, cfg serveConfig, handler *api.Server, logger *slog.Logger, _ io.Writer) error {
+	httpServer := buildHTTPServer(cfg.Addr, handler, logger)
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Printf(
-			"tickgo-server v%s listening on %s (db=%s, registration=%t, trust_proxy=%t)",
-			version, cfg.Addr, cfg.DBPath, cfg.AllowRegistration, cfg.TrustProxy,
+		logger.Info(
+			"tickgo-server listening",
+			"version", version,
+			"addr", cfg.Addr,
+			"db", cfg.DBPath,
+			"registration", cfg.AllowRegistration,
+			"trust_proxy", cfg.TrustProxy,
 		)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
@@ -91,12 +105,12 @@ func serveHTTP(ctx context.Context, cfg serveConfig, handler *api.Server, logger
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
-		logger.Printf("shutting down tickgo-server...")
+		logger.Info("shutting down tickgo-server")
 		handler.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			logger.Printf("graceful shutdown error: %v", err)
+			logger.Error("graceful shutdown error", "err", err)
 		}
 		return nil
 	}
@@ -119,7 +133,7 @@ func resolveJWTSecret(ctx context.Context, st *store.Store, cfg serveConfig) ([]
 	return st.EnsureJWTSecret(ctx)
 }
 
-func ensureBootstrapUser(ctx context.Context, st *store.Store, cfg serveConfig, logger *log.Logger) error {
+func ensureBootstrapUser(ctx context.Context, st *store.Store, cfg serveConfig, logger *slog.Logger) error {
 	password, err := readSecretValue(cfg.AdminPassword, cfg.AdminPasswordFile, "TICKGO_ADMIN_PASSWORD")
 	if err != nil {
 		return err
@@ -142,7 +156,7 @@ func ensureBootstrapUser(ctx context.Context, st *store.Store, cfg serveConfig, 
 	}
 
 	if _, err := st.GetUserByEmail(ctx, email); err == nil {
-		logger.Printf("bootstrap user %s already exists (unchanged)", email)
+		logger.Info("bootstrap user already exists", "email", email)
 		return nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -154,12 +168,12 @@ func ensureBootstrapUser(ctx context.Context, st *store.Store, cfg serveConfig, 
 	}
 	user, err := st.CreateUser(ctx, email, hash)
 	if errors.Is(err, store.ErrUserExists) {
-		logger.Printf("bootstrap user %s already exists (unchanged)", email)
+		logger.Info("bootstrap user already exists", "email", email)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	logger.Printf("created bootstrap user %s (%s)", user.Email, user.ID)
+	logger.Info("created bootstrap user", "email", user.Email, "user_id", user.ID)
 	return nil
 }

@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -36,12 +38,14 @@ type Config struct {
 	TrustProxy        bool
 	JWTSecret         []byte
 	DisableRateLimit  bool
+	Logger            *slog.Logger
 }
 
 // Server serves the TickGo HTTP and WebSocket sync API.
 type Server struct {
 	store          Store
 	cfg            Config
+	logger         *slog.Logger
 	tokens         *auth.TokenManager
 	hub            *hub.Hub
 	limiter        *auth.RateLimiter
@@ -55,6 +59,10 @@ func New(st Store, cfg Config) (*Server, error) {
 	if cfg.Version == "" {
 		cfg.Version = "0.1.0"
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	tm, err := auth.NewTokenManager(cfg.JWTSecret, nil)
 	if err != nil {
 		return nil, err
@@ -63,6 +71,7 @@ func New(st Store, cfg Config) (*Server, error) {
 	s := &Server{
 		store:          st,
 		cfg:            cfg,
+		logger:         logger,
 		tokens:         tm,
 		hub:            hub.New(),
 		limiter:        auth.NewRateLimiter(20, 12, nil),
@@ -87,9 +96,79 @@ func (s *Server) Close() {
 	s.hub.CloseAll()
 }
 
-// ServeHTTP dispatches incoming requests to the underlying mux.
+// ServeHTTP dispatches incoming requests to the underlying mux with structured request logging.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	start := time.Now()
+	sw := &statusResponseWriter{ResponseWriter: w, status: http.StatusOK}
+	s.mux.ServeHTTP(sw, r)
+	s.logRequest(r, sw.status, time.Since(start))
+}
+
+func (s *Server) logRequest(r *http.Request, status int, dur time.Duration) {
+	path := r.URL.Path
+	level := slog.LevelInfo
+	switch {
+	case path == "/healthz" && status < http.StatusInternalServerError:
+		level = slog.LevelDebug
+	case status >= http.StatusInternalServerError:
+		level = slog.LevelError
+	case status == http.StatusTooManyRequests:
+		level = slog.LevelWarn
+	}
+	s.logger.Log(
+		r.Context(),
+		level,
+		"http request",
+		"method", r.Method,
+		"path", path,
+		"status", status,
+		"duration_ms", dur.Milliseconds(),
+		"client_ip", clientIP(r, s.cfg.TrustProxy),
+	)
+}
+
+type statusResponseWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (w *statusResponseWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.status = code
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusResponseWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *statusResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("response writer does not support hijacking")
+	}
+	conn, brw, err := h.Hijack()
+	if err == nil && !w.wroteHeader {
+		w.status = http.StatusSwitchingProtocols
+		w.wroteHeader = true
+	}
+	return conn, brw, err
+}
+
+func (w *statusResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +180,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	}
 	code := http.StatusOK
 	if err := s.store.Ping(r.Context()); err != nil {
+		s.logger.Error("healthz database ping failed", "path", r.URL.Path, "err", err)
 		resp.Status = "degraded"
 		resp.DB = "error"
 		code = http.StatusServiceUnavailable
@@ -150,6 +230,18 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst 
 		return errors.New("unexpected trailing JSON data")
 	}
 	return nil
+}
+
+func (s *Server) writeInternalError(w http.ResponseWriter, r *http.Request, op, message string, err error) {
+	s.logger.Error(
+		"internal server error",
+		"op", op,
+		"method", r.Method,
+		"path", r.URL.Path,
+		"client_ip", clientIP(r, s.cfg.TrustProxy),
+		"err", err,
+	)
+	writeError(w, http.StatusInternalServerError, "INTERNAL", message)
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
