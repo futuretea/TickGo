@@ -106,5 +106,5 @@ tickgo import --file ./tickgo-backup.json --json
 - **全局标志位置**：`--db`、`--data-dir`、`--dev`、`--init`、`--tz` 必须放在子命令**之前**（如 `tickgo --tz Asia/Shanghai context --json`、`tickgo --dev mcp --read-only`）；放错位置会触发退出码 `2`（`usage_error`）。
 - **状态与字段互斥**：`tasks update` 与批次 `update_task` 不可直接将 `status` 设为 `done`（须改用 `tasks done` 或 `complete_task`）；`notes` 与 `appendNotes` 互斥；时间块 `--duration` / `durationMin` 须在 `15–720` 分钟内。
 - **MCP `stdout` 纯净性**：`tickgo mcp` 使用换行分隔 JSON-RPC 2.0 通信，诊断信息输出至 `stderr`；编写启动包装脚本时不得向 `stdout` 打印额外文本。
-- **macOS 自包含发布包依赖**：发行归档中的 `tickgo` 与 `libSqlitecore.dylib` 须留在同一目录（或显式设置 `MYGO_NATIVE_SQLITECORE`），不要单独软链 `tickgo` 到其他目录。
+- **macOS 发行包与内置 CLI 依赖**：正式版 `.dmg` 已在 `TickGo.app/Contents/Resources/` 内同时打包 `tickgo` 与 `libSqlitecore.dylib`，通过软链（如 App 内一键链接的 `~/.local/bin/tickgo`）调用时会自动 `EvalSymlinks` 解析同目录动态库；独立 `.tar.gz` CLI 归档中的 `tickgo` 与 `libSqlitecore.dylib` 须保持在同一目录（或显式设置 `MYGO_NATIVE_SQLITECORE`）。
 - **退出码速查**：`0` 成功、`1` 运行时错误、`2` 用法/参数/校验错误、`3` 冲突（`undo_conflict` / `file_exists` / `already_undone`）、`4` 目标或数据库不存在（`db_not_found` / `not_found`）。

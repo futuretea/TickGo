@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { ConfigView, List, TaskView } from "../../generated/mygo";
 import { CloseIcon, SparklesIcon } from "../../components/Icons";
 import { SlidingPill } from "../../components/SlidingIndicator";
@@ -13,6 +13,7 @@ import {
 } from "./AIActionTabs";
 import { AIProposalPreview, AIStreamStatusPanel } from "./AIProposalPreview";
 import { AISettingsTab } from "./AISettingsTab";
+import { AgentConnectTab, type AgentIntegrationClient } from "./AgentConnectTab";
 import { RecentBatchesStrip } from "./RecentBatchesStrip";
 import { ReviewTab } from "./ReviewTab";
 import { useAICopilotController, type AIClient, type AITab } from "./useAICopilotController";
@@ -32,6 +33,8 @@ export interface AICopilotModalProps {
   onStartFocus?: (taskId: string, minutes: number) => void | Promise<void>;
   onBusyChange?: (busy: boolean) => void;
   client?: AIClient;
+  integrationClient?: AgentIntegrationClient;
+  copyText?: (text: string) => Promise<void>;
 }
 
 const TABS: Array<{ id: AITab; label: string }> = [
@@ -39,6 +42,7 @@ const TABS: Array<{ id: AITab; label: string }> = [
   { id: "schedule", label: "智能排期" },
   { id: "breakdown", label: "拆解任务" },
   { id: "review", label: "专注复盘" },
+  { id: "agents", label: "外部 Agent" },
   { id: "settings", label: "模型设置" },
 ];
 
@@ -294,10 +298,12 @@ function ActivePanel({
   props,
   ctrl,
   primaryFocusRef,
+  onAgentBusyChange,
 }: {
   props: AICopilotModalProps;
   ctrl: ReturnType<typeof useAICopilotController>;
   primaryFocusRef: RefObject<HTMLElement | null>;
+  onAgentBusyChange: (busy: boolean) => void;
 }) {
   if (ctrl.tab === "settings") {
     return (
@@ -314,11 +320,15 @@ function ActivePanel({
       />
     );
   }
+  if (ctrl.tab === "agents") {
+    return <AgentConnectTab client={props.integrationClient} copyText={props.copyText} onBusyChange={onAgentBusyChange} />;
+  }
   if (!props.config.enabled) {
     return (
       <DisabledOnboarding
         ctaRef={primaryFocusRef as RefObject<HTMLButtonElement | null>}
         onOpenSettings={() => ctrl.setTab("settings")}
+        onOpenAgents={() => ctrl.setTab("agents")}
       />
     );
   }
@@ -334,7 +344,7 @@ function ModalProposalSection({
 }) {
   const prop = ctrl.proposal;
   if (!props.config.enabled || !prop || ctrl.runner.streaming) return null;
-  if (prop.kind !== ctrl.tab || ctrl.tab === "settings" || ctrl.tab === "review") return null;
+  if (prop.kind !== ctrl.tab || ctrl.tab === "settings" || ctrl.tab === "agents" || ctrl.tab === "review") return null;
 
   const isBreakdown = prop.kind === "breakdown";
   const boundTaskId = isBreakdown
@@ -368,13 +378,18 @@ function ModalScrollBody({
   ctrl,
   tabBaseId,
   primaryFocusRef,
+  modalBusy,
+  onAgentBusyChange,
 }: {
   props: AICopilotModalProps;
   ctrl: ReturnType<typeof useAICopilotController>;
   tabBaseId: string;
   primaryFocusRef: RefObject<HTMLElement | null>;
+  modalBusy: boolean;
+  onAgentBusyChange: (busy: boolean) => void;
 }) {
-  const showRecentBatches = (ctrl.tab !== "settings" && props.config.enabled) || Boolean(ctrl.history.undoConflict);
+  const showRecentBatches =
+    (ctrl.tab !== "settings" && ctrl.tab !== "agents" && props.config.enabled) || Boolean(ctrl.history.undoConflict);
   const tabAnimated = useAnimateOnKeyChange(ctrl.tab);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5 sm:px-5 sm:py-4">
@@ -385,16 +400,18 @@ function ModalScrollBody({
         aria-labelledby={`${tabBaseId}-tab-${ctrl.tab}`}
         className={tabAnimated ? "tg-view-enter" : undefined}
       >
-        <ActivePanel props={props} ctrl={ctrl} primaryFocusRef={primaryFocusRef} />
+        <ActivePanel props={props} ctrl={ctrl} primaryFocusRef={primaryFocusRef} onAgentBusyChange={onAgentBusyChange} />
       </div>
-      {ctrl.runner.streaming && ctrl.tab !== "settings" && <AIStreamStatusPanel stream={ctrl.runner.stream} />}
+      {ctrl.runner.streaming && ctrl.tab !== "settings" && ctrl.tab !== "agents" && (
+        <AIStreamStatusPanel stream={ctrl.runner.stream} />
+      )}
       <ModalProposalSection props={props} ctrl={ctrl} />
       {showRecentBatches && (
         <RecentBatchesStrip
           batches={ctrl.history.batches}
           tasks={props.tasks}
           lists={props.lists}
-          busy={ctrl.busy}
+          busy={modalBusy}
           undoConflict={ctrl.history.undoConflict}
           onUndo={(id, force) => void ctrl.mutations.undoBatch(id, force)}
           onDismissConflict={() => ctrl.history.setUndoConflict(null)}
@@ -415,14 +432,20 @@ export function AICopilotModal(props: AICopilotModalProps) {
     onApplied: props.onApplied,
     client: props.client,
   });
+  const [agentBusy, setAgentBusy] = useState(false);
+  const modalBusy = ctrl.busy || agentBusy;
   const titleId = useId();
   const tabBaseId = useId();
   const primaryFocusRef = useRef<HTMLElement | null>(null);
-  const dialogRef = useDialogA11y(props.open, props.onClose, primaryFocusRef, ctrl.busy);
+  const dialogRef = useDialogA11y(props.open, props.onClose, primaryFocusRef, modalBusy);
 
   useEffect(() => {
-    props.onBusyChange?.(props.open && ctrl.busy);
-  }, [props.open, ctrl.busy, props.onBusyChange]);
+    if (!props.open) setAgentBusy(false);
+  }, [props.open]);
+
+  useEffect(() => {
+    props.onBusyChange?.(props.open && modalBusy);
+  }, [props.open, modalBusy, props.onBusyChange]);
 
   if (!props.open) return null;
 
@@ -431,7 +454,7 @@ export function AICopilotModal(props: AICopilotModalProps) {
   return (
     <div
       className="tg-scrim-enter safe-p-modal fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] px-3 backdrop-blur-[2px] sm:px-4"
-      onClick={(e) => { if (e.target === e.currentTarget && !ctrl.busy) props.onClose(); }}
+      onClick={(e) => { if (e.target === e.currentTarget && !modalBusy) props.onClose(); }}
     >
       <div
         ref={dialogRef}
@@ -442,12 +465,12 @@ export function AICopilotModal(props: AICopilotModalProps) {
         className="tg-dialog-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] shadow-[var(--shadow-floating)]"
       >
         <div className="shrink-0 border-b border-[var(--border-subtle)] px-4 pt-4 pb-3 sm:px-5 sm:pt-5">
-          <ModalHeader titleId={titleId} config={props.config} busy={ctrl.busy} onClose={props.onClose} />
+          <ModalHeader titleId={titleId} config={props.config} busy={modalBusy} onClose={props.onClose} />
           <TabBar
             baseId={tabBaseId}
             active={ctrl.tab}
             pendingProposalTab={pendingTab}
-            disabled={ctrl.busy}
+            disabled={modalBusy}
             onChange={(next) => { ctrl.setTab(next); ctrl.clearErr(); }}
           />
           <ModalStatusBanners
@@ -455,12 +478,12 @@ export function AICopilotModal(props: AICopilotModalProps) {
             showSettingsLink={ctrl.errNeedsSettings && ctrl.tab !== "settings"}
             notice={ctrl.notice}
             showGoWorkflow={ctrl.noticeAction === "go_workflow" && ctrl.tab === "settings"}
-            busy={ctrl.busy}
+            busy={modalBusy}
             onOpenSettings={() => { ctrl.setTab("settings"); ctrl.clearErr(); }}
             onGoWorkflow={() => { ctrl.setTab("capture"); ctrl.clearNotice(); }}
           />
         </div>
-        <ModalScrollBody props={props} ctrl={ctrl} tabBaseId={tabBaseId} primaryFocusRef={primaryFocusRef} />
+        <ModalScrollBody props={props} ctrl={ctrl} tabBaseId={tabBaseId} primaryFocusRef={primaryFocusRef} modalBusy={modalBusy} onAgentBusyChange={setAgentBusy} />
       </div>
     </div>
   );

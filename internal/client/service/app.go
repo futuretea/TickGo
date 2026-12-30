@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/futuretea/tickgo/internal/client/store"
@@ -30,10 +31,11 @@ type AppInfo struct {
 
 // AppService is bound to the MyGo WebView for runtime diagnostics, server health checks, and local backup portability.
 type AppService struct {
-	store      *store.Store
-	version    string
-	onMutate   MutationNotifier
-	httpClient *http.Client
+	store         *store.Store
+	version       string
+	onMutate      MutationNotifier
+	httpClient    *http.Client
+	integrationMu sync.Mutex
 }
 
 // NewAppService creates an AppService backed by the local client store.

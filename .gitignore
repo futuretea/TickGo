@@ -3,6 +3,9 @@ node_modules/
 /frontend/dist/
 /build/
 /.mygo/
+/resources/darwin-*/
+/resources/linux-*/
+/resources/windows-*/
 mygo_windows_*.syso
 *.db
 *.db-wal

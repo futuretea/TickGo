@@ -238,9 +238,9 @@ docker compose exec -T tickgo-server tickgo-server backup --dir /data/backups --
 服务端与客户端采用独立标签发版，避免跨工作流并发创建 Release：
 
 - **服务端发布**：推送 `server-v*`（或 `v*`）触发 [.github/workflows/release-server.yml](.github/workflows/release-server.yml)，通过服务端测试后发布 `linux/amd64` + `linux/arm64` 静态二进制与 `SHA256SUMS.txt` 至 GitHub Releases，并推送多架构镜像到 `ghcr.io/futuretea/tickgo-server`。
-- **客户端发布（macOS arm64 + CLI）**：推送 `client-v*` 触发 [.github/workflows/release-client.yml](.github/workflows/release-client.yml)（亦可在 GitHub Actions 手动执行 `workflow_dispatch` 预演构建但不发正式 Release；工作流配置 `make_latest: false` 以避免覆盖服务端 `releases/latest`），在 `macos-latest` 验证全仓测试与绑定零漂移后，发布：
-  - `tickgo-<version>-darwin-arm64.dmg`（macOS 13+ Apple Silicon 桌面客户端）
-  - `tickgo-<version>-darwin-arm64.tar.gz`（自包含 CLI/MCP 归档，内含 `tickgo` 与 `libSqlitecore.dylib`）
+- **客户端发布（macOS arm64 + 内置 CLI）**：推送 `client-v*` 触发 [.github/workflows/release-client.yml](.github/workflows/release-client.yml)（亦可在 GitHub Actions 手动执行 `workflow_dispatch` 预演构建但不发正式 Release；工作流配置 `make_latest: false` 以避免覆盖服务端 `releases/latest`），在 `macos-latest` 验证全仓测试与绑定零漂移后，发布：
+  - `tickgo-<version>-darwin-arm64.dmg`（macOS 13+ Apple Silicon 桌面客户端，**已内置 `tickgo` CLI / MCP 与 Agent Skill**）
+  - `tickgo-<version>-darwin-arm64.tar.gz`（可选独立 CLI/MCP 归档，内含 `tickgo` 与 `libSqlitecore.dylib`，供无 GUI 终端环境单独使用）
   - `SHA256SUMS.txt`
 
 ### macOS 安装说明（未公证构建）
@@ -250,35 +250,22 @@ docker compose exec -T tickgo-server tickgo-server backup --dir /data/backups --
 1. 在「系统设置 → 隐私与安全性」底部点击「仍要打开」；或
 2. 拖入 `/Applications` 后在终端移除隔离属性：`xattr -cr /Applications/TickGo.app`。
 
-### 自包含 CLI 安装说明
+### 接入外部 Agent（CLI / MCP / Skill，开箱即用）
 
-`tickgo-<version>-darwin-arm64.tar.gz` 内包含 `tickgo` 与 `libSqlitecore.dylib` 两个文件，运行时 `tickgo` 会直接从自身所在目录加载动态库。请将两文件**一起解压到同一目录**并将该目录加入 `PATH`（不要只软链单个 `tickgo` 文件到其他目录，或显式设置 `MYGO_NATIVE_SQLITECORE=/path/to/libSqlitecore.dylib`）：
+安装 `.dmg` 并打开 `TickGo.app` 后，**无需额外下载 CLI 压缩包或手动拉取 Skill 文件**：
 
-```bash
-mkdir -p ~/.local/share/tickgo-cli
-tar -xzf tickgo-<version>-darwin-arm64.tar.gz -C ~/.local/share/tickgo-cli
-# 若归档经浏览器下载并触发 macOS Gatekeeper 拦截，可移除解压目录隔离属性：
-# xattr -cr ~/.local/share/tickgo-cli
-export PATH="$HOME/.local/share/tickgo-cli:$PATH"   # 可写入 ~/.zshrc 使其跨会话生效
-tickgo doctor --json
-```
+1. 在侧边栏点击「AI 助手」（`⌘J`）→ 切换到 **「外部 Agent」** 标签（即使未开启内嵌 AI 也可用）。
+2. 按需一键完成接入：
+   - **本机命令行**：点「安装 `tickgo` 命令」，自动将内置的 `TickGo.app/Contents/Resources/tickgo` 软链到 `~/.local/bin/tickgo`（自动复用应用内 `libSqlitecore.dylib`，不覆写已有普通文件）。
+   - **MCP 配置**：选择「读写」或「只读（`--read-only`）」后点「复制 MCP 配置」，直接粘贴到 Claude Desktop / Cursor / Antigravity / Claude Code 的 MCP 配置（已带绝对路径，无需先配 `PATH`）。
+   - **Agent Skill**：一键将内置的 [skills/tickgo/SKILL.md](skills/tickgo/SKILL.md) 与 [skills/tickgo/references/cli-and-mcp.md](skills/tickgo/references/cli-and-mcp.md) 离线安装或更新到 `~/.agents/skills/tickgo`、`~/.claude/skills/tickgo` 或 `~/.gemini/config/skills/tickgo`。
 
-### 配套 Agent Skill（`skills/tickgo`）
-
-仓库内置面向日常使用 `tickgo` CLI / MCP 的 Agent Skill：[skills/tickgo/SKILL.md](skills/tickgo/SKILL.md)（含完整命令、批次 Schema 与 MCP 工具参考 [skills/tickgo/references/cli-and-mcp.md](skills/tickgo/references/cli-and-mcp.md)），规范 Agent 执行「先 `doctor`/`context` 探路、批量排期先 `preview` 确认再 `apply`、撤销冲突先展示再决定是否 `--force`、只读场景用 `mcp --read-only`」工作流。
-
-如需在本地 Claude Code / Codex / Antigravity 等支持 Agent Skills 的客户端启用，可将目录软链或复制到对应全局目录：
-
-```bash
-# 示例：链接到通用 ~/.agents/skills 目录（或 ~/.claude/skills/tickgo）
-mkdir -p ~/.agents/skills
-ln -s "$(pwd)/skills/tickgo" ~/.agents/skills/tickgo
-```
+> 若在无 GUI 环境仅需独立 CLI，仍可下载 `tickgo-<version>-darwin-arm64.tar.gz` 并将 `tickgo` 与 `libSqlitecore.dylib` 解压到同一目录后加入 `PATH`；源码仓库本地开发也可继续通过 `ln -s "$(pwd)/skills/tickgo" ~/.agents/skills/tickgo` 软链关联。
 
 ### 本地打包
 
 ```bash
-# 打包当前桌面平台（macOS 下输出 build/darwin-arm64/TickGo.app 与 build/darwin-arm64/tickgo-<version>-arm64.dmg）
+# 打包当前桌面平台（自动先编译对应平台的内置 CLI：macOS 为 tickgo、Linux/Windows 为 tickgo-cli[.exe]；macOS 输出 build/darwin-arm64/TickGo.app 与 .dmg）
 bun run build
 ```
 

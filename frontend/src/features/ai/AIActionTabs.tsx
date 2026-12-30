@@ -52,9 +52,11 @@ export function ActionButtons({
 export function DisabledOnboarding({
   ctaRef,
   onOpenSettings,
+  onOpenAgents,
 }: {
   ctaRef?: RefObject<HTMLButtonElement | null>;
   onOpenSettings: () => void;
+  onOpenAgents?: () => void;
 }) {
   return (
     <div className="space-y-3 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 text-center">
@@ -63,7 +65,7 @@ export function DisabledOnboarding({
         未开启前不会调用任何本地或云端模型，也不会自动修改你的任务。配置本地 <span translate="no">Ollama</span> 或自有{" "}
         <span translate="no">API Key</span> 后，即可按需生成带预览确认的变更计划。
       </p>
-      <div className="pt-1">
+      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
         <button
           ref={ctaRef}
           type="button"
@@ -72,6 +74,15 @@ export function DisabledOnboarding({
         >
           前往模型设置
         </button>
+        {onOpenAgents && (
+          <button
+            type="button"
+            onClick={onOpenAgents}
+            className="tg-btn-secondary min-h-10 rounded-xl px-4 text-xs font-medium"
+          >
+            接入外部 Agent（CLI / MCP）
+          </button>
+        )}
       </div>
     </div>
   );

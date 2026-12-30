@@ -82,40 +82,56 @@ jobs:
           MYGO_GENERATE="${RUNNER_TEMP}/mygo.ts" "${RUNNER_TEMP}/tickgo-gen"
           diff -u frontend/src/generated/mygo.ts "${RUNNER_TEMP}/mygo.ts"
 
-      - name: Build macOS arm64 desktop DMG and self-contained CLI archive
+      - name: Build macOS arm64 desktop DMG (with bundled CLI) and standalone CLI archive
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          ./node_modules/.bin/mygo build \
-            -platform darwin/arm64 \
-            -version "${VERSION}" \
-            -sign - \
-            -skip-notarize \
-            -o build
+          TICKGO_PLATFORM="darwin/arm64" \
+          TICKGO_VERSION="${VERSION}" \
+          TICKGO_OUT="build" \
+            bash scripts/build-client.sh -sign - -skip-notarize
 
-          PLIST_VER="$(plutil -extract CFBundleShortVersionString raw build/darwin-arm64/TickGo.app/Contents/Info.plist)"
+          APP_DIR="build/darwin-arm64/TickGo.app"
+          PLIST_VER="$(plutil -extract CFBundleShortVersionString raw "${APP_DIR}/Contents/Info.plist")"
           if [[ "${PLIST_VER}" != "${VERSION}" ]]; then
             echo "Info.plist version mismatch: got ${PLIST_VER}, want ${VERSION}" >&2
             exit 1
           fi
 
+          codesign --verify --deep --strict "${APP_DIR}"
+
           DMG_SRC="build/darwin-arm64/tickgo-${VERSION}-arm64.dmg"
-          DYLIB_SRC="build/darwin-arm64/TickGo.app/Contents/Resources/libSqlitecore.dylib"
+          CLI_SRC="${APP_DIR}/Contents/Resources/tickgo"
+          DYLIB_SRC="${APP_DIR}/Contents/Resources/libSqlitecore.dylib"
           test -s "${DMG_SRC}"
+          test -x "${CLI_SRC}"
           test -s "${DYLIB_SRC}"
+
+          # Smoke-test bundled CLI invoked via an external symlink (simulating ~/.local/bin/tickgo)
+          # without MYGO_NATIVE_SQLITECORE or build-host paths.
+          mkdir -p "${RUNNER_TEMP}/symlink-bin"
+          ln -s "$(pwd)/${CLI_SRC}" "${RUNNER_TEMP}/symlink-bin/tickgo"
+          SYMLINK_SMOKE_DB="${RUNNER_TEMP}/release-bundled-symlink-smoke.db"
+          (
+            cd "${RUNNER_TEMP}"
+            unset MYGO_NATIVE_SQLITECORE
+            "${RUNNER_TEMP}/symlink-bin/tickgo" --help >/dev/null
+            DOC="$("${RUNNER_TEMP}/symlink-bin/tickgo" --db "${SYMLINK_SMOKE_DB}" doctor --json)"
+            printf '%s\n' "${DOC}" | grep -Fq '"sqliteDriverReady": true'
+            printf '%s\n' "${DOC}" | grep -Fq "\"version\": \"${VERSION}\""
+            test ! -e "${SYMLINK_SMOKE_DB}"
+          )
 
           mkdir -p dist "${RUNNER_TEMP}/cli-stage" "${RUNNER_TEMP}/cli-unpack"
           cp "${DMG_SRC}" "dist/tickgo-${VERSION}-darwin-arm64.dmg"
 
-          # Release CLI archive uses -trimpath to strip runner paths and ships the verified libSqlitecore.dylib alongside tickgo.
-          go build -trimpath \
-            -ldflags="-s -w -X github.com/futuretea/tickgo/internal/client/cli.Version=${VERSION}" \
-            -o "${RUNNER_TEMP}/cli-stage/tickgo" ./cmd/tickgo
+          # Also publish standalone CLI archive reusing the exact verified binary + dylib from TickGo.app.
+          cp "${CLI_SRC}" "${RUNNER_TEMP}/cli-stage/tickgo"
           cp "${DYLIB_SRC}" "${RUNNER_TEMP}/cli-stage/libSqlitecore.dylib"
           tar -czf "dist/tickgo-${VERSION}-darwin-arm64.tar.gz" -C "${RUNNER_TEMP}/cli-stage" tickgo libSqlitecore.dylib
 
-          # Smoke-test the unpacked archive in a clean working directory without MYGO_NATIVE_SQLITECORE or build-host paths.
+          # Smoke-test the unpacked standalone archive in a clean working directory.
           tar -xzf "dist/tickgo-${VERSION}-darwin-arm64.tar.gz" -C "${RUNNER_TEMP}/cli-unpack"
           SMOKE_DB="${RUNNER_TEMP}/release-cli-smoke.db"
           (

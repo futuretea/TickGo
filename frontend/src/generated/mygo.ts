@@ -113,6 +113,36 @@ export interface ActionOp {
  */
 export type ActionOpKind = "create_list" | "create_task" | "quick_add" | "update_task" | "complete_task" | "add_subtasks" | "set_subtask_done";
 
+/** AgentIntegrationStatus summarizes how external Agents can connect to this local TickGo installation. */
+export interface AgentIntegrationStatus {
+  supported: boolean;
+  os: string;
+  cliAvailable: boolean;
+  /** "bundled" | "dev_build" | "path" | "missing" */
+  cliSource: string;
+  bundledCliPath: string;
+  canInstallLink: boolean;
+  linkPath: string;
+  /** "installed" | "outdated" | "conflict" | "missing" | "unsupported" */
+  linkStatus: string;
+  linkInPath: boolean;
+  pathExportHint?: string;
+  mcpCommand: string;
+  mcpConfigJson: string;
+  mcpReadOnlyJson: string;
+  skills: AgentSkillTarget[];
+}
+
+/** AgentSkillTarget reports one well-known local Agent Skills destination. */
+export interface AgentSkillTarget {
+  id: string;
+  label: string;
+  displayPath: string;
+  path: string;
+  /** "installed" | "outdated" | "symlink" | "conflict" | "missing" */
+  status: string;
+}
+
 /** AppInfo exposes runtime and local database diagnostics to the frontend. */
 export interface AppInfo {
   name: string;
@@ -620,6 +650,8 @@ export interface UndoResult {
 
 /** AppService is bound to the MyGo WebView for runtime diagnostics, server health checks, and local backup portability. */
 export const AppService = {
+  /** AgentIntegration reports local CLI, MCP config, and Agent Skill setup status for external Agents. */
+  agentIntegration: bind<[], AgentIntegrationStatus>("AppService.AgentIntegration", () => []),
   /** CheckServerHealth validates a self-hosted server URL and queries its GET /healthz endpoint. */
   checkServerHealth: bind<[string], HealthResponse>("AppService.CheckServerHealth", (rawURL: string) => [rawURL]),
   /** ExportData returns a portable, credential-free JSON backup of the local workspace. */
@@ -631,6 +663,10 @@ export const AppService = {
   importData: bind<[string, ImportConflictMode], ImportResult>("AppService.ImportData", (rawJSON: string, mode: ImportConflictMode) => [rawJSON, mode]),
   /** Info returns application runtime metadata and local SQLite statistics. */
   info: bind<[], AppInfo>("AppService.Info", () => []),
+  /** InstallAgentSkill installs or updates the bundled TickGo Agent Skill into a whitelisted local skills directory. */
+  installAgentSkill: bind<[string], AgentIntegrationStatus>("AppService.InstallAgentSkill", (targetID: string) => [targetID]),
+  /** InstallCLISymlink links the bundled tickgo CLI into ~/.local/bin/tickgo without overwriting regular files. */
+  installCLISymlink: bind<[], AgentIntegrationStatus>("AppService.InstallCLISymlink", () => []),
 } as const;
 
 /** TaskService exposes task, subtask, tag-assignment, quick-add, and sidebar count operations to the WebView. */

@@ -16,6 +16,7 @@ graph TB
         CmdApp --> ClientStore["internal/client/store"]
         CmdApp --> SharedLeaf["internal/domain & internal/syncproto（零出度叶包）"]
         AppClientPkg --> ClientAnalytics["internal/client/analytics（由 ai / cli / mcp 导入）"]
+        AppClientPkg --> SkillsLeaf["skills（embed.FS 零出度叶包）"]
         AppClientPkg --> ClientStore
         AppClientPkg --> SharedLeaf
         CmdTickgo["cmd/tickgo"] --> CLIPkg["internal/client/cli"]
@@ -85,7 +86,7 @@ graph TB
 | App 内嵌 AI 引擎与安全调用 | `internal/client/ai/*`、`internal/client/service/ai.go` | 多厂商 SDK、白名单同源传输、预览确认与冲突保护撤销 |
 | 快速添加持久化 | `internal/client/store/quickadd.go`（`Store.QuickAddTask` / `quickAddTaskTx`） | 内联语法解析、校验、去重标签与视图上下文继承唯一入口 |
 | AI / CLI 原子批次写、只读投影与撤销账本 | `internal/client/store/{actions*.go,queries.go}`、`internal/client/analytics/*`、`internal/client/cli/dbpath.go` | 7 种非删除动作、回滚试算、原子批次写与跨实体冲突撤销 |
-| 本机 CLI / `stdio` MCP 与跨进程刷新 | `cmd/tickgo/`、`internal/client/cli/`、`internal/client/mcp/`、`cmd/app/watcher.go` | 薄入口 CLI、零依赖 JSON-RPC `stdio` MCP 与 `data_version` 监听 |
+| 本机 CLI / `stdio` MCP 与跨进程刷新 | `cmd/tickgo/`、`internal/client/cli/`、`internal/client/mcp/`、`cmd/app/watcher.go`、`internal/client/service/integration.go`、`skills/embed.go`、`scripts/build-client.sh` | 薄入口 CLI、零依赖 JSON-RPC `stdio` MCP、App 内置打包/一键接入与 `data_version` 监听 |
 | 客户端本地 JSON 快照导出与导入 | `internal/client/store/portability_*.go`、`internal/client/service/app.go`、`internal/client/cli/portability.go`、`frontend/src/features/backup/DataPortabilityModal.tsx` | 零凭据导出、入库前线缆限额校验与非破坏事务合并 |
 | 客户端本地写、时间块与全量快照裁剪 | `internal/client/store/{sync.go,sync_apply.go}` 与各实体写事务 | 原子写业务表/`tasks_fts`/`sync_outbox`、时间块校验与防误删裁剪 |
 | 客户端同步并发与生命周期 | `internal/client/syncer/{syncer.go,http.go,ws.go}`、`cmd/app/main.go` | 固定锁序、令牌轮换顺序、WS 控制帧解耦与前后台重连探活 |
@@ -127,13 +128,14 @@ graph TB
   - `analytics` 仅经 `*store.Store` 公开只读方法聚合工作区快照与复盘统计（零写权限与裸 `*sqlite.Tx`）；`BuildReviewSummary` 支持可选 `listId` 隔离完成任务（经 `ListCompletedTasksInListSince` 在 SQL 层先过滤再 `LIMIT`）、关联专注（`FocusSessionRow.TaskListID` 保留已软删任务历史标题并过滤已软删清单）与拖延信号；`OpenReadOnly` 与 `cli.ResolveDBPath` 对缺失库零建库。
   - **禁止**：在批次动作中暴露永久删除操作；放宽 `update_task` 设 `status=done` 或绕过时间块/互斥前置校验；将 `ai_action_batches` 写入 `sync_outbox`；在撤销时倒退 `updated_at_ms` 或绕过跨实体冲突检查静默覆盖；向 `store` 外暴露裸 `*sqlite.Tx`。
 
-- **本机 CLI / `stdio` MCP 与跨进程刷新**（`cmd/tickgo/`、`internal/client/cli/`、`internal/client/mcp/`、`cmd/app/watcher.go`）
+- **本机 CLI / `stdio` MCP 与跨进程刷新**（`cmd/tickgo/`、`internal/client/cli/`、`internal/client/mcp/`、`cmd/app/watcher.go`、`internal/client/service/integration.go`、`skills/embed.go`、`scripts/build-client.sh`）
   - `cmd/tickgo/main.go` 仅保留薄入口，CLI 命令编排、格式化与 DB 路径解析归属 `internal/client/cli/`（含零 DB 副作用的 `--version`/`-v`/`version [--json]`、只读 `lists` 固定 `{"inboxCount","lists":[...]}` 与 `tags` 固定 `{"tags":[...]}` 非空数组契约、`review --list`、`tasks list --offset/--limit 0/--fields` 无整型溢出分页、`tasks done [--reopen]` 与 `tasks update` 经 `openExistingWritableDB` + `Store.ApplyActionBatch` 执行、撤销冲突在 `--json` 下透出结构化 `batchId`/`conflicts` 数组，且只读与既有记录写命令对缺失库零建库）。
   - 零外部依赖 JSON-RPC 2.0 `stdio` MCP（`stdout` 严禁混入日志、4 MiB 限流），默认全部 7 个工具在 `tools/list` 显式输出非 `omitempty` 的标准 `annotations`（`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`：4 个只读工具 `readOnlyHint: true`，3 个写工具含 `tickgo_batch_actions` 强制 `readOnlyHint: false`）以对接宿主 Agent 只读护栏；`tickgo_search_tasks` 支持无溢出 `offset` 分页（返回 `total`/`offset`/`truncated`/`tasks`），`tickgo_undo_batch` 冲突错误透出结构化 `batchId`/`conflicts` 数组。
   - `tickgo mcp --read-only` 实施三层进程级只读护栏：以 `store.OpenReadOnly` 打开既有库（缺失库返回 `exitNotFound` 且零建库）、以工具定义 `Annotations.ReadOnlyHint` 为单一事实源在 `tools/list` 仅暴露 4 个只读工具、并在 `tools/call` 拦截全部写工具（含 `tickgo_batch_actions(dryRun=true)`）返回确定性 `read_only_mode` 错误而不触碰底层只读 SQLite 写事务（未知工具名仍返回 JSON-RPC `-32602`）。
-  - 本地开发脚本 `build:cli` 禁用 `-trimpath` 以保持 `mygo/plugins/sqlite` `libSqlitecore` 原生库定位（`MYGO_NATIVE_SQLITECORE` / 可执行文件同目录 / 本机缓存）；跨机分发的发布归档（`.github/workflows/release-client.yml`）以 `-trimpath` 编译并随包携带 `libSqlitecore.dylib` 置于 `tickgo` 同目录。
+  - 本地开发脚本 `build:cli` 禁用 `-trimpath` 以保持 `mygo/plugins/sqlite` `libSqlitecore` 原生库定位（`MYGO_NATIVE_SQLITECORE` / 可执行文件同目录 / 本机缓存）；桌面打包入口 `scripts/build-client.sh`（被 `bun run build` 与 `.github/workflows/release-client.yml` 共用，解析 `-platform`/`-version`/`-o` 并校验版本号）以 `-trimpath` 编译 `cmd/tickgo` 暂存至平台资源目录（macOS 为 `resources/darwin-<arch>/tickgo`，Linux/Windows 为防与主程序名冲突的 `resources/<goos>-<goarch>/tickgo-cli[.exe]`），由 `mygo build` 随包复制到 `TickGo.app/Contents/Resources/tickgo`（或非 macOS 程序同目录，与 `libSqlitecore` 并列并随包签名，经外部 symlink 调用时由 `mygo` 自动 `EvalSymlinks` 定位同目录动态库），并在退出时自动清理暂存文件；Release 同步复用该二进制与动态库产出独立 `.tar.gz` 归档。
+  - `AppService` 外部 Agent 一键接入（`AgentIntegration`、`InstallCLISymlink`、`InstallAgentSkill`）通过 `skills/embed.go`（`embed.FS`）作为 Skill 单一事实源离线写入固定白名单目标目录（`~/.agents/skills/tickgo`、`~/.claude/skills/tickgo`、`~/.gemini/config/skills/tickgo`），在 `WhenReady` 前零文件系统副作用，CLI 探测通过 `os.SameFile` 排除当前运行的 GUI 主进程并依据 `mygo.IsDev()` 支持开发态 `build/tickgo`，写操作经 `integrationMu` 串行并使用随机临时软链名原子切换，拒绝覆写既有非软链 CLI 文件、任何层级的软链 Skill 路径（含 `references/` 与子文件）或冲突普通文件，且不触发 `sync_outbox` 或访问 Keychain。
   - `cmd/app` 仅在 `WhenReady` 后由单协程轮询 `PRAGMA data_version` 并借 `wakeCh` 非阻塞激活检查，检测到外部提交后广播 `DataChanged` 并唤醒同步。
-  - **禁止**：向 `mcp` `stdout` 输出非协议文本；给 MCP `annotations` 布尔字段加 `omitempty` 或将可写工具误标为 `readOnlyHint: true`；在 `tasks done`/`tasks update` 中绕过 `Store.ApplyActionBatch` 或对缺失库静默建库；让 `mcp --read-only` 静默建库、放行写工具（含 `dryRun=true`）或泄漏底层只读 SQLite 报错；给本地 `build:cli` 添加 `-trimpath`；发布不含 `libSqlitecore.dylib` 的裸 CLI 二进制；在 `WhenReady` 前或在 UI 主线程直接执行外部 SQLite 轮询。
+  - **禁止**：向 `mcp` `stdout` 输出非协议文本；给 MCP `annotations` 布尔字段加 `omitempty` 或将可写工具误标为 `readOnlyHint: true`；在 `tasks done`/`tasks update` 中绕过 `Store.ApplyActionBatch` 或对缺失库静默建库；让 `mcp --read-only` 静默建库、放行写工具（含 `dryRun=true`）或泄漏底层只读 SQLite 报错；给本地 `build:cli` 添加 `-trimpath`；发布不含 `libSqlitecore.dylib` 的裸 CLI 二进制或向 `InstallAgentSkill` 开放任意路径参数；覆写用户既有非软链 CLI 文件或软链 Skill 目录；在 `WhenReady` 前或在 UI 主线程直接执行外部 SQLite 轮询。
 
 - **客户端本地 JSON 快照导出与导入**（`internal/client/store/{portability_export.go,portability_validate.go,portability_import.go}`、`internal/client/service/app.go`、`internal/client/cli/portability.go`、`frontend/src/features/backup/DataPortabilityModal.tsx`）
   - 仅导出活跃领域表（`lists`/`tags`/`tasks`/`subtasks`/`task_tags`/`focus_sessions`），零凭据泄漏；`tickgo export` 经 `OpenReadOnly` 零副作用导出。
