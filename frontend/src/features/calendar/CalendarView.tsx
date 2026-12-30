@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { List, Status as SyncStatus, TaskUpdateInput, TaskView } from "../../generated/mygo";
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, MenuIcon, PlusIcon } from "../../components/Icons";
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, MenuIcon, PlusIcon, SparklesIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
 import { SlidingPill } from "../../components/SlidingIndicator";
 import { useAnimateOnKeyChange, useSlidingIndicator } from "../../hooks/useSlidingIndicator";
@@ -55,6 +55,8 @@ interface CalendarViewProps {
   ) => Promise<boolean>;
   onOpenMobileDrawer: () => void;
   onOpenSync: () => void;
+  aiEnabled?: boolean;
+  onOpenAISchedule?: (listId?: string) => void;
 }
 
 function filterTasksByList(tasks: TaskView[], listFilter: string): TaskView[] {
@@ -119,18 +121,22 @@ function CalendarFilterControls({
   includeCompleted,
   pendingCount,
   drawerOpen,
+  aiEnabled,
   onFilterChange,
   onToggleCompleted,
   onToggleDrawer,
+  onOpenAISchedule,
 }: {
   lists: List[];
   listFilter: string;
   includeCompleted: boolean;
   pendingCount: number;
   drawerOpen: boolean;
+  aiEnabled?: boolean;
   onFilterChange: (v: string) => void;
   onToggleCompleted: () => void;
   onToggleDrawer: () => void;
+  onOpenAISchedule?: () => void;
 }) {
   const activeToggle = "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]";
   return (
@@ -148,6 +154,16 @@ function CalendarFilterControls({
       <button type="button" onClick={onToggleDrawer} aria-pressed={drawerOpen} className={`min-h-10 rounded-lg border px-2.5 py-1.5 text-xs font-medium tabular-nums transition-colors ${drawerOpen ? activeToggle : "tg-btn-secondary"}`}>
         待排期 ({pendingCount})
       </button>
+      {aiEnabled && onOpenAISchedule && (
+        <button
+          type="button"
+          onClick={onOpenAISchedule}
+          className="tg-btn-secondary inline-flex min-h-10 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--accent-text)]"
+        >
+          <SparklesIcon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <span>AI 排期</span>
+        </button>
+      )}
     </div>
   );
 }
@@ -161,6 +177,7 @@ function CalendarHeader({
   pendingCount,
   drawerOpen,
   syncStatus,
+  aiEnabled,
   onPrev,
   onNext,
   onGoToday,
@@ -168,6 +185,7 @@ function CalendarHeader({
   onFilterChange,
   onToggleCompleted,
   onToggleDrawer,
+  onOpenAISchedule,
   onOpenMobileDrawer,
   onOpenSync,
 }: {
@@ -179,6 +197,7 @@ function CalendarHeader({
   pendingCount: number;
   drawerOpen: boolean;
   syncStatus: SyncStatus | null;
+  aiEnabled?: boolean;
   onPrev: () => void;
   onNext: () => void;
   onGoToday: () => void;
@@ -186,6 +205,7 @@ function CalendarHeader({
   onFilterChange: (v: string) => void;
   onToggleCompleted: () => void;
   onToggleDrawer: () => void;
+  onOpenAISchedule?: () => void;
   onOpenMobileDrawer: () => void;
   onOpenSync: () => void;
 }) {
@@ -202,7 +222,7 @@ function CalendarHeader({
       </div>
       <div className="flex flex-wrap items-center justify-between gap-1.5 md:gap-2">
         <CalendarNavControls scale={scale} onPrev={onPrev} onNext={onNext} onGoToday={onGoToday} onScaleChange={onScaleChange} />
-        <CalendarFilterControls lists={lists} listFilter={listFilter} includeCompleted={includeCompleted} pendingCount={pendingCount} drawerOpen={drawerOpen} onFilterChange={onFilterChange} onToggleCompleted={onToggleCompleted} onToggleDrawer={onToggleDrawer} />
+        <CalendarFilterControls lists={lists} listFilter={listFilter} includeCompleted={includeCompleted} pendingCount={pendingCount} drawerOpen={drawerOpen} aiEnabled={aiEnabled} onFilterChange={onFilterChange} onToggleCompleted={onToggleCompleted} onToggleDrawer={onToggleDrawer} onOpenAISchedule={onOpenAISchedule} />
       </div>
     </header>
   );
@@ -433,12 +453,13 @@ export function CalendarView(props: CalendarViewProps) {
       <CalendarHeader
         heading={heading} scale={c.scale} lists={props.lists} listFilter={c.effectiveFilter}
         includeCompleted={props.includeCompleted} pendingCount={c.buckets.overdue.length + c.buckets.unscheduled.length}
-        drawerOpen={c.drawerOpen} syncStatus={props.syncStatus}
+        drawerOpen={c.drawerOpen} syncStatus={props.syncStatus} aiEnabled={props.aiEnabled}
         onPrev={() => shiftPeriod(-1)} onNext={() => shiftPeriod(1)}
         onGoToday={() => { c.setSelectedDateKey(c.todayKey); c.setSelectedSlot(null); c.setExpandedDayOpen(false); }}
         onScaleChange={(next) => { c.setScale(next); if (next === "month") c.setSelectedSlot(null); }}
         onFilterChange={c.setListFilter}
         onToggleCompleted={props.onToggleIncludeCompleted} onToggleDrawer={() => c.setDrawerOpen((v) => !v)}
+        onOpenAISchedule={props.onOpenAISchedule ? () => props.onOpenAISchedule?.(c.targetListId) : undefined}
         onOpenMobileDrawer={props.onOpenMobileDrawer} onOpenSync={props.onOpenSync}
       />
       <SelectedDateQuickAddBar

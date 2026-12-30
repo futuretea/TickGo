@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { Status as SyncStatus } from "../../generated/mygo";
 import { CloseIcon, CloudIcon } from "../../components/Icons";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
@@ -87,31 +87,79 @@ function useResetAuthModeOnOpen(
   }
 }
 
-export function SyncModal(props: SyncModalProps) {
-  const { open, status, onClose } = props;
+export interface SyncSettingsContentProps {
+  active: boolean;
+  status: SyncStatus | null;
+  onLogin: (serverUrl: string, email: string, password: string) => Promise<void>;
+  onRegister: (serverUrl: string, email: string, password: string) => Promise<void>;
+  onSyncNow: () => Promise<void>;
+  onLogout: () => Promise<void>;
+  onBusyChange?: (busy: boolean) => void;
+}
+
+export function SyncSettingsContent(props: SyncSettingsContentProps) {
+  const { active, status, onBusyChange } = props;
   const [mode, setMode] = useState<"login" | "register">("login");
-  useResetAuthModeOnOpen(open, mode, setMode);
+  useResetAuthModeOnOpen(active, mode, setMode);
   const [serverUrl, setServerUrl] = useState(status?.serverUrl || "http://127.0.0.1:8080");
   const [email, setEmail] = useState(status?.userEmail || "");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
 
-  const titleId = useId();
-  const dialogRef = useDialogA11y(open, onClose, undefined, busy);
+  useEffect(() => {
+    onBusyChange?.(active && busy);
+  }, [active, busy, onBusyChange]);
+
+  useEffect(() => () => { onBusyChangeRef.current?.(false); }, []);
 
   useEffect(() => {
     setPassword("");
     setErr(null);
-    if (open) {
+    if (active) {
       setMode("login");
       if (status?.serverUrl) setServerUrl(status.serverUrl);
       if (status?.userEmail) setEmail(status.userEmail);
     }
-  }, [open, status?.serverUrl, status?.userEmail]);
+  }, [active, status?.serverUrl, status?.userEmail]);
 
   const isAuthExpired = Boolean(status?.loggedIn && status.state === "auth_expired");
-  const actions = useSyncModalActions(props, { mode, isAuthExpired, serverUrl, email, password }, { setBusy, setErr, setPassword }, busy);
+  const actions = useSyncModalActions(
+    { ...props, open: active, onClose: () => {} },
+    { mode, isAuthExpired, serverUrl, email, password },
+    { setBusy, setErr, setPassword },
+    busy
+  );
+
+  if (status?.loggedIn && !isAuthExpired) {
+    return <SyncStatusPanel status={status} busy={busy} err={err} onSyncNow={actions.handleSync} onLogout={actions.handleLogout} />;
+  }
+  return (
+    <SyncAuthForm
+      mode={mode}
+      isReauth={isAuthExpired}
+      serverUrl={serverUrl}
+      email={email}
+      password={password}
+      busy={busy}
+      err={err}
+      onModeChange={(m) => { setMode(m); setErr(null); }}
+      onServerUrlChange={setServerUrl}
+      onEmailChange={setEmail}
+      onPasswordChange={setPassword}
+      onSubmit={actions.handleAuth}
+      onLogout={isAuthExpired ? actions.handleLogout : undefined}
+    />
+  );
+}
+
+export function SyncModal(props: SyncModalProps) {
+  const { open, onClose } = props;
+  const [busy, setBusy] = useState(false);
+  const titleId = useId();
+  const dialogRef = useDialogA11y(open, onClose, undefined, busy);
 
   if (!open) return null;
 
@@ -119,11 +167,15 @@ export function SyncModal(props: SyncModalProps) {
     <div className="tg-scrim-enter safe-p-modal fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--bg-scrim)] px-4 backdrop-blur-[2px]" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="tg-dialog-enter max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] p-5 shadow-[var(--shadow-floating)]">
         <ModalHeader titleId={titleId} disabled={busy} onClose={onClose} />
-        {status?.loggedIn && !isAuthExpired ? (
-          <SyncStatusPanel status={status} busy={busy} err={err} onSyncNow={actions.handleSync} onLogout={actions.handleLogout} />
-        ) : (
-          <SyncAuthForm mode={mode} isReauth={isAuthExpired} serverUrl={serverUrl} email={email} password={password} busy={busy} err={err} onModeChange={(m) => { setMode(m); setErr(null); }} onServerUrlChange={setServerUrl} onEmailChange={setEmail} onPasswordChange={setPassword} onSubmit={actions.handleAuth} onLogout={isAuthExpired ? actions.handleLogout : undefined} />
-        )}
+        <SyncSettingsContent
+          active={open}
+          status={props.status}
+          onLogin={props.onLogin}
+          onRegister={props.onRegister}
+          onSyncNow={props.onSyncNow}
+          onLogout={props.onLogout}
+          onBusyChange={setBusy}
+        />
       </div>
     </div>
   );

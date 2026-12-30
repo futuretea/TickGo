@@ -373,6 +373,8 @@ function useAgentConnectState(
   const seqRef = useRef(0);
   const actingRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
 
   useEffect(() => {
     onBusyChange?.(acting);
@@ -380,10 +382,10 @@ function useAgentConnectState(
 
   useEffect(() => {
     return () => {
-      onBusyChange?.(false);
+      onBusyChangeRef.current?.(false);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
-  }, [onBusyChange]);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;

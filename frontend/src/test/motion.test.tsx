@@ -193,7 +193,6 @@ describe("Micro-interaction primitives & invariants", () => {
         lists={[]}
         tasks={[]}
         onClose={() => {}}
-        onConfigChange={() => {}}
         client={stubClient}
       />
     );
@@ -208,12 +207,11 @@ describe("Micro-interaction primitives & invariants", () => {
         initialTab="breakdown"
         initialBreakdownTask={{ id: "t-1", title: "拆解示例" }}
         onClose={() => {}}
-        onConfigChange={() => {}}
         client={stubClient}
       />
     );
 
-    const breakdownTab = view.getByRole("tab", { name: "拆解任务" });
+    const breakdownTab = view.getByRole("tab", { name: "任务拆解" });
     expect(breakdownTab.getAttribute("aria-selected")).toBe("true");
     const panel = view.getByRole("tabpanel");
     expect(panel.className).not.toContain("tg-view-enter");

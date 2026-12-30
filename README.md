@@ -8,7 +8,7 @@
 - **日历与时间块排程**：月视图 / 周视图与周时间轴，支持待排期抽屉、跨日期与时段拖拽排程、15–720 分钟任务时间块（向后兼容旧库只读打开），以及按清单筛选与已完成切换。
 - **四象限（Eisenhower Matrix）**：与 4 级优先级同源映射（I 重要且紧急 / II 重要不紧急 / III 不重要但紧急 / IV 不重要不紧急），桌面端支持跨象限拖拽，移动端支持下拉快捷切换与按清单筛选。
 - **番茄专注**：Go 侧防休眠与时钟漂移倒计时引擎（专注 / 短休 / 长休）、关联任务专注、今日 / 近 7 天 / 累计专注统计；桌面端菜单栏支持等宽实时倒计时与快捷暂停/结束。
-- **可选内嵌 AI 助手（默认关闭）**：基于原生多厂商 Go SDK 支持 OpenAI、Anthropic、Google Gemini、OpenRouter、DeepSeek、Ollama 及自定义 OpenAI-Compatible 端点与动态 `/models` 发现，支持自然语言规划/排期/拆解/周期复盘、流式思考进度、写前全字段 Diff 预览确认与本地可撤销批次账本（冲突检测保护）；API Key 按预设与 Origin 隔离存系统 Keychain，不入云同步。
+- **可选内嵌 AI 助手（默认关闭）**：基于原生多厂商 Go SDK 支持 OpenAI、Anthropic、Google Gemini、OpenRouter、DeepSeek、Ollama 及自定义 OpenAI-Compatible 端点与动态 `/models` 发现；桌面端采用非阻塞右侧栏对照任务/日历使用，支持整理录入、日程排期（日历顶栏直达）、任务拆解（详情直达与搜索选任务）、周期复盘（番茄页直达），流式思考进度可折叠、写前支持逐项勾选与 `@ref` 依赖联动确认及本地可撤销批次账本（冲突检测保护）；模型与外部 Agent 配置统一收纳在「设置」弹窗，API Key 按预设与 Origin 隔离存系统 Keychain，不入云同步。
 - **本机 CLI 与 `stdio` MCP Server**：独立 `tickgo` 命令行支持 `--version`/`version`、`context`、`lists`、`tags`、`tasks list/view/done/update`（含 `--offset` 分页与单步可撤销写入）、`add`、`batch preview/apply/history/undo`（冲突透出结构化 `conflicts` 明细）、`review`、`export/import`、`doctor` 及零外部依赖 JSON-RPC 2.0 `stdio` `mcp` 服务（带标准只读/写入 `annotations` 与进程级 `--read-only` 只读模式），与桌面端共享本地 WAL 数据库并通过 `PRAGMA data_version` 自动跨进程刷新 UI。
 - **本地 JSON 快照导出与导入**：一键导出不含凭据的活跃领域数据快照（清单、标签、任务、子任务、专注记录），支持导入前预览确认与跳过/覆盖冲突策略，非破坏合并且自动入云同步队列。
 - **桌面原生与移动触控**：
@@ -254,7 +254,7 @@ docker compose exec -T tickgo-server tickgo-server backup --dir /data/backups --
 
 安装 `.dmg` 并打开 `TickGo.app` 后，**无需额外下载 CLI 压缩包或手动拉取 Skill 文件**：
 
-1. 在侧边栏点击「AI 助手」（`⌘J`）→ 切换到 **「外部 Agent」** 标签（即使未开启内嵌 AI 也可用）。
+1. 点击侧边栏左下角齿轮打开 **「设置」→「外部 Agent」**（或点击「AI 助手」（`⌘J`）未开启引导页的「接入外部 Agent」按钮，即使未开启内嵌 AI 也可用）。
 2. 按需一键完成接入：
    - **本机命令行**：点「安装 `tickgo` 命令」，自动将内置的 `TickGo.app/Contents/Resources/tickgo` 软链到 `~/.local/bin/tickgo`（自动复用应用内 `libSqlitecore.dylib`，不覆写已有普通文件）。
    - **MCP 配置**：选择「读写」或「只读（`--read-only`）」后点「复制 MCP 配置」，直接粘贴到 Claude Desktop / Cursor / Antigravity / Claude Code 的 MCP 配置（已带绝对路径，无需先配 `PATH`）。

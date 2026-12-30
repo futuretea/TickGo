@@ -132,7 +132,7 @@ export function RecentBatchesStrip({
   return (
     <section
       aria-label="最近 AI 变更记录"
-      className="mt-4 space-y-2.5 border-t border-[var(--border-subtle)] pt-3.5"
+      className="space-y-2.5 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface-muted)]/50 p-3"
     >
       <h3 className="text-xs font-semibold text-[var(--text-secondary)]">最近 AI 变更（支持撤销）</h3>
 

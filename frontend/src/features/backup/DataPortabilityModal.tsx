@@ -1,4 +1,4 @@
-import { useId, useRef, type ChangeEvent } from "react";
+import { useEffect, useId, useRef, type ChangeEvent } from "react";
 import { AppService, type AppInfo, type ImportConflictMode } from "../../generated/mygo";
 import { ArchiveBoxIcon, CloseIcon } from "../../components/Icons";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
@@ -281,6 +281,63 @@ function ImportSection({
         </p>
       )}
     </section>
+  );
+}
+
+export interface BackupSettingsContentProps {
+  active: boolean;
+  appInfo: AppInfo | null;
+  client?: PortabilityClient;
+  downloadFile?: (filename: string, content: string) => void;
+  onImported: (summary: string) => void;
+  onBusyChange?: (busy: boolean) => void;
+}
+
+export function BackupSettingsContent({
+  active,
+  appInfo,
+  client = AppService,
+  downloadFile = triggerJsonDownload,
+  onImported,
+  onBusyChange,
+}: BackupSettingsContentProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  const c = usePortabilityController(active, client, downloadFile, onImported);
+
+  useEffect(() => {
+    onBusyChange?.(active && c.busy);
+  }, [active, c.busy, onBusyChange]);
+
+  useEffect(() => () => { onBusyChangeRef.current?.(false); }, []);
+
+  return (
+    <div className="space-y-3.5">
+      {c.err && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] p-3 text-xs leading-relaxed text-[var(--status-danger-text)] break-words"
+        >
+          {c.err}
+        </div>
+      )}
+      <ExportSection appInfo={appInfo} busy={c.busy} exporting={c.busyAction === "export"} exportNotice={c.exportNotice} onExport={() => void c.handleExport()} />
+      <ImportSection
+        mode={c.mode}
+        busy={c.busy}
+        importing={c.busyAction === "import"}
+        readingFile={c.readingFile}
+        pendingImport={c.pendingImport}
+        importNotice={c.importNotice}
+        fileInputRef={fileInputRef}
+        onModeChange={c.setMode}
+        onFileSelected={(e) => void c.handleFileSelected(e)}
+        onCancelPending={c.clearPendingImport}
+        onConfirmImport={() => void c.handleConfirmImport()}
+      />
+    </div>
   );
 }
 

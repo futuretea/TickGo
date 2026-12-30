@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import type { AgentIntegrationStatus, ConfigView } from "../../generated/mygo";
 import { AICopilotModal, type AIClient } from "./AICopilotModal";
-import type { AgentIntegrationClient } from "./AgentConnectTab";
+import { AgentConnectTab, type AgentIntegrationClient } from "./AgentConnectTab";
 
 function makeDisabledConfig(): ConfigView {
   return {
@@ -54,8 +54,29 @@ function makeDesktopStatus(overrides: Partial<AgentIntegrationStatus> = {}): Age
   };
 }
 
-describe("AICopilotModal External Agent tab", () => {
-  test("accessible even when embedded AI is disabled; supports CLI install, MCP copy, and Skill install", async () => {
+describe("External Agent integration (AgentConnectTab & AI onboarding route)", () => {
+  test("AI disabled onboarding routes directly to AI model or external Agent settings", async () => {
+    const openedTabs: Array<"ai" | "agents"> = [];
+    const client = makeUnusedAIClient();
+    const view = render(
+      <AICopilotModal
+        open
+        config={makeDisabledConfig()}
+        lists={[]}
+        tasks={[]}
+        onClose={() => {}}
+        onOpenSettings={(tab) => openedTabs.push(tab)}
+        client={client}
+      />
+    );
+
+    await waitFor(() => expect(client.listRecentBatches).toHaveBeenCalledTimes(1));
+    fireEvent.click(view.getByRole("button", { name: "配置 AI 模型" }));
+    fireEvent.click(view.getByRole("button", { name: "接入外部 Agent（CLI / MCP）" }));
+    expect(openedTabs).toEqual(["ai", "agents"]);
+  });
+
+  test("AgentConnectTab supports CLI install, MCP read-only copy, and Skill install independently of embedded AI", async () => {
     const initial = makeDesktopStatus();
     const afterCLI = makeDesktopStatus({ linkStatus: "installed" });
     const afterSkill = makeDesktopStatus({
@@ -73,21 +94,7 @@ describe("AICopilotModal External Agent tab", () => {
       copied.push(text);
     });
 
-    const view = render(
-      <AICopilotModal
-        open
-        config={makeDisabledConfig()}
-        lists={[]}
-        tasks={[]}
-        onClose={() => {}}
-        onConfigChange={() => {}}
-        client={makeUnusedAIClient()}
-        integrationClient={integrationClient}
-        copyText={copyText}
-      />
-    );
-
-    fireEvent.click(view.getByRole("button", { name: "接入外部 Agent（CLI / MCP）" }));
+    const view = render(<AgentConnectTab client={integrationClient} copyText={copyText} />);
     await waitFor(() => {
       expect(view.getByText(/应用已内置/)).toBeTruthy();
     });
@@ -115,7 +122,7 @@ describe("AICopilotModal External Agent tab", () => {
     });
   });
 
-  test("locks modal dismiss/tabs/onBusyChange during in-flight install and blocks same-tick double submit", async () => {
+  test("signals onBusyChange during in-flight install and blocks same-tick double submit", async () => {
     const initial = makeDesktopStatus();
     const afterCLI = makeDesktopStatus({ linkStatus: "installed" });
     let resolveInstall!: (res: AgentIntegrationStatus) => void;
@@ -127,22 +134,10 @@ describe("AICopilotModal External Agent tab", () => {
       installCLISymlink,
       installAgentSkill: mock(async () => afterCLI),
     };
-    const onClose = mock(() => {});
     const busyEvents: boolean[] = [];
 
     const view = render(
-      <AICopilotModal
-        open
-        initialTab="agents"
-        config={makeDisabledConfig()}
-        lists={[]}
-        tasks={[]}
-        onClose={onClose}
-        onConfigChange={() => {}}
-        onBusyChange={(b) => busyEvents.push(b)}
-        client={makeUnusedAIClient()}
-        integrationClient={integrationClient}
-      />
+      <AgentConnectTab client={integrationClient} onBusyChange={(b) => busyEvents.push(b)} />
     );
 
     await waitFor(() => {
@@ -150,19 +145,13 @@ describe("AICopilotModal External Agent tab", () => {
     });
 
     const installBtn = view.getByRole("button", { name: "安装 tickgo 命令" });
-    // Two synchronous same-tick clicks must only issue one IPC call.
     fireEvent.click(installBtn);
     fireEvent.click(installBtn);
     expect(installCLISymlink).toHaveBeenCalledTimes(1);
 
     await waitFor(() => {
       expect(busyEvents[busyEvents.length - 1]).toBe(true);
-      expect((view.getByRole("button", { name: "关闭 AI 助手" }) as HTMLButtonElement).disabled).toBe(true);
-      expect((view.getByRole("tab", { name: "模型设置" }) as HTMLButtonElement).disabled).toBe(true);
     });
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(0);
 
     await act(async () => {
       resolveInstall(afterCLI);
@@ -170,7 +159,6 @@ describe("AICopilotModal External Agent tab", () => {
 
     await waitFor(() => {
       expect(busyEvents[busyEvents.length - 1]).toBe(false);
-      expect((view.getByRole("button", { name: "关闭 AI 助手" }) as HTMLButtonElement).disabled).toBe(false);
     });
   });
 
@@ -194,20 +182,7 @@ describe("AICopilotModal External Agent tab", () => {
       installAgentSkill: mock(async () => missingCLI),
     };
 
-    const view = render(
-      <AICopilotModal
-        open
-        initialTab="agents"
-        config={makeDisabledConfig()}
-        lists={[]}
-        tasks={[]}
-        onClose={() => {}}
-        onConfigChange={() => {}}
-        client={makeUnusedAIClient()}
-        integrationClient={integrationClient}
-      />
-    );
-
+    const view = render(<AgentConnectTab client={integrationClient} />);
     await waitFor(() => {
       expect(view.getByRole("button", { name: "重试" })).toBeTruthy();
     });
@@ -225,20 +200,7 @@ describe("AICopilotModal External Agent tab", () => {
       installAgentSkill: mock(async () => mobileStatus),
     };
 
-    const view = render(
-      <AICopilotModal
-        open
-        initialTab="agents"
-        config={makeDisabledConfig()}
-        lists={[]}
-        tasks={[]}
-        onClose={() => {}}
-        onConfigChange={() => {}}
-        client={makeUnusedAIClient()}
-        integrationClient={integrationClient}
-      />
-    );
-
+    const view = render(<AgentConnectTab client={integrationClient} />);
     await waitFor(() => {
       expect(view.getByText(/仅支持桌面端/)).toBeTruthy();
     });

@@ -17,6 +17,7 @@ import type {
   UndoBatchOutcome,
 } from "../../generated/mygo";
 import { AICopilotModal, type AIClient, type AICopilotModalProps } from "./AICopilotModal";
+import { AISettingsPanel } from "./AISettingsPanel";
 import { isAIConfigError } from "./aiClient";
 import { formatUndoConflictItem } from "./aiDisplay";
 
@@ -67,7 +68,7 @@ const enabledConfig: ConfigView = {
 const sampleCaptureProposal: AIProposal = {
   kind: "capture",
   assistantMessage: "已提取 2 项任务变更，请确认后写入。",
-  summary: "AI 混沌捕获",
+  summary: "AI 整理录入",
   items: [
     {
       index: 0,
@@ -87,20 +88,39 @@ const sampleCaptureProposal: AIProposal = {
   ],
   plan: {
     source: "ai",
-    summary: "AI 混沌捕获",
+    summary: "AI 整理录入",
     ops: [
       { op: "create_task", title: "提交发版检查清单", listId: "list-work", priority: 3 },
       { op: "update_task", taskId: "task-launch", status: "wont_do", clearDue: true },
     ],
   },
-  preview: { dryRun: true, summary: "AI 混沌捕获", opCount: 2, effects: [] },
+  preview: { dryRun: true, summary: "AI 整理录入", opCount: 2, effects: [] },
+};
+
+const sampleLinkedProposal: AIProposal = {
+  kind: "capture",
+  assistantMessage: "已提取清单及关联任务。",
+  summary: "新建清单并归类任务",
+  items: [
+    { index: 0, op: "create_list", badge: "新建清单", targetTitle: "发版项目", details: [] },
+    { index: 1, op: "create_task", badge: "新建任务", targetTitle: "归档说明", details: ["清单：发版项目"] },
+  ],
+  plan: {
+    source: "ai",
+    summary: "新建清单并归类任务",
+    ops: [
+      { op: "create_list", ref: "proj", name: "发版项目" },
+      { op: "create_task", title: "归档说明", listId: "@proj" },
+    ],
+  },
+  preview: { dryRun: true, summary: "新建清单并归类任务", opCount: 2, effects: [] },
 };
 
 const sampleScheduleProposal: AIProposal = {
   ...sampleCaptureProposal,
   kind: "schedule",
-  summary: "AI 智能排期",
-  plan: { ...sampleCaptureProposal.plan, summary: "AI 智能排期" },
+  summary: "AI 日程排期",
+  plan: { ...sampleCaptureProposal.plan, summary: "AI 日程排期" },
 };
 
 const sampleBreakdownProposal: AIProposal = {
@@ -139,7 +159,7 @@ const sampleReviewProposal: AIProposal = {
 const sampleBatch: ActionBatchSummary = {
   id: "batch-101",
   source: "ai",
-  summary: "AI 混沌捕获：2 项变更",
+  summary: "AI 整理录入：2 项变更",
   opCount: 2,
   createdAtMs: 1_700_000_000_000,
 };
@@ -179,7 +199,7 @@ function createMockClient(overrides: Partial<AIClient> = {}): AIClient {
       async (plan): Promise<BatchResult> => ({
         batchId: "batch-102",
         dryRun: false,
-        summary: plan.summary || "AI 混沌捕获",
+        summary: plan.summary || "AI 整理录入",
         opCount: plan.ops.length,
         effects: [],
       })
@@ -189,7 +209,7 @@ function createMockClient(overrides: Partial<AIClient> = {}): AIClient {
         undone: true,
         result: {
           batchId: "batch-101",
-          summary: "AI 混沌捕获：2 项变更",
+          summary: "AI 整理录入：2 项变更",
           forced: false,
           restoredTasks: [],
           restoredSubtasks: [],
@@ -207,7 +227,7 @@ function createMockClient(overrides: Partial<AIClient> = {}): AIClient {
 function renderModal(overrides: Partial<AICopilotModalProps> = {}) {
   const client = overrides.client ?? createMockClient();
   const onClose = overrides.onClose ?? mock(() => {});
-  const onConfigChange = overrides.onConfigChange ?? mock(() => {});
+  const onOpenSettings = overrides.onOpenSettings ?? mock(() => {});
   const onApplied = overrides.onApplied ?? mock(() => {});
   const onStartFocus = overrides.onStartFocus ?? mock(() => {});
   const onBusyChange = overrides.onBusyChange ?? mock(() => {});
@@ -218,7 +238,7 @@ function renderModal(overrides: Partial<AICopilotModalProps> = {}) {
       lists={[sampleList]}
       tasks={[sampleTask]}
       onClose={onClose}
-      onConfigChange={onConfigChange}
+      onOpenSettings={onOpenSettings}
       onApplied={onApplied}
       onStartFocus={onStartFocus}
       onBusyChange={onBusyChange}
@@ -226,46 +246,58 @@ function renderModal(overrides: Partial<AICopilotModalProps> = {}) {
       {...overrides}
     />
   );
-  return { view, client, onClose, onConfigChange, onApplied, onStartFocus, onBusyChange };
+  return { view, client, onClose, onOpenSettings, onApplied, onStartFocus, onBusyChange };
 }
 
-describe("AICopilotModal invariants", () => {
-  test("blocks actions while AI is disabled, surfaces onboarding/warnings, supports save-and-enable, and clears API key after save", async () => {
+describe("AICopilotModal & AISettingsPanel invariants", () => {
+  test("blocks actions while AI is disabled, routes to settings, and AISettingsPanel handles warnings, save-and-enable, and key clearing", async () => {
     const client = createMockClient();
-    const { view, onConfigChange } = renderModal({
+    const { view, onOpenSettings } = renderModal({
       config: { ...disabledConfig, keychainWarning: "系统钥匙串暂不可用，请检查权限" },
       client,
     });
 
     expect(view.getByText(/默认关闭/)).toBeTruthy();
     expect(client.proposeCapture).toHaveBeenCalledTimes(0);
-
-    // Recent batches should not clutter DisabledOnboarding
+    // History toggle & strip should not clutter DisabledOnboarding
     expect(view.queryByLabelText("最近 AI 变更记录")).toBeNull();
+    expect(view.queryByRole("button", { name: "查看变更记录" })).toBeNull();
 
-    fireEvent.click(view.getByRole("button", { name: /前往.*设置/ }));
-    expect(view.getByText(/系统钥匙串暂不可用/)).toBeTruthy();
-    expect(view.queryByLabelText("最近 AI 变更记录")).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "配置 AI 模型" }));
+    expect(onOpenSettings).toHaveBeenCalledWith("ai");
+    view.unmount();
 
-    fireEvent.click(view.getByRole("button", { name: "自定义" }));
-    const urlInput = view.getByLabelText("接口 Base URL") as HTMLInputElement;
+    const onConfigChange = mock(() => {});
+    const onOpenAI = mock(() => {});
+    const settingsView = render(
+      <AISettingsPanel
+        config={{ ...disabledConfig, keychainWarning: "系统钥匙串暂不可用，请检查权限" }}
+        client={client}
+        onConfigChange={onConfigChange}
+        onOpenAI={onOpenAI}
+      />
+    );
+
+    expect(settingsView.getByText(/系统钥匙串暂不可用/)).toBeTruthy();
+
+    fireEvent.click(settingsView.getByRole("button", { name: "自定义" }));
+    const urlInput = settingsView.getByLabelText("接口 Base URL") as HTMLInputElement;
     fireEvent.change(urlInput, { target: { value: "http://192.168.1.50:8000/v1" } });
-    expect(view.getByText(/明文/)).toBeTruthy();
-    expect(view.getByText("有未保存的设置更改")).toBeTruthy();
+    expect(settingsView.getByText(/明文/)).toBeTruthy();
+    expect(settingsView.getByText("有未保存的设置更改")).toBeTruthy();
 
     // Unsaved API key clears immediately when switching presets
-    const keyInput = view.getByLabelText(/API Key/) as HTMLInputElement;
+    const keyInput = settingsView.getByLabelText(/API Key/) as HTMLInputElement;
     fireEvent.change(keyInput, { target: { value: "sk-must-clear-on-switch" } });
-    fireEvent.click(view.getByRole("button", { name: "OpenAI" }));
+    fireEvent.click(settingsView.getByRole("button", { name: "OpenAI" }));
     expect(keyInput.value).toBe("");
 
-    fireEvent.click(view.getByRole("button", { name: "自定义" }));
+    fireEvent.click(settingsView.getByRole("button", { name: "自定义" }));
     fireEvent.change(urlInput, { target: { value: "http://192.168.1.50:8000/v1" } });
-    fireEvent.change(view.getByLabelText("模型名称"), { target: { value: "custom-model" } });
+    fireEvent.change(settingsView.getByLabelText("模型名称"), { target: { value: "custom-model" } });
     fireEvent.change(keyInput, { target: { value: "sk-live-secret-999" } });
 
-    // One-click explicit "保存并启用" enables AI and provides "开始使用" jump
-    fireEvent.click(view.getByRole("button", { name: "保存并启用" }));
+    fireEvent.click(settingsView.getByRole("button", { name: "保存并启用" }));
     await waitFor(() => {
       expect(client.saveConfig).toHaveBeenCalledWith({
         enabled: true,
@@ -276,25 +308,29 @@ describe("AICopilotModal invariants", () => {
       });
       expect(onConfigChange).toHaveBeenCalledTimes(1);
       expect(keyInput.value).toBe("");
-      expect(view.getByText(/已保存并启用/)).toBeTruthy();
-      expect(view.getByRole("button", { name: "开始使用" })).toBeTruthy();
+      expect(settingsView.getByText(/已保存并启用/)).toBeTruthy();
+      expect(settingsView.getByRole("button", { name: "打开 AI 助手" })).toBeTruthy();
     });
+    fireEvent.click(settingsView.getByRole("button", { name: "打开 AI 助手" }));
+    expect(onOpenAI).toHaveBeenCalledTimes(1);
   });
 
-  test("renders field-level diff, isolates proposals per tab, supports Cmd+Enter capture, discard, and failure retention", async () => {
+  test("renders field-level diff, selective per-item apply with @ref cascading, cross-tab isolation, Cmd+Enter capture, discard, and failure retention", async () => {
     let failApply = true;
+    const appliedPlans: ActionBatchInput[] = [];
     const client = createMockClient({
       applyProposal: mock(async (plan: ActionBatchInput) => {
+        appliedPlans.push(plan);
         if (failApply) {
           failApply = false;
           throw new Error("disk locked");
         }
-        return { batchId: "batch-102", dryRun: false, summary: plan.summary || "AI 混沌捕获", opCount: 2, effects: [] };
+        return { batchId: "batch-102", dryRun: false, summary: plan.summary || "AI 整理录入", opCount: plan.ops.length, effects: [] };
       }),
     });
     const { view, onApplied } = renderModal({ client });
 
-    const captureInput = view.getByLabelText("混沌捕获输入") as HTMLTextAreaElement;
+    const captureInput = view.getByLabelText("粘贴想法、会议纪要或零散待办") as HTMLTextAreaElement;
     fireEvent.change(captureInput, { target: { value: "明天提交发版检查清单" } });
     // Cmd+Enter submits capture
     fireEvent.keyDown(captureInput, { key: "Enter", metaKey: true });
@@ -305,43 +341,60 @@ describe("AICopilotModal invariants", () => {
     });
 
     // Cross-tab isolation: Capture proposal must NOT bleed onto Schedule tab, and background tab exposes sr-only cue
-    fireEvent.click(view.getByRole("tab", { name: "智能排期" }));
+    fireEvent.click(view.getByRole("tab", { name: "日程排期" }));
     expect(view.queryByLabelText("变更预览")).toBeNull();
-    fireEvent.click(view.getByRole("tab", { name: /混沌捕获.*有待确认提案/ }));
+    fireEvent.click(view.getByRole("tab", { name: /整理录入.*有待确认提案/ }));
     expect(view.getByLabelText("变更预览")).toBeTruthy();
 
+    // Unchecking the second item filters the applied plan to only item 0
+    fireEvent.click(view.getByLabelText("选择变更：筹备版本发布"));
+    expect(view.getByRole("button", { name: "应用已选 1 项" })).toBeTruthy();
+
     // Failed applyProposal preserves preview & draft
-    fireEvent.click(view.getByRole("button", { name: "确认应用" }));
+    fireEvent.click(view.getByRole("button", { name: "应用已选 1 项" }));
     await waitFor(() => {
       expect(view.getByRole("alert").textContent).toContain("disk locked");
       expect(view.getByLabelText("变更预览")).toBeTruthy();
-      expect((view.getByLabelText("混沌捕获输入") as HTMLTextAreaElement).value).toBe("明天提交发版检查清单");
+      expect(appliedPlans[0].ops.length).toBe(1);
+      expect(appliedPlans[0].ops[0].title).toBe("提交发版检查清单");
+      expect((view.getByLabelText("粘贴想法、会议纪要或零散待办") as HTMLTextAreaElement).value).toBe("明天提交发版检查清单");
     });
 
-    // Second apply succeeds, clears capture draft, and calls onApplied
-    fireEvent.click(view.getByRole("button", { name: "确认应用" }));
+    // Second apply succeeds with only the selected op, clears capture draft, and calls onApplied
+    fireEvent.click(view.getByRole("button", { name: "应用已选 1 项" }));
     await waitFor(() => {
       expect(client.applyProposal).toHaveBeenCalledTimes(2);
       expect(onApplied).toHaveBeenCalledTimes(1);
-      expect((view.getByLabelText("混沌捕获输入") as HTMLTextAreaElement).value).toBe("");
+      expect((view.getByLabelText("粘贴想法、会议纪要或零散待办") as HTMLTextAreaElement).value).toBe("");
     });
 
-    // Generate again and discard
-    fireEvent.change(view.getByLabelText("混沌捕获输入"), { target: { value: "放弃测试" } });
-    fireEvent.click(view.getByRole("button", { name: /生成变更计划/ }));
-    await waitFor(() => expect(view.getByLabelText("变更预览")).toBeTruthy());
-    fireEvent.click(view.getByRole("button", { name: "放弃提案" }));
+    // @ref dependency cascading: unchecking parent list cascades to child task; checking child re-checks parent
+    client.proposeCapture = mock(async () => sampleLinkedProposal);
+    fireEvent.change(view.getByLabelText("粘贴想法、会议纪要或零散待办"), { target: { value: "创建发版项目清单" } });
+    fireEvent.click(view.getByRole("button", { name: /提取任务/ }));
+    await waitFor(() => expect(view.getByLabelText("选择变更：发版项目")).toBeTruthy());
+
+    fireEvent.click(view.getByLabelText("选择变更：发版项目"));
+    expect((view.getByLabelText("选择变更：归档说明") as HTMLInputElement).checked).toBe(false);
+    expect((view.getByRole("button", { name: "请先勾选条目" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(view.getByLabelText("选择变更：归档说明"));
+    expect((view.getByLabelText("选择变更：发版项目") as HTMLInputElement).checked).toBe(true);
+    expect(view.getByRole("button", { name: "应用已选 2 项" })).toBeTruthy();
+
+    // Discard clears preview cleanly
+    fireEvent.click(view.getByRole("button", { name: "放弃" }));
     expect(view.queryByLabelText("变更预览")).toBeNull();
   });
 
-  test("covers ScheduleTab scope counts, empty-scope guard, Enter submit, and ReviewTab report + suggested proposal", async () => {
+  test("covers ScheduleTab scope counts, initialScheduleListId, empty-scope guard, Enter submit, and ReviewTab segmented pills + suggested proposal", async () => {
     const client = createMockClient();
-    const { view, onApplied } = renderModal({ client, initialTab: "schedule" });
+    const { view, onApplied } = renderModal({ client, initialTab: "schedule", initialScheduleListId: "list-work" });
 
-    expect(view.getByText(/当前范围共 1 项待办/)).toBeTruthy();
-    fireEvent.change(view.getByLabelText("排期视野"), { target: { value: "14" } });
-    fireEvent.change(view.getByLabelText("限定清单（可选）"), { target: { value: "list-work" } });
-    const goalInput = view.getByLabelText("排期目标或偏好（可选）");
+    expect(view.getByText(/共 1 项待办/)).toBeTruthy();
+    expect((view.getByLabelText("限定清单") as HTMLSelectElement).value).toBe("list-work");
+    fireEvent.change(view.getByLabelText("排期范围"), { target: { value: "14" } });
+    const goalInput = view.getByLabelText("排期偏好（可选）");
     fireEvent.change(goalInput, { target: { value: "轻负荷排期" } });
     fireEvent.submit(goalInput.closest("form")!);
 
@@ -352,21 +405,23 @@ describe("AICopilotModal invariants", () => {
       expect(req.horizonDays).toBe(14);
       expect(req.listId).toBe("list-work");
       expect(req.goal).toBe("轻负荷排期");
-      expect(view.getByText("AI 智能排期")).toBeTruthy();
+      expect(view.getByText("AI 日程排期")).toBeTruthy();
     });
 
-    // ReviewTab: renders narrative + nested suggestedProposal; discard preserves narrative
-    fireEvent.click(view.getByRole("tab", { name: "专注复盘" }));
-    fireEvent.change(view.getByLabelText("复盘周期"), { target: { value: "14" } });
-    fireEvent.click(view.getByRole("button", { name: "生成复盘报告" }));
+    // ReviewTab: segmented period buttons + narrative + nested suggestedProposal; discard preserves narrative
+    fireEvent.click(view.getByRole("tab", { name: "周期复盘" }));
+    fireEvent.click(view.getByRole("button", { name: "近 14 天" }));
+    fireEvent.click(view.getByRole("button", { name: "生成复盘" }));
 
     await waitFor(() => {
+      const reviewCalls = (client.generateReview as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+      expect((reviewCalls[0][0] as { days?: number }).days).toBe(14);
       expect(view.getByText("本周节奏稳定")).toBeTruthy();
       expect(view.getByText("完成 5 项高优任务")).toBeTruthy();
       expect(view.getByText("复盘后续整理")).toBeTruthy();
     });
 
-    fireEvent.click(view.getByRole("button", { name: "放弃提案" }));
+    fireEvent.click(view.getByRole("button", { name: "放弃" }));
     expect(view.getByText("本周节奏稳定")).toBeTruthy();
     expect(view.queryByText("复盘后续整理")).toBeNull();
 
@@ -381,26 +436,26 @@ describe("AICopilotModal invariants", () => {
       suggestedProposalNote: "部分建议操作已自动忽略",
       suggestedProposal: sampleReviewProposal,
     }));
-    fireEvent.click(view.getByRole("button", { name: "生成复盘报告" }));
+    fireEvent.click(view.getByRole("button", { name: "生成复盘" }));
     await waitFor(() => {
       expect(view.getByText(/暂无更多详细复盘要点/)).toBeTruthy();
       expect(view.getByText("部分建议操作已自动忽略")).toBeTruthy();
     });
-    fireEvent.click(view.getByRole("button", { name: "确认应用" }));
+    fireEvent.click(view.getByRole("button", { name: "应用已选 2 项" }));
     await waitFor(() => {
       expect(onApplied).toHaveBeenCalledTimes(1);
       expect(view.getByText("空要点周期")).toBeTruthy();
     });
 
-    // Empty Schedule scope disables submit cleanly
+    // Empty Schedule scope disables submit cleanly & exposes collapsible history button
     view.unmount();
     const emptySchedule = renderModal({ client, initialTab: "schedule", tasks: [] });
-    await waitFor(() => expect(emptySchedule.view.getByText(/暂无待排期/)).toBeTruthy());
-    expect((emptySchedule.view.getByRole("button", { name: "生成排期建议" }) as HTMLButtonElement).disabled).toBe(true);
-    await waitFor(() => expect(emptySchedule.view.getByLabelText("最近 AI 变更记录")).toBeTruthy());
+    await waitFor(() => expect(emptySchedule.view.getByText(/当前范围内暂无未完成任务/)).toBeTruthy());
+    expect((emptySchedule.view.getByRole("button", { name: "生成排期" }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(emptySchedule.view.getByRole("button", { name: "查看变更记录" })).toBeTruthy());
   });
 
-  test("Breakdown preserves Pomodoro focus CTA after apply, applies before focus in preview, excludes wont_do, and handles empty state", async () => {
+  test("Breakdown uses locked task card + searchable picker, preserves Pomodoro focus CTA after apply, applies before focus in preview, excludes wont_do, and handles empty state", async () => {
     const otherTask: TaskView = { ...sampleTask, id: "task-other", title: "另一个任务" };
     const wontDoTask: TaskView = { ...sampleTask, id: "task-drop", title: "已放弃任务", status: "wont_do" };
     const { view, client, onStartFocus } = renderModal({
@@ -409,23 +464,40 @@ describe("AICopilotModal invariants", () => {
       initialBreakdownTask: { id: "task-launch", title: "筹备版本发布" },
     });
 
-    // wont_do excluded from Breakdown dropdown
-    expect(view.queryByRole("option", { name: "已放弃任务" })).toBeNull();
+    // Locked target card displays selected task directly
+    expect(view.getByText("当前拆解目标")).toBeTruthy();
+    expect(view.getByText("筹备版本发布")).toBeTruthy();
 
-    // Flow A: Apply first -> post-apply focus-ready card remains usable even after changing dropdown
-    fireEvent.click(view.getByRole("button", { name: "生成拆解计划" }));
+    // Flow A: Apply first -> post-apply focus-ready card remains usable even after switching target task
+    fireEvent.click(view.getByRole("button", { name: "生成步骤" }));
     await waitFor(() => expect(view.getByText("+ 整理发版说明")).toBeTruthy());
 
-    fireEvent.change(view.getByLabelText("选择要拆解的任务"), { target: { value: "task-other" } });
+    fireEvent.click(view.getByRole("button", { name: "更换任务" }));
+    // wont_do excluded from searchable task picker; Enter in search box must NOT submit old task
+    expect(view.queryByRole("option", { name: "已放弃任务" })).toBeNull();
+    const searchInput = view.getByLabelText("搜索要拆解的任务");
+    fireEvent.change(searchInput, { target: { value: "另一个" } });
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    fireEvent.submit(searchInput.closest("form")!);
+    expect(client.proposeBreakdown).toHaveBeenCalledTimes(1);
+    // Cancel picking restores locked card cleanly
+    fireEvent.click(view.getByRole("button", { name: "取消" }));
+    expect(view.getByText("当前拆解目标")).toBeTruthy();
+    // Re-open picker and select "另一个任务"
+    fireEvent.click(view.getByRole("button", { name: "更换任务" }));
+    fireEvent.change(view.getByLabelText("搜索要拆解的任务"), { target: { value: "另一个" } });
+    fireEvent.click(view.getByRole("option", { name: "另一个任务" }));
+    expect(view.getByText("另一个任务")).toBeTruthy();
+
     fireEvent.click(view.getByRole("button", { name: "确认应用" }));
     await waitFor(() => {
       expect(client.applyProposal).toHaveBeenCalledTimes(1);
       expect(view.getByLabelText("拆解已应用专注建议")).toBeTruthy();
     });
-    fireEvent.click(view.getByRole("button", { name: "按推荐时长开始专注" }));
+    fireEvent.click(view.getByRole("button", { name: "立即开始专注" }));
     expect(onStartFocus).toHaveBeenCalledWith("task-launch", 35);
 
-    // Flow B: Click "应用并按推荐时长开始专注" inside preview -> commits subtasks BEFORE starting focus,
+    // Flow B: Click "应用并开始专注" inside preview -> commits subtasks BEFORE starting focus,
     // and skips focus if applyProposal fails
     const events: string[] = [];
     let failFlowB = true;
@@ -449,36 +521,35 @@ describe("AICopilotModal invariants", () => {
         tasks={[sampleTask, otherTask, wontDoTask]}
         initialTab="breakdown"
         initialBreakdownTask={{ id: "task-launch", title: "筹备版本发布" }}
+        activationKey={2}
         onClose={() => {}}
-        onConfigChange={() => {}}
         onStartFocus={orderedFocus}
         client={client}
       />
     );
-    fireEvent.change(view.getByLabelText("选择要拆解的任务"), { target: { value: "task-launch" } });
-    fireEvent.click(view.getByRole("button", { name: "生成拆解计划" }));
-    await waitFor(() => expect(view.getByRole("button", { name: /应用并按推荐时长开始专注/ })).toBeTruthy());
+    fireEvent.click(view.getByRole("button", { name: "生成步骤" }));
+    await waitFor(() => expect(view.getByRole("button", { name: "应用并开始专注" })).toBeTruthy());
 
     // First attempt fails -> must NOT invoke onStartFocus
-    fireEvent.click(view.getByRole("button", { name: /应用并按推荐时长开始专注/ }));
+    fireEvent.click(view.getByRole("button", { name: "应用并开始专注" }));
     await waitFor(() => expect(view.getByRole("alert").textContent).toContain("write busy"));
     expect(orderedFocus).toHaveBeenCalledTimes(0);
 
     // Second attempt succeeds -> apply resolves BEFORE focus starts
-    fireEvent.click(view.getByRole("button", { name: /应用并按推荐时长开始专注/ }));
+    fireEvent.click(view.getByRole("button", { name: "应用并开始专注" }));
     await waitFor(() => expect(orderedFocus).toHaveBeenCalledWith("task-launch", 35));
     expect(events).toEqual(["apply-start", "apply-start", "apply-done", "focus-start"]);
 
     // Empty open tasks renders guidance card with shortcut to Capture
     view.unmount();
     const emptyBd = renderModal({ initialTab: "breakdown", tasks: [wontDoTask] });
-    await waitFor(() => expect(emptyBd.view.getByLabelText("最近 AI 变更记录")).toBeTruthy());
+    await waitFor(() => expect(emptyBd.view.getByRole("button", { name: "查看变更记录" })).toBeTruthy());
     expect(emptyBd.view.getByText("暂无可拆解的未完成任务")).toBeTruthy();
-    fireEvent.click(emptyBd.view.getByRole("button", { name: "前往混沌捕获" }));
-    expect(emptyBd.view.getByLabelText("混沌捕获输入")).toBeTruthy();
+    fireEvent.click(emptyBd.view.getByRole("button", { name: "前往整理录入" }));
+    expect(emptyBd.view.getByLabelText("粘贴想法、会议纪要或零散待办")).toBeTruthy();
   });
 
-  test("cancelling in-flight request aborts AbortSignal, modal close aborts, and errors offer Settings recovery link", async () => {
+  test("cancelling in-flight request aborts AbortSignal and config errors offer Settings recovery link", async () => {
     let capturedSignal: AbortSignal | undefined;
     let resolvePending!: (proposal: AIProposal) => void;
     let callCount = 0;
@@ -494,10 +565,10 @@ describe("AICopilotModal invariants", () => {
       }),
     });
 
-    const { view } = renderModal({ client });
-    const textarea = view.getByLabelText("混沌捕获输入") as HTMLTextAreaElement;
+    const { view, onOpenSettings } = renderModal({ client });
+    const textarea = view.getByLabelText("粘贴想法、会议纪要或零散待办") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "保留这段不能丢失的草稿" } });
-    fireEvent.click(view.getByRole("button", { name: /生成变更计划/ }));
+    fireEvent.click(view.getByRole("button", { name: /提取任务/ }));
 
     await waitFor(() => expect(capturedSignal).toBeDefined());
     fireEvent.click(view.getByRole("button", { name: "取消生成" }));
@@ -511,17 +582,17 @@ describe("AICopilotModal invariants", () => {
     expect(view.queryByText("提交发版检查清单")).toBeNull();
 
     // Connection refused error shows Chinese copy + one-click "前往模型设置" recovery button
-    fireEvent.click(view.getByRole("button", { name: /生成变更计划/ }));
+    fireEvent.click(view.getByRole("button", { name: /提取任务/ }));
     await waitFor(() => {
       expect(view.getByRole("alert").textContent).toContain("无法连接到模型服务");
       expect(textarea.value).toBe("保留这段不能丢失的草稿");
       expect(view.getByRole("button", { name: "前往模型设置" })).toBeTruthy();
     });
     fireEvent.click(view.getByRole("button", { name: "前往模型设置" }));
-    expect(view.getByLabelText("接口 Base URL")).toBeTruthy();
+    expect(onOpenSettings).toHaveBeenCalledWith("ai");
   });
 
-  test("recent batch undo humanizes conflicts, supports dismiss, force undo, normal undo, error alert, and undone badge", async () => {
+  test("recent batch history stays collapsed by default, expands on toggle, humanizes conflicts, and supports dismiss/force/normal undo", async () => {
     let mode: "conflict" | "normal" | "error" = "conflict";
     const undoMock = mock(async (_batchId: string, force: boolean): Promise<UndoBatchOutcome> => {
       if (mode === "error") throw new Error("undo failed");
@@ -541,7 +612,7 @@ describe("AICopilotModal invariants", () => {
         undone: true,
         result: {
           batchId: "batch-101",
-          summary: "AI 混沌捕获：2 项变更",
+          summary: "AI 整理录入：2 项变更",
           forced: force,
           restoredTasks: ["task-launch"],
           restoredSubtasks: [],
@@ -566,8 +637,12 @@ describe("AICopilotModal invariants", () => {
     });
     const { view, onApplied } = renderModal({ client });
 
-    await waitFor(() => expect(view.getByText("AI 混沌捕获：2 项变更")).toBeTruthy());
-    // Older batches collapse cleanly inside disclosure showing 已撤销 badge
+    // Collapsed by default behind header history toggle with active count badge
+    await waitFor(() => expect(view.getByRole("button", { name: "查看变更记录" })).toBeTruthy());
+    expect(view.queryByLabelText("最近 AI 变更记录")).toBeNull();
+
+    fireEvent.click(view.getByRole("button", { name: "查看变更记录" }));
+    await waitFor(() => expect(view.getByText("AI 整理录入：2 项变更")).toBeTruthy());
     expect(view.getByText("更早的 1 条变更记录")).toBeTruthy();
     expect(view.getByText("已撤销")).toBeTruthy();
 
@@ -598,15 +673,38 @@ describe("AICopilotModal invariants", () => {
 
     // Normal undo & error alert paths
     mode = "normal";
+    let allUndone = false;
+    client.listRecentBatches = mock(async () =>
+      allUndone ? [{ ...sampleBatch, undoneAtMs: 1_700_000_999_000 }, olderUndone] : [sampleBatch, olderUndone]
+    );
+    allUndone = true;
     fireEvent.click(view.getByRole("button", { name: "撤销" }));
     await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(2));
 
+    // Even when activeBatchCount drops to 0, collapse toggle stays available so history strip isn't trapped open
+    expect(view.getByLabelText("最近 AI 变更记录")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "收起变更记录" }));
+    expect(view.queryByLabelText("最近 AI 变更记录")).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "查看变更记录" }));
+    expect(view.getByLabelText("最近 AI 变更记录")).toBeTruthy();
+
+    // Error alert path when undo fails on an active batch
+    allUndone = false;
     mode = "error";
-    fireEvent.click(view.getByRole("button", { name: "撤销" }));
-    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("undo failed"));
+    view.unmount();
+    const errUndoView = renderModal({
+      client: createMockClient({
+        undoBatch: mock(async () => { throw new Error("undo failed"); }),
+        listRecentBatches: mock(async () => [sampleBatch]),
+      }),
+    });
+    await waitFor(() => expect(errUndoView.view.getByRole("button", { name: "查看变更记录" })).toBeTruthy());
+    fireEvent.click(errUndoView.view.getByRole("button", { name: "查看变更记录" }));
+    fireEvent.click(errUndoView.view.getByRole("button", { name: "撤销" }));
+    await waitFor(() => expect(errUndoView.view.getByRole("alert").textContent).toContain("undo failed"));
   });
 
-  test("enforces accessible tabs, busy locks (Escape/backdrop/close/tab/onBusyChange), and close-abort", async () => {
+  test("enforces accessible 4-tab bar, overlay busy locks, close-abort, and non-blocking docked aside layout", async () => {
     let capturedSignal: AbortSignal | undefined;
     let resolvePending!: (proposal: AIProposal) => void;
     const client = createMockClient({
@@ -615,49 +713,76 @@ describe("AICopilotModal invariants", () => {
         return new Promise<AIProposal>((resolve) => { resolvePending = resolve; });
       }),
     });
-    const { view, onClose, onBusyChange } = renderModal({ client });
+    const { view, onClose, onBusyChange } = renderModal({ client, layout: "overlay" });
 
-    // WAI-ARIA tablist/tab/tabpanel & ArrowRight/Home/End keyboard navigation
+    // WAI-ARIA tablist/tab/tabpanel & ArrowRight/Home/End keyboard navigation across 4 workflow tabs
     const tablist = view.getByRole("tablist");
-    const captureTab = view.getByRole("tab", { name: "混沌捕获" });
+    const captureTab = view.getByRole("tab", { name: "整理录入" });
     expect(view.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(captureTab.id);
     fireEvent.keyDown(tablist, { key: "ArrowRight" });
-    expect(view.getByRole("tab", { name: "智能排期" }).getAttribute("aria-selected")).toBe("true");
+    expect(view.getByRole("tab", { name: "日程排期" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(tablist, { key: "End" });
-    expect(view.getByRole("tab", { name: "模型设置" }).getAttribute("aria-selected")).toBe("true");
+    expect(view.getByRole("tab", { name: "周期复盘" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(tablist, { key: "Home" });
-    expect(view.getByRole("tab", { name: "混沌捕获" }).getAttribute("aria-selected")).toBe("true");
+    expect(view.getByRole("tab", { name: "整理录入" }).getAttribute("aria-selected")).toBe("true");
 
     // Start in-flight request -> Escape, backdrop click, close button, and sibling tabs are locked
-    fireEvent.change(view.getByLabelText("混沌捕获输入"), { target: { value: "测试忙锁" } });
-    fireEvent.click(view.getByRole("button", { name: /生成变更计划/ }));
+    fireEvent.change(view.getByLabelText("粘贴想法、会议纪要或零散待办"), { target: { value: "测试忙锁" } });
+    fireEvent.click(view.getByRole("button", { name: /提取任务/ }));
     await waitFor(() => expect(view.getByRole("button", { name: "取消生成" })).toBeTruthy());
     expect(onBusyChange).toHaveBeenCalledWith(true);
 
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.click(view.getByRole("dialog").parentElement!);
     expect((view.getByRole("button", { name: "关闭 AI 助手" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((view.getByRole("tab", { name: "智能排期" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((view.getByRole("tab", { name: "日程排期" }) as HTMLButtonElement).disabled).toBe(true);
     expect(onClose).toHaveBeenCalledTimes(0);
 
     // Closing modal via open=false aborts in-flight signal cleanly
     view.rerender(
       <AICopilotModal
         open={false}
+        layout="overlay"
         config={enabledConfig}
         lists={[sampleList]}
         tasks={[sampleTask]}
         onClose={onClose}
-        onConfigChange={() => {}}
         onBusyChange={onBusyChange}
         client={client}
       />
     );
     expect(capturedSignal?.aborted).toBe(true);
     await act(async () => { resolvePending(sampleCaptureProposal); });
+
+    // Docked mode renders non-blocking <aside> (not dialog), focuses primary input on open, and ignores Escape
+    const onDockedClose = mock(() => {});
+    const docked = renderModal({ layout: "docked", onClose: onDockedClose, initialTab: "capture", activationKey: 1 });
+    expect(docked.view.queryByRole("dialog")).toBeNull();
+    expect(docked.view.getByRole("complementary", { name: "AI 助手" })).toBeTruthy();
+    expect(document.activeElement).toBe(docked.view.getByLabelText("粘贴想法、会议纪要或零散待办"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDockedClose).toHaveBeenCalledTimes(0);
+
+    // Re-activating via activationKey switches docked tab even while already open
+    docked.view.rerender(
+      <AICopilotModal
+        open={true}
+        layout="docked"
+        config={enabledConfig}
+        lists={[sampleList]}
+        tasks={[sampleTask]}
+        initialTab="review"
+        activationKey={2}
+        onClose={onDockedClose}
+        client={docked.client}
+      />
+    );
+    await waitFor(() => {
+      expect(docked.view.getByRole("tab", { name: "周期复盘" }).getAttribute("aria-selected")).toBe("true");
+    });
   });
 
-  test("covers settings testConnection/cancel, two-step ClearAPIKey, save failure key retention, /models discovery, and streaming reasoning status", async () => {
+  test("covers AISettingsPanel testConnection/cancel, two-step ClearAPIKey, save failure key retention, /models discovery, and collapsed-by-default streaming reasoning", async () => {
     let finishStream!: (proposal: AIProposal) => void;
     let streamCb: ((ev: StreamEvent) => void) | undefined;
     let testAbortSignal: AbortSignal | undefined;
@@ -700,24 +825,26 @@ describe("AICopilotModal invariants", () => {
       ),
     });
 
-    const { view } = renderModal({
-      client,
-      initialTab: "settings",
-      config: {
-        enabled: true,
-        preset: "deepseek",
-        baseUrl: "https://api.deepseek.com",
-        model: "deepseek-flash",
-        hasApiKey: true,
-      },
-    });
+    const settingsView = render(
+      <AISettingsPanel
+        client={client}
+        config={{
+          enabled: true,
+          preset: "deepseek",
+          baseUrl: "https://api.deepseek.com",
+          model: "deepseek-flash",
+          hasApiKey: true,
+        }}
+        onConfigChange={() => {}}
+      />
+    );
 
     // 1) Two-step ClearAPIKey confirmation clears ONLY saved key without committing edited model
-    fireEvent.change(view.getByLabelText("模型名称"), { target: { value: "edited-draft-model" } });
-    fireEvent.click(view.getByRole("button", { name: "清除已存密钥" }));
+    fireEvent.change(settingsView.getByLabelText("模型名称"), { target: { value: "edited-draft-model" } });
+    fireEvent.click(settingsView.getByRole("button", { name: "清除已存密钥" }));
     expect(client.saveConfig).toHaveBeenCalledTimes(0);
-    expect(view.getByText(/确认从系统钥匙串永久删除/)).toBeTruthy();
-    fireEvent.click(view.getByRole("button", { name: "确认清除密钥" }));
+    expect(settingsView.getByText(/确认从系统钥匙串永久删除/)).toBeTruthy();
+    fireEvent.click(settingsView.getByRole("button", { name: "确认清除密钥" }));
     await waitFor(() => {
       expect(client.saveConfig).toHaveBeenCalledWith({
         enabled: true,
@@ -726,50 +853,51 @@ describe("AICopilotModal invariants", () => {
         model: "deepseek-flash",
         clearApiKey: true,
       });
-      expect(view.getByText(/已清除该预设保存的 API Key/)).toBeTruthy();
+      expect(settingsView.getByText(/已清除该预设保存的 API Key/)).toBeTruthy();
     });
 
     // 2) Failed save preserves unsaved API key input
-    const keyInput = view.getByLabelText(/API Key/) as HTMLInputElement;
+    const keyInput = settingsView.getByLabelText(/API Key/) as HTMLInputElement;
     fireEvent.change(keyInput, { target: { value: "sk-keep-on-fail" } });
-    fireEvent.click(view.getByRole("button", { name: "保存配置" }));
+    fireEvent.click(settingsView.getByRole("button", { name: "保存配置" }));
     await waitFor(() => {
-      expect(view.getByRole("alert").textContent).toContain("keychain locked");
+      expect(settingsView.getByRole("alert").textContent).toContain("keychain locked");
       expect(keyInput.value).toBe("sk-keep-on-fail");
     });
 
     // 3) Test connection cancel, success banner, and stale-result suppression (versionRef)
-    fireEvent.click(view.getByRole("button", { name: "测试连接" }));
-    await waitFor(() => expect(view.getByRole("button", { name: "取消请求" })).toBeTruthy());
-    fireEvent.click(view.getByRole("button", { name: "取消请求" }));
+    fireEvent.click(settingsView.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => expect(settingsView.getByRole("button", { name: "取消请求" })).toBeTruthy());
+    fireEvent.click(settingsView.getByRole("button", { name: "取消请求" }));
     expect(testAbortSignal?.aborted).toBe(true);
 
-    fireEvent.click(view.getByRole("button", { name: "测试连接" }));
+    fireEvent.click(settingsView.getByRole("button", { name: "测试连接" }));
     await waitFor(() => {
-      const statuses = view.getAllByRole("status").map((el) => el.textContent ?? "");
+      const statuses = settingsView.getAllByRole("status").map((el) => el.textContent ?? "");
       expect(statuses.some((txt) => txt.includes("连接成功：deepseek-flash（42 ms）"))).toBe(true);
     });
 
     // Start a third testConnection, mutate model before it resolves -> stale result must be suppressed
-    fireEvent.click(view.getByRole("button", { name: "测试连接" }));
+    fireEvent.click(settingsView.getByRole("button", { name: "测试连接" }));
     await waitFor(() => expect(resolveStaleTest).toBeDefined());
-    fireEvent.change(view.getByLabelText("模型名称"), { target: { value: "deepseek-v4-pro" } });
+    fireEvent.change(settingsView.getByLabelText("模型名称"), { target: { value: "deepseek-v4-pro" } });
     await act(async () => {
       resolveStaleTest({ ok: true, model: "stale-model", latencyMs: 99, message: "stale" });
       await Promise.resolve();
     });
-    expect(view.queryByText(/stale-model/)).toBeNull();
+    expect(settingsView.queryByText(/stale-model/)).toBeNull();
 
     // 4) Dynamic /models discovery picker
-    fireEvent.click(view.getByRole("button", { name: "拉取模型" }));
-    await waitFor(() => expect(view.getByLabelText("选择已拉取模型")).toBeTruthy());
-    fireEvent.change(view.getByLabelText("选择已拉取模型"), { target: { value: "deepseek-v4-pro" } });
-    expect((view.getByLabelText("模型名称") as HTMLInputElement).value).toBe("deepseek-v4-pro");
+    fireEvent.click(settingsView.getByRole("button", { name: "拉取模型" }));
+    await waitFor(() => expect(settingsView.getByLabelText("选择已拉取模型")).toBeTruthy());
+    fireEvent.change(settingsView.getByLabelText("选择已拉取模型"), { target: { value: "deepseek-v4-pro" } });
+    expect((settingsView.getByLabelText("模型名称") as HTMLInputElement).value).toBe("deepseek-v4-pro");
+    settingsView.unmount();
 
-    // 5) Live streaming reasoning transitions status to "正在思考…" outside <details> and collapses on completion
-    fireEvent.click(view.getByRole("tab", { name: "混沌捕获" }));
-    fireEvent.change(view.getByLabelText("混沌捕获输入"), { target: { value: "整理本周发布计划" } });
-    fireEvent.click(view.getByRole("button", { name: /生成变更计划/ }));
+    // 5) Live streaming reasoning shows concise status outside <details> and stays collapsed by default
+    const { view } = renderModal({ client });
+    fireEvent.change(view.getByLabelText("粘贴想法、会议纪要或零散待办"), { target: { value: "整理本周发布计划" } });
+    fireEvent.click(view.getByRole("button", { name: /提取任务/ }));
 
     await waitFor(() => expect(streamCb).toBeDefined());
     await act(async () => {
@@ -779,13 +907,13 @@ describe("AICopilotModal invariants", () => {
     await waitFor(() => {
       expect(view.getByRole("status").textContent).toContain("正在思考…");
       const liveDetails = view.getByLabelText("流式生成进度").querySelector("details");
-      expect(liveDetails?.open).toBe(true);
+      expect(liveDetails?.open).toBe(false);
       expect(view.getByLabelText("流式生成进度").getAttribute("role")).toBeNull();
     });
     await act(async () => {
       streamCb?.({ kind: "tool_progress", chars: 256 });
     });
-    await waitFor(() => expect(view.getByText(/256 字符/)).toBeTruthy());
+    await waitFor(() => expect(view.getByText(/256 字/)).toBeTruthy());
 
     await act(async () => {
       finishStream({ ...sampleCaptureProposal, reasoning: "完整推理摘要：按重要紧急排序。" });
@@ -799,17 +927,19 @@ describe("AICopilotModal invariants", () => {
 
   test("shows empty-models feedback and clears saved-key indicator when editing Base URL origin", async () => {
     const client = createMockClient({ listModels: mock(async () => []) });
-    const { view } = renderModal({
-      client,
-      initialTab: "settings",
-      config: {
-        enabled: true,
-        preset: "deepseek",
-        baseUrl: "https://api.deepseek.com",
-        model: "deepseek-flash",
-        hasApiKey: true,
-      },
-    });
+    const view = render(
+      <AISettingsPanel
+        client={client}
+        config={{
+          enabled: true,
+          preset: "deepseek",
+          baseUrl: "https://api.deepseek.com",
+          model: "deepseek-flash",
+          hasApiKey: true,
+        }}
+        onConfigChange={() => {}}
+      />
+    );
 
     expect(view.getByText("已保存在系统钥匙串")).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "拉取模型" }));

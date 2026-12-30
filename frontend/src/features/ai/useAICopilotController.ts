@@ -2,14 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AIProposal,
   AIReviewReport,
+  ActionBatchInput,
   ActionBatchSummary,
-  ConfigView,
-  ConnectionTestInput,
-  ConnectionTestResult,
   List,
-  ListModelsInput,
-  ModelInfo,
-  SaveConfigInput,
   TaskView,
   UndoConflictError,
 } from "../../generated/mygo";
@@ -30,13 +25,11 @@ import {
 export type { AIClient, AITab, AppliedFocusReady, StreamCallback, StreamProgressState };
 export { defaultAIClient, reduceStreamEvent };
 
-type RunnerKind = "none" | "workflow" | "test" | "models";
-
 function useCancellableRunner(
   setErrState: (msg: string | null, needsSettings?: boolean) => void,
-  setNoticeState: (msg: string | null, action?: "go_workflow" | null) => void
+  setNotice: (msg: string | null) => void
 ) {
-  const [activeKind, setActiveKind] = useState<RunnerKind>("none");
+  const [generating, setGenerating] = useState(false);
   const [stream, setStream] = useState<StreamProgressState>(EMPTY_STREAM);
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef(0);
@@ -54,13 +47,12 @@ function useCancellableRunner(
     reqIdRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
-    setActiveKind("none");
+    setGenerating(false);
     setStream(EMPTY_STREAM);
   }, []);
 
   const run = useCallback(
     async <T,>(
-      kind: Exclude<RunnerKind, "none">,
       label: string,
       fn: (signal: AbortSignal, onEvent: StreamCallback) => Promise<T>,
       onSuccess: (res: T) => void
@@ -69,10 +61,10 @@ function useCancellableRunner(
       const controller = new AbortController();
       abortRef.current = controller;
       const reqId = reqIdRef.current;
-      setActiveKind(kind);
-      setStream(kind === "workflow" ? { ...EMPTY_STREAM, status: "正在请求模型…" } : EMPTY_STREAM);
+      setGenerating(true);
+      setStream({ ...EMPTY_STREAM, status: "正在请求模型…" });
       setErrState(null, false);
-      setNoticeState(null, null);
+      setNotice(null);
       const onEvent: StreamCallback = (ev) => {
         if (reqId !== reqIdRef.current || controller.signal.aborted) return;
         setStream((prev) => reduceStreamEvent(prev, ev));
@@ -87,24 +79,22 @@ function useCancellableRunner(
       } finally {
         if (reqId === reqIdRef.current) {
           abortRef.current = null;
-          setActiveKind("none");
+          setGenerating(false);
           setStream(EMPTY_STREAM);
         }
       }
     },
-    [abort, setErrState, setNoticeState]
+    [abort, setErrState, setNotice]
   );
 
   const cancel = useCallback(() => {
     abort();
-    setNoticeState("已取消本次请求，输入草稿已保留。", null);
-  }, [abort, setNoticeState]);
+    setNotice("已取消本次请求，输入草稿已保留。");
+  }, [abort, setNotice]);
 
   return {
-    generating: activeKind !== "none",
-    streaming: activeKind === "workflow",
-    testing: activeKind === "test",
-    fetchingModels: activeKind === "models",
+    generating,
+    streaming: generating,
     stream,
     abort,
     run,
@@ -181,28 +171,25 @@ function useBatchHistory(client: AIClient) {
 
 interface MutationDeps {
   client: AIClient;
-  onConfigChange: (cfg: ConfigView) => void;
   onApplied?: (msg: string) => void;
   onAppliedProposal: (target: AIProposal) => void;
   refreshBatches: () => Promise<void>;
   setUndoConflict: (c: UndoConflictError | null) => void;
   setErrState: (msg: string | null, needsSettings?: boolean) => void;
-  setNoticeState: (msg: string | null, action?: "go_workflow" | null) => void;
+  setNotice: (msg: string | null) => void;
 }
 
 function useAIMutations(deps: MutationDeps) {
   const [mutating, setMutating] = useState(false);
-  const [savingConfig, setSavingConfig] = useState(false);
   const mutatingRef = useRef(false);
 
   const runMutation = useCallback(
-    async <T,>(label: string, fn: () => Promise<T>, isSave = false): Promise<T | undefined> => {
+    async <T,>(label: string, fn: () => Promise<T>): Promise<T | undefined> => {
       if (mutatingRef.current) return undefined;
       mutatingRef.current = true;
       setMutating(true);
-      if (isSave) setSavingConfig(true);
       deps.setErrState(null, false);
-      deps.setNoticeState(null, null);
+      deps.setNotice(null);
       try {
         return await fn();
       } catch (e) {
@@ -211,19 +198,20 @@ function useAIMutations(deps: MutationDeps) {
       } finally {
         mutatingRef.current = false;
         setMutating(false);
-        if (isSave) setSavingConfig(false);
       }
     },
     [deps]
   );
 
   const applyProposal = useCallback(
-    async (target: AIProposal): Promise<boolean> => {
-      const res = await runMutation("应用变更失败", () => deps.client.applyProposal(target.plan));
+    async (target: AIProposal, overridePlan?: ActionBatchInput): Promise<boolean> => {
+      const planToApply = overridePlan ?? target.plan;
+      if (planToApply.ops.length === 0) return false;
+      const res = await runMutation("应用变更失败", () => deps.client.applyProposal(planToApply));
       if (!res) return false;
       deps.onAppliedProposal(target);
       const msg = `已应用：${res.summary}（${res.opCount} 项）`;
-      deps.setNoticeState(msg, null);
+      deps.setNotice(msg);
       await deps.refreshBatches();
       deps.onApplied?.(msg);
       return true;
@@ -241,31 +229,14 @@ function useAIMutations(deps: MutationDeps) {
       }
       deps.setUndoConflict(null);
       const msg = `已撤销：${outcome.result?.summary || "最近变更"}`;
-      deps.setNoticeState(msg, null);
+      deps.setNotice(msg);
       await deps.refreshBatches();
       deps.onApplied?.(msg);
     },
     [deps, runMutation]
   );
 
-  const saveConfig = useCallback(
-    async (input: SaveConfigInput): Promise<boolean> => {
-      const updated = await runMutation("保存配置失败", () => deps.client.saveConfig(input), true);
-      if (!updated) return false;
-      deps.onConfigChange(updated);
-      if (input.clearApiKey) {
-        deps.setNoticeState("已清除该预设保存的 API Key。", null);
-      } else if (updated.enabled) {
-        deps.setNoticeState("AI 助手已保存并启用。", "go_workflow");
-      } else {
-        deps.setNoticeState("配置已保存，但 AI 助手当前仍为关闭状态。", null);
-      }
-      return true;
-    },
-    [deps, runMutation]
-  );
-
-  return { mutating, savingConfig, applyProposal, undoBatch, saveConfig };
+  return { mutating, applyProposal, undoBatch };
 }
 
 export interface ControllerArgs {
@@ -273,8 +244,9 @@ export interface ControllerArgs {
   lists: List[];
   tasks: TaskView[];
   initialTab?: AITab;
+  initialScheduleListId?: string;
   initialBreakdownTask?: { id: string; title: string } | null;
-  onConfigChange: (cfg: ConfigView) => void;
+  activationKey?: number;
   onApplied?: (message: string) => void;
   client?: AIClient;
 }
@@ -291,8 +263,7 @@ function createGenerators(
   return {
     generateCapture: () =>
       void runner.run(
-        "workflow",
-        "生成混沌捕获计划失败",
+        "提取任务失败",
         (sig, onEv) =>
           client.proposeCapture(
             { rawText: drafts.captureText, timezone: tz, listId: drafts.captureListId || undefined },
@@ -303,7 +274,6 @@ function createGenerators(
       ),
     generateSchedule: () =>
       void runner.run(
-        "workflow",
         "生成排期建议失败",
         (sig, onEv) =>
           client.proposeSchedule(
@@ -321,7 +291,6 @@ function createGenerators(
     generateBreakdown: () => {
       onStartBreakdown();
       void runner.run(
-        "workflow",
         "生成拆解计划失败",
         (sig, onEv) =>
           client.proposeBreakdown(
@@ -338,25 +307,10 @@ function createGenerators(
     },
     generateReview: () =>
       void runner.run(
-        "workflow",
         "生成复盘报告失败",
         (sig, onEv) => client.generateReview({ days: drafts.reviewDays, timezone: tz }, sig, onEv),
         setReviewReport
       ),
-    testConnection: async (input: ConnectionTestInput) => {
-      let result: ConnectionTestResult | null = null;
-      await runner.run("test", "测试连接失败", (sig) => client.testConnection(input, sig), (res) => {
-        result = res;
-      });
-      return result;
-    },
-    listModels: async (input: ListModelsInput) => {
-      let result: ModelInfo[] | null = null;
-      await runner.run("models", "拉取模型列表失败", (sig) => client.listModels(input, sig), (res) => {
-        result = res;
-      });
-      return result;
-    },
   };
 }
 
@@ -374,12 +328,15 @@ function buildAppliedFocusReady(target: AIProposal, fallbackTaskId: string): App
 function useModalLifecycleSync(
   open: boolean,
   initialTab: AITab | undefined,
+  initialScheduleListId: string | undefined,
   initialBreakdownTask: { id: string; title: string } | null | undefined,
+  activationKey: number | undefined,
   callbacks: {
     abort: () => void;
     refreshBatches: () => Promise<void>;
     resetView: () => void;
     setTab: (t: AITab) => void;
+    setScheduleListId: (id: string) => void;
     setBreakdownTaskId: (id: string) => void;
   }
 ) {
@@ -397,56 +354,59 @@ function useModalLifecycleSync(
       cbRef.current.setTab("breakdown");
     } else if (initialTab) {
       cbRef.current.setTab(initialTab);
+      if (initialTab === "schedule" && initialScheduleListId !== undefined) {
+        cbRef.current.setScheduleListId(initialScheduleListId);
+      }
     }
     void cbRef.current.refreshBatches();
-  }, [open, initialTab, initialBreakdownTask]);
+  }, [open, initialTab, initialScheduleListId, initialBreakdownTask, activationKey]);
 }
 
 function useSyncTargetTabOnOpen(
   open: boolean,
   initialTab: AITab | undefined,
   breakdownId: string | undefined,
+  activationKey: number | undefined,
   tab: AITab,
   setTab: (t: AITab) => void
 ) {
-  const [prev, setPrev] = useState({ open, initialTab, breakdownId });
+  const [prev, setPrev] = useState({ open, initialTab, breakdownId, activationKey });
   const target: AITab | null = breakdownId ? "breakdown" : initialTab ?? null;
-  if (open && (!prev.open || prev.initialTab !== initialTab || prev.breakdownId !== breakdownId)) {
-    setPrev({ open, initialTab, breakdownId });
+  if (
+    open &&
+    (!prev.open ||
+      prev.initialTab !== initialTab ||
+      prev.breakdownId !== breakdownId ||
+      prev.activationKey !== activationKey)
+  ) {
+    setPrev({ open, initialTab, breakdownId, activationKey });
     if (target && tab !== target) setTab(target);
   } else if (!open && prev.open) {
-    setPrev({ open: false, initialTab, breakdownId });
+    setPrev({ open: false, initialTab, breakdownId, activationKey });
   }
 }
 
 export function useAICopilotController(args: ControllerArgs) {
   const client = args.client ?? defaultAIClient;
   const [tab, setTab] = useState<AITab>(args.initialBreakdownTask?.id ? "breakdown" : args.initialTab ?? "capture");
-  useSyncTargetTabOnOpen(args.open, args.initialTab, args.initialBreakdownTask?.id, tab, setTab);
+  useSyncTargetTabOnOpen(args.open, args.initialTab, args.initialBreakdownTask?.id, args.activationKey, tab, setTab);
   const [proposal, setProposal] = useState<AIProposal | null>(null);
   const [appliedFocusReady, setAppliedFocusReady] = useState<AppliedFocusReady | null>(null);
   const [reviewReport, setReviewReport] = useState<AIReviewReport | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [errNeedsSettings, setErrNeedsSettings] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [noticeAction, setNoticeAction] = useState<"go_workflow" | null>(null);
 
   const setErrState = useCallback((msg: string | null, needsSettings = false) => {
     setErr(msg);
     setErrNeedsSettings(Boolean(msg && needsSettings));
   }, []);
 
-  const setNoticeState = useCallback((msg: string | null, action: "go_workflow" | null = null) => {
-    setNotice(msg);
-    setNoticeAction(msg ? action : null);
-  }, []);
-
   const drafts = useAIDrafts(args.initialBreakdownTask?.id ?? "", args.lists, args.tasks, args.initialBreakdownTask);
-  const runner = useCancellableRunner(setErrState, setNoticeState);
+  const runner = useCancellableRunner(setErrState, setNotice);
   const history = useBatchHistory(client);
   const mutations = useAIMutations({
     client,
-    onConfigChange: args.onConfigChange,
     onApplied: args.onApplied,
     onAppliedProposal: (target) => {
       setProposal(null);
@@ -458,30 +418,38 @@ export function useAICopilotController(args: ControllerArgs) {
     refreshBatches: history.refreshBatches,
     setUndoConflict: history.setUndoConflict,
     setErrState,
-    setNoticeState,
+    setNotice,
   });
 
-  useModalLifecycleSync(args.open, args.initialTab, args.initialBreakdownTask, {
-    abort: runner.abort,
-    refreshBatches: history.refreshBatches,
-    resetView: () => {
-      setErrState(null, false);
-      setNoticeState(null, null);
-      setProposal(null);
-      setAppliedFocusReady(null);
-      setReviewReport((prev) => (prev ? { ...prev, suggestedProposal: undefined } : prev));
-      history.setUndoConflict(null);
-    },
-    setTab,
-    setBreakdownTaskId: drafts.setBreakdownTaskId,
-  });
+  useModalLifecycleSync(
+    args.open,
+    args.initialTab,
+    args.initialScheduleListId,
+    args.initialBreakdownTask,
+    args.activationKey,
+    {
+      abort: runner.abort,
+      refreshBatches: history.refreshBatches,
+      resetView: () => {
+        setErrState(null, false);
+        setNotice(null);
+        setProposal(null);
+        setAppliedFocusReady(null);
+        setReviewReport((prev) => (prev ? { ...prev, suggestedProposal: undefined } : prev));
+        history.setUndoConflict(null);
+      },
+      setTab,
+      setScheduleListId: drafts.setScheduleListId,
+      setBreakdownTaskId: drafts.setBreakdownTaskId,
+    }
+  );
 
   const generators = createGenerators(client, drafts, runner, setProposal, setReviewReport, () => setAppliedFocusReady(null));
 
   return {
     tab, setTab, proposal, setProposal, appliedFocusReady, setAppliedFocusReady,
     reviewReport, setReviewReport, err, errNeedsSettings, clearErr: () => setErrState(null, false),
-    notice, noticeAction, clearNotice: () => setNoticeState(null, null),
+    notice, clearNotice: () => setNotice(null),
     drafts, runner, history, mutations, busy: runner.generating || mutations.mutating, ...generators,
   };
 }

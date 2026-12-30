@@ -21,7 +21,7 @@ import {
 } from "../../generated/mygo";
 import { runWithMyGoChannel } from "../../lib/mygoChannel";
 
-export type AITab = "capture" | "schedule" | "breakdown" | "review" | "agents" | "settings";
+export type AITab = "capture" | "schedule" | "breakdown" | "review";
 
 export interface StreamProgressState {
   status: string;

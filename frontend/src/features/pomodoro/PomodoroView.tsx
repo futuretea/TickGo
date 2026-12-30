@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { FocusStats, Phase, Snapshot, State, Status as SyncStatus, TaskView } from "../../generated/mygo";
-import { MenuIcon } from "../../components/Icons";
+import { MenuIcon, SparklesIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
 import { SlidingPill } from "../../components/SlidingIndicator";
 import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
@@ -20,6 +20,8 @@ interface PomodoroViewProps {
   onStop: () => Promise<void>;
   onOpenMobileDrawer: () => void;
   onOpenSync: () => void;
+  aiEnabled?: boolean;
+  onOpenAIReview?: () => void;
 }
 
 const PRESETS = [15, 25, 45];
@@ -198,11 +200,15 @@ function usePomodoroSelection(tasks: TaskView[], snapshot: Snapshot | null) {
 function PomodoroHeader({
   completedCycles,
   syncStatus,
+  aiEnabled,
+  onOpenAIReview,
   onOpenMobileDrawer,
   onOpenSync,
 }: {
   completedCycles: number;
   syncStatus: SyncStatus | null;
+  aiEnabled?: boolean;
+  onOpenAIReview?: () => void;
   onOpenMobileDrawer: () => void;
   onOpenSync: () => void;
 }) {
@@ -220,7 +226,19 @@ function PomodoroHeader({
           </p>
         </div>
       </div>
-      <MobileSyncButton syncStatus={syncStatus} onClick={onOpenSync} />
+      <div className="flex shrink-0 items-center gap-1.5">
+        {aiEnabled && onOpenAIReview && (
+          <button
+            type="button"
+            onClick={onOpenAIReview}
+            className="tg-btn-secondary inline-flex min-h-10 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--accent-text)]"
+          >
+            <SparklesIcon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+            <span>AI 复盘</span>
+          </button>
+        )}
+        <MobileSyncButton syncStatus={syncStatus} onClick={onOpenSync} />
+      </div>
     </header>
   );
 }
@@ -262,6 +280,8 @@ export function PomodoroView(props: PomodoroViewProps) {
       <PomodoroHeader
         completedCycles={props.snapshot?.completedCycles ?? 0}
         syncStatus={props.syncStatus}
+        aiEnabled={props.aiEnabled}
+        onOpenAIReview={props.onOpenAIReview}
         onOpenMobileDrawer={props.onOpenMobileDrawer}
         onOpenSync={props.onOpenSync}
       />

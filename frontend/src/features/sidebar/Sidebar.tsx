@@ -10,6 +10,7 @@ import {
   ListIcon,
   QuadrantIcon,
   SearchIcon,
+  SettingsIcon,
   SparklesIcon,
   SunIcon,
   TimerIcon,
@@ -31,8 +32,10 @@ interface SidebarProps {
   pomodoro: Snapshot | null;
   syncStatus: SyncStatus | null;
   onOpenSync: () => void;
+  onOpenSettings?: () => void;
   onOpenBackup?: () => void;
   aiEnabled?: boolean;
+  aiOpen?: boolean;
   onOpenAI?: () => void;
   onCreateList: (name: string, color: string) => Promise<boolean>;
   onUpdateList: (id: string, name: string, color: string) => Promise<boolean>;
@@ -293,49 +296,64 @@ function SmartViewsNav({
   );
 }
 
+function SidebarAIButton({
+  aiEnabled,
+  aiOpen,
+  onClick,
+}: {
+  aiEnabled?: boolean;
+  aiOpen?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={aiOpen}
+      title="打开 AI 助手 (⌘J / Ctrl+J)"
+      className={`flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors md:min-h-9 ${
+        aiOpen
+          ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+          : "tg-btn-ghost text-[var(--text-primary)]"
+      }`}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <SparklesIcon className={`h-4 w-4 shrink-0 ${aiEnabled || aiOpen ? "text-[var(--accent)]" : "text-[var(--text-tertiary)]"}`} />
+        <span className="truncate">AI 助手</span>
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        <kbd className="hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[11px] leading-none font-medium text-[var(--text-secondary)] md:inline">
+          ⌘J
+        </kbd>
+        {aiEnabled && !aiOpen && (
+          <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+        )}
+      </span>
+    </button>
+  );
+}
+
 function SidebarSyncFooter({
   syncStatus,
   aiEnabled,
+  aiOpen,
   onOpenAI,
   onOpenBackup,
+  onOpenSettings,
   onClick,
 }: {
   syncStatus: SyncStatus | null;
   aiEnabled?: boolean;
+  aiOpen?: boolean;
   onOpenAI?: () => void;
   onOpenBackup?: () => void;
+  onOpenSettings?: () => void;
   onClick: () => void;
 }) {
   const showPending = Boolean(syncStatus?.loggedIn && syncStatus.pendingCount > 0);
   return (
-    <div className="space-y-0.5 border-t border-[var(--border-subtle)] p-2">
-      {onOpenAI && (
-        <button
-          type="button"
-          onClick={onOpenAI}
-          title="打开 AI 助手 (⌘J / Ctrl+J)"
-          className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] md:min-h-9"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <SparklesIcon className={`h-4 w-4 shrink-0 ${aiEnabled ? "text-[var(--accent)]" : "text-[var(--text-tertiary)]"}`} />
-            <span className="truncate">AI 助手</span>
-          </span>
-          <span className="flex shrink-0 items-center gap-1.5">
-            <kbd className="hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[11px] leading-none font-medium text-[var(--text-secondary)] md:inline">
-              ⌘J
-            </kbd>
-            <span
-              className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
-                aiEnabled
-                  ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                  : "bg-[var(--bg-active)] text-[var(--text-secondary)]"
-              }`}
-            >
-              {aiEnabled ? "已启用" : "未开启"}
-            </span>
-          </span>
-        </button>
-      )}
+    <div className="space-y-1 border-t border-[var(--border-subtle)] p-2">
+      {onOpenAI && <SidebarAIButton aiEnabled={aiEnabled} aiOpen={aiOpen} onClick={onOpenAI} />}
       {onOpenBackup && (
         <button
           type="button"
@@ -349,21 +367,34 @@ function SidebarSyncFooter({
           <span className="shrink-0 text-[11px] text-[var(--text-tertiary)]">JSON</span>
         </button>
       )}
-      <button
-        type="button"
-        onClick={onClick}
-        className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] md:min-h-9"
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          <CloudIcon className={`h-4 w-4 shrink-0 ${syncIconColorClass(syncStatus)} ${syncStatus?.state === "syncing" ? "tg-sync-breathe" : ""}`} />
-          <span className="truncate">{resolveSyncFooterLabel(syncStatus)}</span>
-        </span>
-        {showPending && syncStatus && (
-          <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--accent-text)]">
-            {syncStatus.pendingCount}
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={onClick}
+          className="tg-btn-ghost flex min-h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] md:min-h-9"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <CloudIcon className={`h-4 w-4 shrink-0 ${syncIconColorClass(syncStatus)} ${syncStatus?.state === "syncing" ? "tg-sync-breathe" : ""}`} />
+            <span className="truncate">{resolveSyncFooterLabel(syncStatus)}</span>
           </span>
+          {showPending && syncStatus && (
+            <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--accent-text)]">
+              {syncStatus.pendingCount}
+            </span>
+          )}
+        </button>
+        {onOpenSettings && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label="打开设置"
+            title="设置（云同步、AI 模型、外部 Agent、本地备份）"
+            className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] md:h-9 md:w-9"
+          >
+            <SettingsIcon className="h-4 w-4" />
+          </button>
         )}
-      </button>
+      </div>
     </div>
   );
 }
@@ -411,6 +442,7 @@ export function Sidebar(props: SidebarProps) {
       <SidebarSyncFooter
         syncStatus={props.syncStatus}
         aiEnabled={props.aiEnabled}
+        aiOpen={props.aiOpen}
         onOpenAI={
           props.onOpenAI
             ? () => {
@@ -423,6 +455,14 @@ export function Sidebar(props: SidebarProps) {
           props.onOpenBackup
             ? () => {
                 props.onOpenBackup?.();
+                props.onCloseMobile?.();
+              }
+            : undefined
+        }
+        onOpenSettings={
+          props.onOpenSettings
+            ? () => {
+                props.onOpenSettings?.();
                 props.onCloseMobile?.();
               }
             : undefined
