@@ -263,6 +263,18 @@ export PATH="$HOME/.local/share/tickgo-cli:$PATH"   # 可写入 ~/.zshrc 使其�
 tickgo doctor --json
 ```
 
+### 配套 Agent Skill（`skills/tickgo`）
+
+仓库内置面向日常使用 `tickgo` CLI / MCP 的 Agent Skill：[skills/tickgo/SKILL.md](skills/tickgo/SKILL.md)（含完整命令、批次 Schema 与 MCP 工具参考 [skills/tickgo/references/cli-and-mcp.md](skills/tickgo/references/cli-and-mcp.md)），规范 Agent 执行「先 `doctor`/`context` 探路、批量排期先 `preview` 确认再 `apply`、撤销冲突先展示再决定是否 `--force`、只读场景用 `mcp --read-only`」工作流。
+
+如需在本地 Claude Code / Codex / Antigravity 等支持 Agent Skills 的客户端启用，可将目录软链或复制到对应全局目录：
+
+```bash
+# 示例：链接到通用 ~/.agents/skills 目录（或 ~/.claude/skills/tickgo）
+mkdir -p ~/.agents/skills
+ln -s "$(pwd)/skills/tickgo" ~/.agents/skills/tickgo
+```
+
 ### 本地打包
 
 ```bash
