@@ -91,7 +91,7 @@ graph TB
 | 客户端同步并发与生命周期 | `internal/client/syncer/{syncer.go,http.go,ws.go}`、`cmd/app/main.go` | 固定锁序、令牌轮换顺序、WS 控制帧解耦与前后台重连探活 |
 | 服务端会话轮换与重放防护 | `internal/server/store/auth.go`、`internal/server/auth/{jwt.go,password.go}` | 单事务会话轮换、重放整族吊销、改密清会话与 Argon2id |
 | 服务端多租户同步存储 | `internal/server/store/sync.go`、`internal/server/api/sync.go` | `user_id` 租户隔离、删号拦截、确定性 LWW 与 `ErrResyncRequired` |
-| 服务端脱敏日志与 HTTP 超时 | `internal/server/api/server.go`、`cmd/server/serve.go`（`buildHTTPServer`） | 脱敏 `slog` 诊断日志、WS `Hijack` 透传与固定读头/空闲超时（零读写超时保 WS） |
+| 服务端公网防护、脱敏日志与 HTTP 超时 | `internal/server/api/{server.go,auth.go,sync.go,proxy.go}`、`internal/server/hub/hub.go`、`cmd/server/{config.go,serve.go}` | 受信代理源校验、Argon2id 并发闸门、5 组分层限流、WS 原子容量上限、每请求截止与脱敏 `slog` 日志 |
 | 桌面/移动启动与后台保活 | `cmd/app/main.go`、`internal/client/platform/{desktop.go,mobile.go}` | `WhenReady` 延后初始化与切后台同步申请保活 |
 | 前端 IPC 绑定、通道桥接、跨层类型与堆叠弹窗 | `frontend/src/generated/mygo.ts`、`frontend/src/lib/{mygoChannel.ts,types.ts}`、`frontend/src/hooks/useDialogA11y.ts` | 单向生成绑定、流式 Channel 收口、跨层类型与顶层 Escape 栈 |
 
@@ -168,10 +168,12 @@ graph TB
   - `ApplyPush` 单事务确定性 LWW（`domain.CompareVersion`）与单调 `seq_alloc`；`PullChanges` 落后 `min_available_seq` 且非全量快照时返回 `ErrResyncRequired`，全量末页将 `NextSeq` 钳位至 `>= min_available_seq`。
   - **禁止**：省去 `user_id` 过滤条件、绕过已删账号存在性校验或 `validateChangeRecord`；将非 `ErrNotFound` 存储错误误判为 `401`；在非全量拉取下吞掉 `ErrResyncRequired`。
 
-- **服务端脱敏日志与 HTTP 超时**（`internal/server/api/server.go`：`ServeHTTP`、`logRequest`、`writeInternalError`、`statusResponseWriter`；`cmd/server/serve.go`：`buildHTTPServer`）
-  - 所有 HTTP/WS 诊断日志经脱敏 `slog` 文本输出至 `stderr`：访问日志（`logRequest`）仅记录 `method`、`path`（不含查询串、请求头与请求体）、`status`、`duration_ms`、`client_ip`（`/healthz` 非 5xx 降为 `Debug`，`429` 记 `Warn`，`5xx` 记 `Error`）；内部错误日志（`writeInternalError`）仅记录 `op`、`method`、`path`、`client_ip`、`err`。
-  - `statusResponseWriter` 实现 `Hijack`/`Flush`/`Unwrap` 以保障 `/api/v1/sync/ws` 升级；`buildHTTPServer` 固定 `ReadHeaderTimeout: 10s`、`IdleTimeout: 60s`（刻意保持 `ReadTimeout` 与 `WriteTimeout` 为 `0` 以免切断 WebSocket 长连接），并将 `http.Server.ErrorLog` 桥接至 `slog`。
-  - **禁止**：在错误响应或日志中记录 token、密码、查询串或请求体明文；引入未透传 `Hijack` 的响应包装破坏 WebSocket 升级；为 `http.Server` 设置非零 `ReadTimeout`/`WriteTimeout` 切断 WebSocket 长连接。
+- **服务端公网防护、脱敏日志与 HTTP 超时**（`internal/server/api/{server.go,auth.go,sync.go,proxy.go}`、`internal/server/hub/hub.go`、`cmd/server/{config.go,serve.go}`）
+  - **受信代理源 IP 解析**：`ParseTrustedProxies` / `ParseTrustedProxiesCSV` 在 `parseServeConfig` 与 `api.New` 双入口强校验 IP/CIDR（拒绝非法段与 IPv6 `%zone` 后缀，空串按未配置处理）；`TrustProxy=true` 未显式指定 `TrustedProxies` 时默认仅信任 loopback 与 RFC1918/ULA 私网段（`127.0.0.0/8`、`::1/128`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`）；peer IP 经 `.WithZone("").Unmap()` 规范化后仅命中信任集合时从右向左扫描 `X-Forwarded-For` 跳过受信代理跳，遇非法或带 `%zone` 值立即回退规范 peer IP 且不降级读 `X-Real-IP`；启动 `Info` 日志输出 `trusted_proxies` 生效策略，未开 `TrustProxy` 却配置白名单时发出 `Warn`。
+  - **Argon2id 并发闸门与 5 组独立限流**：`hashPasswordBounded` / `verifyPasswordBounded` 通过默认容量 `3` 的非阻塞信号量 `kdfSem`（`defer` 必释放）仅包裹 `HashPassword` 与 `VerifyPassword`（覆盖真实用户与 `dummyArgonHash`），满额直返 `429 RATE_LIMITED` + `Retry-After: 1`；5 组独立 `auth.RateLimiter`（`authIPLimiter` `20/m burst 12`、`loginEmailLimiter` `10/m burst 6` 且位于 `GetUserByEmail` 前抗枚举、`syncIPLimiter` `600/m burst 240`、`syncUserLimiter` `300/m burst 200` 对齐客户端 `maxPullPages=200`、`healthLimiter` `120/m burst 60`）超限统一返回 `429 RATE_LIMITED` 与整数秒 `Retry-After`。
+  - **WS 原子容量准入**：`hub.NewWithLimits` / `Hub.TryRegister` 在单互斥锁内原子校验单用户（默认 `16`）与全局（默认 `256`）上限，于 `websocket.Accept` 升级前占位，满额直返 `429 RATE_LIMITED` 且不驱逐既有连接；`defer unregister()`（`sync.Once`）晚于 `conn.CloseNow()` 释放槽位并在 `Accept` 失败路径零泄漏。
+  - **每请求截止、安全响应头与脱敏日志**：`buildHTTPServer` 固定 `ReadHeaderTimeout: 10s`、`IdleTimeout: 60s`、`ReadTimeout: 0`、`WriteTimeout: 0` 并将 `ErrorLog` 桥接至 `slog`；`ServeHTTP` 入口经 `http.ResponseController` 按路径施加每请求读写截止（`/api/v1/sync/{push,pull}` 用 `SyncTimeout: 30s`，其余含 `/api/v1/sync/ws` 握手期用 `AuthTimeout: 15s`），并复用 Go `net/http` 在 `finishRequest` 与 `Hijack()` 后自动归零底层连接截止的语义；`statusResponseWriter` 保持 `Hijack`/`Flush`/`Unwrap` 透传；`writeJSON` 统一写 `X-Content-Type-Options: nosniff`，`/api/v1/auth/` 前缀统一写 `Cache-Control: no-store`；`logRequest` 仅记录 `method`/`path`（不含查询串、请求头与请求体）/`status`/`duration_ms`/`client_ip`（先判 `5xx→Error` 与 `429→Warn`，再将 `/healthz < 500` 降为 `Debug`）；`writeInternalError` 仅记录 `op`/`method`/`path`/`client_ip`/`err`。
+  - **禁止**：在错误响应或日志中记录 token、密码、查询串或请求体明文；无条件信任非受信 peer 的 `X-Forwarded-For`/`X-Real-IP` 或将非法/带 `%zone` 字符串作为限流桶键；绕过 `kdfSem` 直接在登录/注册 HTTP 路径执行 Argon2id 或把 `loginEmailLimiter` 移到 `GetUserByEmail` 之后引入邮箱枚举侧信道；在 `websocket.Accept` 之后才检查 WS 容量或在 `Accept` 前手工清空握手截止；引入未透传 `Hijack`/`Unwrap` 的响应包装或为 `http.Server` 设置非零全局 `ReadTimeout`/`WriteTimeout`；将 `Dockerfile` 默认改为开启开放注册。
 
 ### 桌面/移动启动与前端收口
 

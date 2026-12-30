@@ -44,7 +44,7 @@ VOLUME ["/data"]
 
 ENV TICKGO_ADDR="0.0.0.0:8080" \
     TICKGO_DB_PATH="/data/tickgo-server.db" \
-    TICKGO_ALLOW_REGISTRATION="true" \
+    TICKGO_ALLOW_REGISTRATION="false" \
     TICKGO_TRUST_PROXY="false"
 
 EXPOSE 8080

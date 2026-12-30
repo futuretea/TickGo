@@ -9,6 +9,8 @@ import (
 	"net"
 	"os"
 	"strings"
+
+	"github.com/futuretea/tickgo/internal/server/api"
 )
 
 const (
@@ -21,6 +23,7 @@ type serveConfig struct {
 	DBPath            string
 	AllowRegistration bool
 	TrustProxy        bool
+	TrustedProxies    []string
 	JWTSecret         string
 	JWTSecretFile     string
 	AdminEmail        string
@@ -167,7 +170,8 @@ func parseServeConfig(args []string, stderr io.Writer) (serveConfig, bool, error
 	addr := fs.String("addr", envOrDefault(lookup, "TICKGO_ADDR", defaultAddr), "HTTP listen address")
 	dbPath := fs.String("db", envOrDefault(lookup, "TICKGO_DB_PATH", defaultDBPath), "server SQLite database path")
 	allowReg := fs.Bool("allow-registration", allowRegDefault, "allow /api/v1/auth/register")
-	trustProxy := fs.Bool("trust-proxy", trustProxyDefault, "trust rightmost X-Forwarded-For from reverse proxy")
+	trustProxy := fs.Bool("trust-proxy", trustProxyDefault, "trust X-Forwarded-For from trusted reverse proxies")
+	trustedProxiesRaw := fs.String("trusted-proxies", strings.TrimSpace(lookup("TICKGO_TRUSTED_PROXIES")), "optional comma-separated trusted proxy IPs/CIDRs (defaults to loopback and private ranges when --trust-proxy is enabled)")
 	_ = fs.String("env-file", "", "optional KEY=VALUE file loaded as fallback defaults")
 
 	if err := fs.Parse(args); err != nil {
@@ -180,11 +184,17 @@ func parseServeConfig(args []string, stderr io.Writer) (serveConfig, bool, error
 		return serveConfig{}, false, fmt.Errorf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))
 	}
 
+	trustedProxies, err := api.ParseTrustedProxiesCSV(*trustedProxiesRaw)
+	if err != nil {
+		return serveConfig{}, false, fmt.Errorf("invalid TICKGO_TRUSTED_PROXIES / --trusted-proxies: %w", err)
+	}
+
 	return serveConfig{
 		Addr:              strings.TrimSpace(*addr),
 		DBPath:            strings.TrimSpace(*dbPath),
 		AllowRegistration: *allowReg,
 		TrustProxy:        *trustProxy,
+		TrustedProxies:    trustedProxies,
 		JWTSecret:         lookup("TICKGO_JWT_SECRET"),
 		JWTSecretFile:     strings.TrimSpace(lookup("TICKGO_JWT_SECRET_FILE")),
 		AdminEmail:        strings.TrimSpace(lookup("TICKGO_ADMIN_EMAIL")),

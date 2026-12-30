@@ -17,19 +17,35 @@ type Client struct {
 
 // Hub maintains active WebSocket subscribers per user and fans out lightweight sync wakeups.
 type Hub struct {
-	mu     sync.RWMutex
-	byUser map[string]map[*Client]struct{}
+	mu         sync.RWMutex
+	byUser     map[string]map[*Client]struct{}
+	total      int
+	maxPerUser int
+	maxTotal   int
 }
 
-// New creates an empty wakeup Hub.
+// New creates an empty wakeup Hub with no connection limits.
 func New() *Hub {
+	return NewWithLimits(0, 0)
+}
+
+// NewWithLimits creates a wakeup Hub enforcing optional per-user and global connection caps (<=0 disables a cap).
+func NewWithLimits(maxPerUser, maxTotal int) *Hub {
+	if maxPerUser < 0 {
+		maxPerUser = 0
+	}
+	if maxTotal < 0 {
+		maxTotal = 0
+	}
 	return &Hub{
-		byUser: make(map[string]map[*Client]struct{}),
+		byUser:     make(map[string]map[*Client]struct{}),
+		maxPerUser: maxPerUser,
+		maxTotal:   maxTotal,
 	}
 }
 
-// Register adds a connected client and returns it alongside an unregister function.
-func (h *Hub) Register(userID, deviceID string, cancel context.CancelFunc) (*Client, func()) {
+// TryRegister atomically checks per-user and global limits before adding a connected client.
+func (h *Hub) TryRegister(userID, deviceID string, cancel context.CancelFunc) (*Client, func(), bool) {
 	c := &Client{
 		UserID:   userID,
 		DeviceID: deviceID,
@@ -37,20 +53,43 @@ func (h *Hub) Register(userID, deviceID string, cancel context.CancelFunc) (*Cli
 		cancel:   cancel,
 	}
 	h.mu.Lock()
+	if h.maxTotal > 0 && h.total >= h.maxTotal {
+		h.mu.Unlock()
+		return nil, nil, false
+	}
 	set := h.byUser[userID]
+	if h.maxPerUser > 0 && len(set) >= h.maxPerUser {
+		h.mu.Unlock()
+		return nil, nil, false
+	}
 	if set == nil {
 		set = make(map[*Client]struct{})
 		h.byUser[userID] = set
 	}
 	set[c] = struct{}{}
+	h.total++
 	h.mu.Unlock()
 
+	return c, h.makeUnregister(userID, c), true
+}
+
+// ActiveCount returns the total number of currently registered WebSocket connections.
+func (h *Hub) ActiveCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.total
+}
+
+func (h *Hub) makeUnregister(userID string, c *Client) func() {
 	var once sync.Once
-	unregister := func() {
+	return func() {
 		once.Do(func() {
 			h.mu.Lock()
 			if set := h.byUser[userID]; set != nil {
-				delete(set, c)
+				if _, exists := set[c]; exists {
+					delete(set, c)
+					h.total--
+				}
 				if len(set) == 0 {
 					delete(h.byUser, userID)
 				}
@@ -59,7 +98,6 @@ func (h *Hub) Register(userID, deviceID string, cancel context.CancelFunc) (*Cli
 			close(c.Send)
 		})
 	}
-	return c, unregister
 }
 
 // NotifyUser broadcasts a non-blocking sync_needed wakeup to all sibling devices of userID.

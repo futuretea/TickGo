@@ -6,6 +6,14 @@
 {$TICKGO_DOMAIN:sync.example.com} {
 	encode zstd gzip
 
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
 	# Match server's 4 MiB sync push body cap with headroom for JSON envelope.
 	request_body {
 		max_size 6MB

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,16 @@ import (
 	"github.com/futuretea/tickgo/internal/server/hub"
 	"github.com/futuretea/tickgo/internal/server/store"
 	"github.com/futuretea/tickgo/internal/syncproto"
+)
+
+const (
+	defaultMaxPasswordConcurrency = 3
+	defaultMaxWSPerUser           = 16
+	defaultMaxWSTotal             = 256
+	defaultAuthTimeout            = 15 * time.Second
+	defaultSyncTimeout            = 30 * time.Second
+	rateLimitRetryAfterSeconds    = 5
+	kdfBusyRetryAfterSeconds      = 1
 )
 
 // Store defines the persistence contract required by the HTTP/WS API server.
@@ -33,35 +44,47 @@ type Store interface {
 
 // Config configures authentication and security policies on the sync server.
 type Config struct {
-	Version           string
-	AllowRegistration bool
-	TrustProxy        bool
-	JWTSecret         []byte
-	DisableRateLimit  bool
-	Logger            *slog.Logger
+	Version                string
+	AllowRegistration      bool
+	TrustProxy             bool
+	TrustedProxies         []string
+	JWTSecret              []byte
+	DisableRateLimit       bool
+	MaxPasswordConcurrency int
+	MaxWSPerUser           int
+	MaxWSTotal             int
+	AuthTimeout            time.Duration
+	SyncTimeout            time.Duration
+	Logger                 *slog.Logger
 }
 
 // Server serves the TickGo HTTP and WebSocket sync API.
 type Server struct {
-	store          Store
-	cfg            Config
-	logger         *slog.Logger
-	tokens         *auth.TokenManager
-	hub            *hub.Hub
-	limiter        *auth.RateLimiter
-	mux            *http.ServeMux
-	shutdownCtx    context.Context
-	shutdownCancel context.CancelFunc
+	store             Store
+	cfg               Config
+	logger            *slog.Logger
+	tokens            *auth.TokenManager
+	hub               *hub.Hub
+	proxies           trustedProxyMatcher
+	authIPLimiter     *auth.RateLimiter
+	loginEmailLimiter *auth.RateLimiter
+	syncIPLimiter     *auth.RateLimiter
+	syncUserLimiter   *auth.RateLimiter
+	healthLimiter     *auth.RateLimiter
+	kdfSem            chan struct{}
+	mux               *http.ServeMux
+	shutdownCtx       context.Context
+	shutdownCancel    context.CancelFunc
+	hashPasswordFn    func(string) (string, error)
+	verifyPasswordFn  func(string, string) bool
 }
 
 // New constructs a Server with health, auth, sync, and WebSocket wakeup routes.
 func New(st Store, cfg Config) (*Server, error) {
-	if cfg.Version == "" {
-		cfg.Version = "0.1.0"
-	}
-	logger := cfg.Logger
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+	cfg = applyConfigDefaults(cfg)
+	proxies, err := newTrustedProxyMatcher(cfg.TrustProxy, cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
 	}
 	tm, err := auth.NewTokenManager(cfg.JWTSecret, nil)
 	if err != nil {
@@ -69,15 +92,23 @@ func New(st Store, cfg Config) (*Server, error) {
 	}
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 	s := &Server{
-		store:          st,
-		cfg:            cfg,
-		logger:         logger,
-		tokens:         tm,
-		hub:            hub.New(),
-		limiter:        auth.NewRateLimiter(20, 12, nil),
-		mux:            http.NewServeMux(),
-		shutdownCtx:    shutdownCtx,
-		shutdownCancel: shutdownCancel,
+		store:             st,
+		cfg:               cfg,
+		logger:            cfg.Logger,
+		tokens:            tm,
+		hub:               hub.NewWithLimits(cfg.MaxWSPerUser, cfg.MaxWSTotal),
+		proxies:           proxies,
+		authIPLimiter:     auth.NewRateLimiter(20, 12, nil),
+		loginEmailLimiter: auth.NewRateLimiter(10, 6, nil),
+		syncIPLimiter:     auth.NewRateLimiter(600, 240, nil),
+		syncUserLimiter:   auth.NewRateLimiter(300, 200, nil),
+		healthLimiter:     auth.NewRateLimiter(120, 60, nil),
+		kdfSem:            make(chan struct{}, cfg.MaxPasswordConcurrency),
+		mux:               http.NewServeMux(),
+		shutdownCtx:       shutdownCtx,
+		shutdownCancel:    shutdownCancel,
+		hashPasswordFn:    auth.HashPassword,
+		verifyPasswordFn:  auth.VerifyPassword,
 	}
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
@@ -90,30 +121,70 @@ func New(st Store, cfg Config) (*Server, error) {
 	return s, nil
 }
 
+func applyConfigDefaults(cfg Config) Config {
+	if cfg.Version == "" {
+		cfg.Version = "0.1.0"
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	if cfg.MaxPasswordConcurrency <= 0 {
+		cfg.MaxPasswordConcurrency = defaultMaxPasswordConcurrency
+	}
+	if cfg.MaxWSPerUser <= 0 {
+		cfg.MaxWSPerUser = defaultMaxWSPerUser
+	}
+	if cfg.MaxWSTotal <= 0 {
+		cfg.MaxWSTotal = defaultMaxWSTotal
+	}
+	if cfg.AuthTimeout <= 0 {
+		cfg.AuthTimeout = defaultAuthTimeout
+	}
+	if cfg.SyncTimeout <= 0 {
+		cfg.SyncTimeout = defaultSyncTimeout
+	}
+	return cfg
+}
+
 // Close terminates active WebSocket connections for graceful server shutdown.
 func (s *Server) Close() {
 	s.shutdownCancel()
 	s.hub.CloseAll()
 }
 
-// ServeHTTP dispatches incoming requests to the underlying mux with structured request logging.
+// ServeHTTP dispatches incoming requests to the underlying mux with per-request deadlines and structured logging.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	s.applyRequestDeadlines(w, r)
+	if strings.HasPrefix(r.URL.Path, "/api/v1/auth/") {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	sw := &statusResponseWriter{ResponseWriter: w, status: http.StatusOK}
 	s.mux.ServeHTTP(sw, r)
 	s.logRequest(r, sw.status, time.Since(start))
+}
+
+func (s *Server) applyRequestDeadlines(w http.ResponseWriter, r *http.Request) {
+	timeout := s.cfg.AuthTimeout
+	if r.URL.Path == "/api/v1/sync/push" || r.URL.Path == "/api/v1/sync/pull" {
+		timeout = s.cfg.SyncTimeout
+	}
+	rc := http.NewResponseController(w)
+	deadline := time.Now().Add(timeout)
+	_ = rc.SetReadDeadline(deadline)
+	_ = rc.SetWriteDeadline(deadline)
 }
 
 func (s *Server) logRequest(r *http.Request, status int, dur time.Duration) {
 	path := r.URL.Path
 	level := slog.LevelInfo
 	switch {
-	case path == "/healthz" && status < http.StatusInternalServerError:
-		level = slog.LevelDebug
 	case status >= http.StatusInternalServerError:
 		level = slog.LevelError
 	case status == http.StatusTooManyRequests:
 		level = slog.LevelWarn
+	case path == "/healthz" && status < http.StatusInternalServerError:
+		level = slog.LevelDebug
 	}
 	s.logger.Log(
 		r.Context(),
@@ -123,7 +194,7 @@ func (s *Server) logRequest(r *http.Request, status int, dur time.Duration) {
 		"path", path,
 		"status", status,
 		"duration_ms", dur.Milliseconds(),
-		"client_ip", clientIP(r, s.cfg.TrustProxy),
+		"client_ip", s.clientIP(r),
 	)
 }
 
@@ -172,6 +243,10 @@ func (w *statusResponseWriter) Flush() {
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	if !s.allowHealthRate(r) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many healthcheck requests")
+		return
+	}
 	resp := syncproto.HealthResponse{
 		Status:  "ok",
 		DB:      "ok",
@@ -188,35 +263,43 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, code, resp)
 }
 
-func (s *Server) allowRate(r *http.Request) bool {
+func (s *Server) clientIP(r *http.Request) string {
+	return s.proxies.clientIP(r)
+}
+
+func (s *Server) allowAuthIPRate(r *http.Request) bool {
 	if s.cfg.DisableRateLimit {
 		return true
 	}
-	return s.limiter.Allow(clientIP(r, s.cfg.TrustProxy))
+	return s.authIPLimiter.Allow(s.clientIP(r))
 }
 
-func clientIP(r *http.Request, trustProxy bool) string {
-	if trustProxy {
-		// Scan all X-Forwarded-For header lines right-to-left (RFC 9110 §5.3) so both
-		// comma-folded and multi-header proxies yield the proxy-appended peer IP.
-		xffHeaders := r.Header.Values("X-Forwarded-For")
-		for i := len(xffHeaders) - 1; i >= 0; i-- {
-			parts := strings.Split(xffHeaders[i], ",")
-			for j := len(parts) - 1; j >= 0; j-- {
-				if ip := strings.TrimSpace(parts[j]); ip != "" {
-					return ip
-				}
-			}
-		}
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			return realIP
-		}
+func (s *Server) allowLoginEmailRate(email string) bool {
+	if s.cfg.DisableRateLimit {
+		return true
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
+	return s.loginEmailLimiter.Allow(email)
+}
+
+func (s *Server) allowSyncIPRate(r *http.Request) bool {
+	if s.cfg.DisableRateLimit {
+		return true
 	}
-	return r.RemoteAddr
+	return s.syncIPLimiter.Allow(s.clientIP(r))
+}
+
+func (s *Server) allowSyncUserRate(userID string) bool {
+	if s.cfg.DisableRateLimit {
+		return true
+	}
+	return s.syncUserLimiter.Allow(userID)
+}
+
+func (s *Server) allowHealthRate(r *http.Request) bool {
+	if s.cfg.DisableRateLimit {
+		return true
+	}
+	return s.healthLimiter.Allow(s.clientIP(r))
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
@@ -238,10 +321,17 @@ func (s *Server) writeInternalError(w http.ResponseWriter, r *http.Request, op, 
 		"op", op,
 		"method", r.Method,
 		"path", r.URL.Path,
-		"client_ip", clientIP(r, s.cfg.TrustProxy),
+		"client_ip", s.clientIP(r),
 		"err", err,
 	)
 	writeError(w, http.StatusInternalServerError, "INTERNAL", message)
+}
+
+func writeRateLimited(w http.ResponseWriter, retryAfterSec int, message string) {
+	if retryAfterSec > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
+	}
+	writeError(w, http.StatusTooManyRequests, syncproto.CodeRateLimited, message)
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
@@ -249,6 +339,7 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)

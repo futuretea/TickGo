@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,23 @@ import (
 	"github.com/futuretea/tickgo/internal/server/store"
 	"github.com/futuretea/tickgo/internal/syncproto"
 )
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func TestHelpAndVersionHaveZeroDBSideEffects(t *testing.T) {
 	dir := t.TempDir()
@@ -379,5 +397,123 @@ func TestBuildHTTPServerConfiguresIdleTimeoutAndErrorLog(t *testing.T) {
 	srv.ErrorLog.Print("tls handshake failed")
 	if !strings.Contains(buf.String(), "level=ERROR") || !strings.Contains(buf.String(), "tls handshake failed") {
 		t.Fatalf("expected bridged ErrorLog entry, got %q", buf.String())
+	}
+}
+
+func TestParseServeConfigTrustedProxiesValidationAndPrecedence(t *testing.T) {
+	// Zero-config local startup keeps 127.0.0.1:8080 + open registration for bun run dev:server.
+	var errBuf bytes.Buffer
+	defCfg, helped, err := parseServeConfig(nil, &errBuf)
+	if err != nil || helped {
+		t.Fatalf("parseServeConfig(default) failed: err=%v helped=%v", err, helped)
+	}
+	if defCfg.Addr != "127.0.0.1:8080" || !defCfg.AllowRegistration || defCfg.TrustProxy || len(defCfg.TrustedProxies) != 0 {
+		t.Fatalf("unexpected default local config: %+v", defCfg)
+	}
+
+	// Empty TICKGO_TRUSTED_PROXIES="" (e.g., docker-compose default passthrough) means unset.
+	t.Setenv("TICKGO_TRUST_PROXY", "true")
+	t.Setenv("TICKGO_TRUSTED_PROXIES", "")
+	emptyCfg, _, err := parseServeConfig(nil, &errBuf)
+	if err != nil {
+		t.Fatalf("parseServeConfig(empty TICKGO_TRUSTED_PROXIES) failed: %v", err)
+	}
+	if !emptyCfg.TrustProxy || len(emptyCfg.TrustedProxies) != 0 {
+		t.Fatalf("expected empty TrustedProxies slice, got %+v", emptyCfg)
+	}
+
+	// Precedence: env-file < process env < CLI flag.
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "proxy.env")
+	if err := os.WriteFile(envPath, []byte("TICKGO_TRUST_PROXY=true\nTICKGO_TRUSTED_PROXIES=127.0.0.1\n"), 0o600); err != nil {
+		t.Fatalf("write env file: %v", err)
+	}
+	t.Setenv("TICKGO_TRUSTED_PROXIES", "10.0.0.0/8, 173.245.48.0/20")
+	envCfg, _, err := parseServeConfig([]string{"--env-file", envPath}, &errBuf)
+	if err != nil {
+		t.Fatalf("parseServeConfig(env override) failed: %v", err)
+	}
+	if len(envCfg.TrustedProxies) != 2 || envCfg.TrustedProxies[0] != "10.0.0.0/8" || envCfg.TrustedProxies[1] != "173.245.48.0/20" {
+		t.Fatalf("unexpected env TrustedProxies: %v", envCfg.TrustedProxies)
+	}
+
+	flagCfg, _, err := parseServeConfig([]string{"--env-file", envPath, "--trusted-proxies", "127.0.0.1/32,::1/128"}, &errBuf)
+	if err != nil {
+		t.Fatalf("parseServeConfig(flag override) failed: %v", err)
+	}
+	if len(flagCfg.TrustedProxies) != 2 || flagCfg.TrustedProxies[0] != "127.0.0.1/32" || flagCfg.TrustedProxies[1] != "::1/128" {
+		t.Fatalf("unexpected flag TrustedProxies: %v", flagCfg.TrustedProxies)
+	}
+
+	// Invalid CIDRs, zoned IPv6, and empty CSV segments fail fast.
+	for _, bad := range []string{"10.0.0.1/99", "not-a-cidr", "2001:db8::1%eth0", "127.0.0.1,"} {
+		t.Setenv("TICKGO_TRUSTED_PROXIES", bad)
+		if _, _, err := parseServeConfig(nil, &errBuf); err == nil {
+			t.Errorf("expected parseServeConfig to reject invalid TICKGO_TRUSTED_PROXIES=%q", bad)
+		}
+	}
+}
+
+func TestServeStartupLogsTrustedProxiesPolicyAndWarnings(t *testing.T) {
+	// 1. TrustProxy=true with empty TrustedProxies logs trusted_proxies=default_private.
+	if got := trustedProxiesPolicy(serveConfig{TrustProxy: true}); got != "default_private" {
+		t.Fatalf("trustedProxiesPolicy(default) = %q, want default_private", got)
+	}
+	// 2. TrustProxy=true with explicit proxies logs canonical CIDRs.
+	if got := trustedProxiesPolicy(serveConfig{TrustProxy: true, TrustedProxies: []string{"127.0.0.1", "173.245.48.0/20"}}); got != "127.0.0.1/32,173.245.48.0/20" {
+		t.Fatalf("trustedProxiesPolicy(explicit) = %q, want 127.0.0.1/32,173.245.48.0/20", got)
+	}
+	// 3. TrustProxy=false logs trusted_proxies=disabled AND emits WARN when TrustedProxies is set.
+	if got := trustedProxiesPolicy(serveConfig{TrustProxy: false, TrustedProxies: []string{"127.0.0.1"}}); got != "disabled" {
+		t.Fatalf("trustedProxiesPolicy(disabled) = %q, want disabled", got)
+	}
+
+	var warnBuf bytes.Buffer
+	warnLogger := slog.New(slog.NewTextHandler(&warnBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logServeWarnings(warnLogger, serveConfig{
+		Addr:           "127.0.0.1:8080",
+		TrustProxy:     false,
+		TrustedProxies: []string{"127.0.0.1"},
+	})
+	if !strings.Contains(warnBuf.String(), "level=WARN") || !strings.Contains(warnBuf.String(), "TICKGO_TRUSTED_PROXIES") {
+		t.Fatalf("expected WARN when TICKGO_TRUSTED_PROXIES set with TrustProxy=false, got:\n%s", warnBuf.String())
+	}
+
+	// 4. End-to-end startup Info log via serveHTTP on ephemeral port includes trusted_proxies field.
+	var infoBuf syncBuffer
+	infoLogger := slog.New(slog.NewTextHandler(&infoBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	st, err := store.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	secret, err := st.EnsureJWTSecret(context.Background())
+	if err != nil {
+		t.Fatalf("EnsureJWTSecret: %v", err)
+	}
+	cfg := serveConfig{
+		Addr:       "127.0.0.1:0",
+		DBPath:     ":memory:",
+		TrustProxy: true,
+	}
+	handler, err := buildAPIServer(st, cfg, secret, infoLogger)
+	if err != nil {
+		t.Fatalf("buildAPIServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- serveHTTP(ctx, cfg, handler, infoLogger, io.Discard)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !strings.Contains(infoBuf.String(), "tickgo-server listening") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("serveHTTP returned error: %v", err)
+	}
+	if !strings.Contains(infoBuf.String(), "trusted_proxies=default_private") {
+		t.Fatalf("expected startup Info log to include trusted_proxies=default_private, got:\n%s", infoBuf.String())
 	}
 }

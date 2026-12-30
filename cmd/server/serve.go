@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -51,22 +52,52 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("bootstrap admin user: %w", err)
 	}
 
-	handler, err := api.New(st, api.Config{
-		Version:           version,
-		AllowRegistration: cfg.AllowRegistration,
-		TrustProxy:        cfg.TrustProxy,
-		JWTSecret:         jwtSecret,
-		Logger:            logger,
-	})
+	handler, err := buildAPIServer(st, cfg, jwtSecret, logger)
 	if err != nil {
 		return fmt.Errorf("initialize API server: %w", err)
 	}
 
+	logServeWarnings(logger, cfg)
+
+	return serveHTTP(ctx, cfg, handler, logger, stdout)
+}
+
+func buildAPIServer(st *store.Store, cfg serveConfig, jwtSecret []byte, logger *slog.Logger) (*api.Server, error) {
+	return api.New(st, api.Config{
+		Version:           version,
+		AllowRegistration: cfg.AllowRegistration,
+		TrustProxy:        cfg.TrustProxy,
+		TrustedProxies:    cfg.TrustedProxies,
+		JWTSecret:         jwtSecret,
+		Logger:            logger,
+	})
+}
+
+func trustedProxiesPolicy(cfg serveConfig) string {
+	if !cfg.TrustProxy {
+		return "disabled"
+	}
+	if len(cfg.TrustedProxies) == 0 {
+		return "default_private"
+	}
+	prefixes, err := api.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil || len(prefixes) == 0 {
+		return strings.Join(cfg.TrustedProxies, ",")
+	}
+	formatted := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		formatted = append(formatted, p.String())
+	}
+	return strings.Join(formatted, ",")
+}
+
+func logServeWarnings(logger *slog.Logger, cfg serveConfig) {
 	if cfg.AllowRegistration && isWildcardAddr(cfg.Addr) {
 		logger.Warn("open registration is enabled while listening on wildcard address; set TICKGO_ALLOW_REGISTRATION=false after creating your account", "addr", cfg.Addr)
 	}
-
-	return serveHTTP(ctx, cfg, handler, logger, stdout)
+	if !cfg.TrustProxy && len(cfg.TrustedProxies) > 0 {
+		logger.Warn("TICKGO_TRUSTED_PROXIES is configured while TICKGO_TRUST_PROXY=false; forwarded proxy headers will be ignored")
+	}
 }
 
 func buildHTTPServer(addr string, handler http.Handler, logger *slog.Logger) *http.Server {
@@ -94,6 +125,7 @@ func serveHTTP(ctx context.Context, cfg serveConfig, handler *api.Server, logger
 			"db", cfg.DBPath,
 			"registration", cfg.AllowRegistration,
 			"trust_proxy", cfg.TrustProxy,
+			"trusted_proxies", trustedProxiesPolicy(cfg),
 		)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err

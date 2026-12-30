@@ -83,7 +83,7 @@ bun run guard   # 需本机已安装 tea-guard
 
 ## 服务端自建部署
 
-`cmd/server` 完全不依赖 `egoist/mygo`，是零外部数据库、纯静态（`CGO_ENABLED=0`）的单二进制同步服务，常驻内存约 **15–25 MB**，适合 1C512M / 1C1G 轻量 VPS、树莓派或 NAS。所有运行日志以结构化 `slog` 文本输出至 `stderr`（脱敏不记录凭据与查询串）。
+`cmd/server` 完全不依赖 `egoist/mygo`，是零外部数据库、纯静态（`CGO_ENABLED=0`）的单二进制同步服务，常驻内存约 **15–25 MB**，适合 1C512M / 1C1G 轻量 VPS、树莓派或 NAS。内置公网部署基础防护（Argon2id 全局并发上限防 OOM、认证 IP / 登录邮箱 / 同步 / 健康检查分层限流、每请求读写超时、单用户与全局 WebSocket 连接数上限、受信代理源 IP 校验、容器镜像默认关闭开放注册），所有运行日志以结构化 `slog` 文本输出至 `stderr`（脱敏不记录凭据与查询串）。
 
 ### 方式 1：一键安装 / 升级脚本（推荐）
 
@@ -225,8 +225,9 @@ docker compose exec -T tickgo-server tickgo-server backup --dir /data/backups --
 | --- | --- | --- |
 | `TICKGO_ADDR` | `127.0.0.1:8080` | 监听地址（容器内默认为 `0.0.0.0:8080`；亦可用 `--addr`） |
 | `TICKGO_DB_PATH` | `./tickgo-server.db` | 服务端 SQLite 路径（自动开启 WAL，文件权限 `0600`；亦可用 `--db`） |
-| `TICKGO_ALLOW_REGISTRATION` | `true`（`.env.example` / Compose / systemd 默认 `false`） | 是否允许 `/api/v1/auth/register` 开放注册；无效布尔值会直接报错退出 |
-| `TICKGO_TRUST_PROXY` | `false`（`.env.example` / Compose / systemd 默认 `true`） | 位于可信单层反代后设为 `true`，按最右侧 `X-Forwarded-For` 限流 |
+| `TICKGO_ALLOW_REGISTRATION` | `true`（`Dockerfile` / `.env.example` / Compose / systemd 默认 `false`） | 是否允许 `/api/v1/auth/register` 开放注册；无效布尔值会直接报错退出 |
+| `TICKGO_TRUST_PROXY` | `false`（`.env.example` / Compose / systemd 默认 `true`） | 位于反代后设为 `true` 以从 `X-Forwarded-For` 提取客户端 IP；默认仅信任 loopback 与私网代理（覆盖本机反代及 Docker Compose 网桥），非受信来源伪造头会被忽略 |
+| `TICKGO_TRUSTED_PROXIES` | 空（`TRUST_PROXY=true` 时默认 loopback + RFC1918/ULA） | 可选逗号分隔的受信代理 IP/CIDR 白名单（如共享内网收窄为 `127.0.0.1/32,::1/128` 或追加 Cloudflare 等外部反代网段；非法格式启动即报错；亦可用 `--trusted-proxies`） |
 | `TICKGO_ADMIN_EMAIL` / `TICKGO_ADMIN_PASSWORD[_FILE]` | 空 | 可选首次启动自动建号（幂等，已存在时跳过且不覆写密码；两者须成对设置） |
 | `TICKGO_JWT_SECRET[_FILE]` | 自动生成并持久化于 DB | 可选，至少 32 字节的 JWT 签名密钥 |
 

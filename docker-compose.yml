@@ -18,6 +18,7 @@ services:
       TICKGO_DB_PATH: "/data/tickgo-server.db"
       TICKGO_ALLOW_REGISTRATION: "${TICKGO_ALLOW_REGISTRATION:-false}"
       TICKGO_TRUST_PROXY: "${TICKGO_TRUST_PROXY:-true}"
+      TICKGO_TRUSTED_PROXIES: "${TICKGO_TRUSTED_PROXIES:-}"
       # Optional first-boot account bootstrap (idempotent on restart; leaves existing accounts untouched).
       TICKGO_ADMIN_EMAIL: "${TICKGO_ADMIN_EMAIL:-}"
       TICKGO_ADMIN_PASSWORD: "${TICKGO_ADMIN_PASSWORD:-}"
@@ -45,7 +46,15 @@ services:
     command:
       - sh
       - -c
-      - 'test -n "$$TICKGO_DOMAIN" || { echo "Error: set TICKGO_DOMAIN in .env when running with --profile tls" >&2; exit 1; }; exec caddy reverse-proxy --from "https://$$TICKGO_DOMAIN" --to http://tickgo-server:8080'
+      - >-
+        test -n "$$TICKGO_DOMAIN" || { echo "Error: set TICKGO_DOMAIN in .env when running with --profile tls" >&2; exit 1; };
+        exec caddy reverse-proxy
+        --from "https://$$TICKGO_DOMAIN"
+        --to http://tickgo-server:8080
+        --header-down "Strict-Transport-Security: max-age=31536000; includeSubDomains"
+        --header-down "X-Content-Type-Options: nosniff"
+        --header-down "X-Frame-Options: DENY"
+        --header-down "Referrer-Policy: no-referrer"
     volumes:
       - caddy-data:/data
       - caddy-config:/config

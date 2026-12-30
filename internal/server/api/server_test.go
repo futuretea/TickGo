@@ -289,14 +289,23 @@ func TestSyncTenantIsolationLWWResyncAndWSWakeup(t *testing.T) {
 }
 
 func TestTrustProxyUsesRightmostXFF(t *testing.T) {
+	trusted, err := newTrustedProxyMatcher(true, nil)
+	if err != nil {
+		t.Fatalf("newTrustedProxyMatcher(true): %v", err)
+	}
+	untrusted, err := newTrustedProxyMatcher(false, nil)
+	if err != nil {
+		t.Fatalf("newTrustedProxyMatcher(false): %v", err)
+	}
+
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
 	req.RemoteAddr = "127.0.0.1:45678"
 	req.Header.Set("X-Forwarded-For", "10.0.0.1, 203.0.113.9")
 
-	if got := clientIP(req, true); got != "203.0.113.9" {
+	if got := trusted.clientIP(req); got != "203.0.113.9" {
 		t.Fatalf("clientIP(trustProxy=true) = %q, want rightmost 203.0.113.9", got)
 	}
-	if got := clientIP(req, false); got != "127.0.0.1" {
+	if got := untrusted.clientIP(req); got != "127.0.0.1" {
 		t.Fatalf("clientIP(trustProxy=false) = %q, want 127.0.0.1", got)
 	}
 
@@ -305,7 +314,7 @@ func TestTrustProxyUsesRightmostXFF(t *testing.T) {
 	multiReq.RemoteAddr = "127.0.0.1:45678"
 	multiReq.Header.Add("X-Forwarded-For", "10.0.0.1")
 	multiReq.Header.Add("X-Forwarded-For", "198.51.100.42")
-	if got := clientIP(multiReq, true); got != "198.51.100.42" {
+	if got := trusted.clientIP(multiReq); got != "198.51.100.42" {
 		t.Fatalf("clientIP(multi-header XFF) = %q, want 198.51.100.42", got)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/futuretea/tickgo/internal/server/auth"
+	"github.com/futuretea/tickgo/internal/server/hub"
 	"github.com/futuretea/tickgo/internal/server/store"
 	"github.com/futuretea/tickgo/internal/syncproto"
 )
@@ -55,8 +56,16 @@ func (s *Server) authenticateOrWriteError(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
+	if !s.allowSyncIPRate(r) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many sync requests")
+		return
+	}
 	claims, ok := s.authenticateOrWriteError(w, r)
 	if !ok {
+		return
+	}
+	if !s.allowSyncUserRate(claims.Subject) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many sync requests")
 		return
 	}
 
@@ -91,8 +100,16 @@ func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
+	if !s.allowSyncIPRate(r) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many sync requests")
+		return
+	}
 	claims, ok := s.authenticateOrWriteError(w, r)
 	if !ok {
+		return
+	}
+	if !s.allowSyncUserRate(claims.Subject) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many sync requests")
 		return
 	}
 
@@ -126,31 +143,49 @@ func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncWS(w http.ResponseWriter, r *http.Request) {
+	if !s.allowSyncIPRate(r) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many sync requests")
+		return
+	}
 	claims, ok := s.authenticateOrWriteError(w, r)
 	if !ok {
 		return
 	}
+	if !s.allowSyncUserRate(claims.Subject) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many sync requests")
+		return
+	}
 
+	// Bound WS lifetime to both server graceful shutdown and the access JWT's expiration timestamp,
+	// and atomically enforce per-user/global caps before HTTP 101 protocol upgrade.
+	wsCtx, cancel := context.WithDeadline(s.shutdownCtx, time.Unix(claims.Expires, 0))
+	client, unregister, ok := s.hub.TryRegister(claims.Subject, claims.DeviceID, cancel)
+	if !ok {
+		cancel()
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many active websocket connections")
+		return
+	}
+	defer unregister()
+	defer cancel()
+
+	// AuthTimeout set in ServeHTTP remains active across websocket.Accept error writes and 101 flush;
+	// Go net/http's Hijack() atomically clears the hijacked net.Conn deadlines after flushing 101.
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		s.logger.Warn(
 			"websocket accept failed",
 			"user_id", claims.Subject,
 			"device_id", claims.DeviceID,
-			"client_ip", clientIP(r, s.cfg.TrustProxy),
+			"client_ip", s.clientIP(r),
 			"err", err,
 		)
 		return
 	}
 	defer func() { _ = conn.CloseNow() }()
+	serveWSConn(wsCtx, cancel, conn, client)
+}
 
-	// Bound WS lifetime to both server graceful shutdown and the access JWT's expiration timestamp.
-	wsCtx, cancel := context.WithDeadline(s.shutdownCtx, time.Unix(claims.Expires, 0))
-	defer cancel()
-
-	client, unregister := s.hub.Register(claims.Subject, claims.DeviceID, cancel)
-	defer unregister()
-
+func serveWSConn(wsCtx context.Context, cancel context.CancelFunc, conn *websocket.Conn, client *hub.Client) {
 	go func() {
 		defer cancel()
 		for {

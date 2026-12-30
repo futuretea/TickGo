@@ -12,9 +12,30 @@ import (
 
 const maxAuthBodyBytes = 16 * 1024
 
+func (s *Server) hashPasswordBounded(password string) (hash string, acquired bool, err error) {
+	select {
+	case s.kdfSem <- struct{}{}:
+		defer func() { <-s.kdfSem }()
+	default:
+		return "", false, nil
+	}
+	hash, err = s.hashPasswordFn(password)
+	return hash, true, err
+}
+
+func (s *Server) verifyPasswordBounded(password, encoded string) (matched, acquired bool) {
+	select {
+	case s.kdfSem <- struct{}{}:
+		defer func() { <-s.kdfSem }()
+	default:
+		return false, false
+	}
+	return s.verifyPasswordFn(password, encoded), true
+}
+
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if !s.allowRate(r) {
-		writeError(w, http.StatusTooManyRequests, syncproto.CodeRateLimited, "too many authentication requests")
+	if !s.allowAuthIPRate(r) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many authentication requests")
 		return
 	}
 	if !s.cfg.AllowRegistration {
@@ -41,7 +62,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hash, err := auth.HashPassword(req.Password)
+	hash, acquired, err := s.hashPasswordBounded(req.Password)
+	if !acquired {
+		writeRateLimited(w, kdfBusyRetryAfterSeconds, "server busy; too many authentication requests")
+		return
+	}
 	if err != nil {
 		s.writeInternalError(w, r, "auth_hash_password", "failed to secure password", err)
 		return
@@ -60,8 +85,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.allowRate(r) {
-		writeError(w, http.StatusTooManyRequests, syncproto.CodeRateLimited, "too many authentication requests")
+	if !s.allowAuthIPRate(r) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many authentication requests")
 		return
 	}
 	var req syncproto.AuthCredentialsRequest
@@ -74,11 +99,18 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "invalid email or password")
 		return
 	}
+	if !s.allowLoginEmailRate(email) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many authentication requests")
+		return
+	}
 
 	user, err := s.store.GetUserByEmail(r.Context(), email)
 	if errors.Is(err, store.ErrNotFound) {
-		// Execute Argon2id work against a dummy hash to reduce timing oracle on non-existent emails.
-		_ = auth.VerifyPassword(req.Password, dummyArgonHash)
+		// Execute Argon2id work against a dummy hash under the same concurrency cap to avoid timing/OOM oracles.
+		if _, acquired := s.verifyPasswordBounded(req.Password, dummyArgonHash); !acquired {
+			writeRateLimited(w, kdfBusyRetryAfterSeconds, "server busy; too many authentication requests")
+			return
+		}
 		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "invalid email or password")
 		return
 	}
@@ -86,7 +118,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.writeInternalError(w, r, "auth_login_lookup", "failed to load account", err)
 		return
 	}
-	if !auth.VerifyPassword(req.Password, user.PasswordHash) {
+	matched, acquired := s.verifyPasswordBounded(req.Password, user.PasswordHash)
+	if !acquired {
+		writeRateLimited(w, kdfBusyRetryAfterSeconds, "server busy; too many authentication requests")
+		return
+	}
+	if !matched {
 		writeError(w, http.StatusUnauthorized, syncproto.CodeUnauthorized, "invalid email or password")
 		return
 	}
@@ -95,8 +132,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	if !s.allowRate(r) {
-		writeError(w, http.StatusTooManyRequests, syncproto.CodeRateLimited, "too many authentication requests")
+	if !s.allowAuthIPRate(r) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many authentication requests")
 		return
 	}
 	var req syncproto.AuthRefreshRequest
@@ -128,7 +165,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 			"refresh token reuse detected; session family revoked",
 			"user_id", sess.UserID,
 			"device_id", sess.DeviceID,
-			"client_ip", clientIP(r, s.cfg.TrustProxy),
+			"client_ip", s.clientIP(r),
 		)
 		if sess.UserID != "" {
 			s.hub.Disconnect(sess.UserID, sess.DeviceID)
@@ -168,8 +205,8 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if !s.allowRate(r) {
-		writeError(w, http.StatusTooManyRequests, syncproto.CodeRateLimited, "too many authentication requests")
+	if !s.allowAuthIPRate(r) {
+		writeRateLimited(w, rateLimitRetryAfterSeconds, "too many authentication requests")
 		return
 	}
 	var req syncproto.AuthLogoutRequest

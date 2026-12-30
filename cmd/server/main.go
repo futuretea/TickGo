@@ -74,7 +74,8 @@ Serve flags (override environment variables):
   --addr <host:port>                 Listen address (env: TICKGO_ADDR, default: 127.0.0.1:8080)
   --db <path>                        SQLite database path (env: TICKGO_DB_PATH, default: ./tickgo-server.db)
   --allow-registration[=bool]        Allow /api/v1/auth/register (env: TICKGO_ALLOW_REGISTRATION, default: true)
-  --trust-proxy[=bool]               Trust rightmost X-Forwarded-For (env: TICKGO_TRUST_PROXY, default: false)
+  --trust-proxy[=bool]               Trust forwarded headers from trusted proxies (env: TICKGO_TRUST_PROXY, default: false)
+  --trusted-proxies <cidrs>          Optional comma-separated trusted proxy IPs/CIDRs (env: TICKGO_TRUSTED_PROXIES, default: loopback+private when --trust-proxy=true)
   --env-file <path>                  Optional KEY=VALUE file loaded as fallback defaults
 
 Bootstrap & secret environment variables:
