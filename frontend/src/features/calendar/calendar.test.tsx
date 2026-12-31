@@ -110,8 +110,8 @@ describe("CalendarView interactions, rescheduling, quick-add, and fault invarian
       />
     );
 
-    // Drawer badge counts both overdue (1) + unscheduled (1) = 2
-    const drawerBtn = view.getByRole("button", { name: "待排期 (2)" });
+    // Drawer badge counts both overdue (1) + unscheduled (1) = 2 and clarifies overdue presence
+    const drawerBtn = view.getByRole("button", { name: "待排期与已过期 (2)" });
     fireEvent.click(drawerBtn);
 
     // Keyboard/touch accessible button schedules unscheduled task onto selectedDateKey (2026-12-27)
@@ -553,6 +553,44 @@ describe("CalendarView interactions, rescheduling, quick-add, and fault invarian
     // Desktop month chip shows start clock and compact/expanded agenda row shows full time range.
     expect(view.getAllByText(/09:30/).length >= 2).toBe(true);
     expect(view.getByText("09:30 – 10:30")).toBeTruthy();
+  });
+
+  test("WeekTimeGrid caps all-day preview to 2 items with explicit +N 更多 expand/collapse toggle", () => {
+    const due = localEndMs(2026, 12, 27);
+    const tasks = [
+      makeTask({ id: "t-ad-1", title: "全天任务一", dueAtMs: due, dueAllDay: true }),
+      makeTask({ id: "t-ad-2", title: "全天任务二", dueAtMs: due, dueAllDay: true }),
+      makeTask({ id: "t-ad-3", title: "全天任务三", dueAtMs: due, dueAllDay: true }),
+      makeTask({ id: "t-ad-4", title: "全天任务四", dueAtMs: due, dueAllDay: true }),
+    ];
+    const view = render(
+      <CalendarView
+        tasks={tasks}
+        lists={[workList]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={async () => true}
+        onQuickAddToDate={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    fireEvent.click(view.getByRole("button", { name: "周" }));
+    const moreBtn = view.getByRole("button", { name: "+2 更多" });
+    expect(moreBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(moreBtn);
+    const collapseBtn = view.getByRole("button", { name: "收起" });
+    expect(collapseBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(view.getAllByText("全天任务四").length >= 1).toBe(true);
+    const scrollList = view.container.querySelector('[data-allday-list="2026-12-27"]')!;
+    expect(scrollList.className).toContain("max-h-52");
+    expect(scrollList.className).toContain("overflow-y-auto");
+    expect(scrollList.contains(collapseBtn)).toBe(false);
   });
 
   test("calendarModel parseDateKey and buildReschedulePatch reject pre-1970 keys and pad 4-digit years", () => {

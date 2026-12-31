@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from "react";
 import type { List, Priority, TaskView } from "../../generated/mygo";
-import { PlusIcon } from "../../components/Icons";
+import { ClockIcon, PlusIcon, RepeatIcon } from "../../components/Icons";
 import { TaskCheckButton } from "../../components/TaskCheckButton";
 import { formatDueBadge } from "../../lib/date";
 import { preventIMEFormSubmit } from "../../lib/keyboard";
+import { formatRecurrenceLabel } from "../../lib/recurrence";
 import { priorityMeta } from "../../lib/taskMeta";
+import { DEFAULT_TIME_BLOCK_MINUTES, formatTimeRange, hasTimeBlock } from "../../lib/timeBlock";
 
 const COMPACT_QUADRANT_OPTIONS: Array<{ value: Priority; label: string }> = [
   { value: 3, label: "I 象限" },
@@ -43,16 +45,51 @@ interface QuadrantCardProps {
   onQuickAdd: (priority: Priority, rawText: string) => Promise<boolean>;
 }
 
-function QuadrantTaskMeta({ task, list }: { task: TaskView; list?: List }) {
-  const due = formatDueBadge(task.dueAtMs, false);
-  if (!due && !list && task.subtaskCount <= 0) return null;
+function formatQuadrantTimeRange(task: TaskView): string | null {
+  if (!hasTimeBlock(task) || !task.startAtMs) return null;
+  return formatTimeRange(task.startAtMs, task.durationMin ?? DEFAULT_TIME_BLOCK_MINUTES);
+}
+
+function QuadrantScheduleBadges({
+  due,
+  timeRange,
+  recurrenceLabel,
+}: {
+  due: ReturnType<typeof formatDueBadge>;
+  timeRange: string | null;
+  recurrenceLabel: string | null;
+}) {
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+    <>
       {due && (
         <span className={due.overdue ? "font-medium text-[var(--status-danger-text)]" : "text-[var(--text-secondary)]"}>
           {due.text}
         </span>
       )}
+      {timeRange && (
+        <span className="inline-flex items-center gap-0.5 rounded bg-[var(--accent-soft)] px-1 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--accent-text)]">
+          <ClockIcon className="h-2.5 w-2.5 shrink-0" />
+          <span>{timeRange}</span>
+        </span>
+      )}
+      {recurrenceLabel && (
+        <span className="inline-flex items-center gap-0.5 text-[var(--text-secondary)]">
+          <RepeatIcon className="h-2.5 w-2.5 shrink-0" />
+          <span>{recurrenceLabel}</span>
+        </span>
+      )}
+    </>
+  );
+}
+
+function QuadrantTaskMeta({ task, list }: { task: TaskView; list?: List }) {
+  const due = formatDueBadge(task.dueAtMs, false);
+  const timeRange = formatQuadrantTimeRange(task);
+  const recurrenceLabel = formatRecurrenceLabel(task.recurrenceRule);
+  if (!due && !timeRange && !recurrenceLabel && !list && task.subtaskCount <= 0) return null;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+      <QuadrantScheduleBadges due={due} timeRange={timeRange} recurrenceLabel={recurrenceLabel} />
       {list && (
         <span className="inline-flex max-w-[110px] items-center gap-1 text-[var(--text-secondary)]">
           <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: list.color || "#1f5fe0" }} />
@@ -127,7 +164,7 @@ function QuadrantTaskRow({
         title="切换象限"
         value={task.priority}
         onChange={(e) => onMovePriority(Number(e.target.value) as Priority)}
-        className="tg-input mt-0.5 min-h-10 shrink-0 rounded-lg px-1.5 py-1 text-xs transition-opacity md:mt-1 md:min-h-9 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+        className="tg-input mt-0.5 min-h-10 shrink-0 rounded-lg px-1.5 py-1 text-xs transition-opacity md:mt-1 md:min-h-9 md:opacity-65 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
       >
         {COMPACT_QUADRANT_OPTIONS.map((opt) => (
           <option key={opt.value} value={opt.value}>{opt.label}</option>

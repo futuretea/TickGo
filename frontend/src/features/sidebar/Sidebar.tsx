@@ -1,4 +1,4 @@
-import type { FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { List, SidebarCounts, SmartView, Snapshot, Status as SyncStatus, Tag } from "../../generated/mygo";
 import {
   ArchiveBoxIcon,
@@ -73,7 +73,7 @@ function resolveStatusPill(syncStatus: SyncStatus | null): { text: string; tone:
 }
 
 function resolveSyncFooterLabel(syncStatus: SyncStatus | null): string {
-  if (!syncStatus?.loggedIn) return "登录云同步";
+  if (!syncStatus?.loggedIn) return "自建云同步";
   return SYNC_FOOTER_BY_STATE[syncStatus.state] ?? (syncStatus.userEmail || "已开启云同步");
 }
 
@@ -98,12 +98,17 @@ function ActiveNavRail({ active }: { active: boolean }) {
 
 function SidebarHeader({
   syncStatus,
+  onClickStatus,
   onCloseMobile,
 }: {
   syncStatus: SyncStatus | null;
+  onClickStatus?: () => void;
   onCloseMobile?: () => void;
 }) {
   const pill = resolveStatusPill(syncStatus);
+  const statusTitle = syncStatus?.loggedIn
+    ? "查看云同步状态"
+    : "当前为纯本地离线模式，点击查看本地备份与数据路径";
   return (
     <div className="flex items-center justify-between px-3.5 pt-3 pb-1.5">
       <div className="flex min-w-0 items-center gap-2.5">
@@ -120,7 +125,18 @@ function SidebarHeader({
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${pill.tone}`}>{pill.text}</span>
+        {onClickStatus ? (
+          <button
+            type="button"
+            onClick={onClickStatus}
+            title={statusTitle}
+            className={`min-h-10 min-w-10 rounded-md px-2.5 py-1 text-[11px] font-medium transition-opacity hover:opacity-85 md:min-h-0 md:min-w-0 md:px-1.5 md:py-0.5 ${pill.tone}`}
+          >
+            {pill.text}
+          </button>
+        ) : (
+          <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${pill.tone}`}>{pill.text}</span>
+        )}
         {onCloseMobile && (
           <button
             type="button"
@@ -322,6 +338,11 @@ function SidebarAIButton({
         <span className="truncate">AI 助手</span>
       </span>
       <span className="flex shrink-0 items-center gap-1.5">
+        {!aiEnabled && !aiOpen && (
+          <span className="rounded bg-[var(--bg-active)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-tertiary)]">
+            未开启
+          </span>
+        )}
         <kbd className="hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[11px] leading-none font-medium text-[var(--text-secondary)] md:inline">
           ⌘J
         </kbd>
@@ -399,26 +420,57 @@ function SidebarSyncFooter({
   );
 }
 
-export function Sidebar(props: SidebarProps) {
-  const selectAndClose = (mode: NavMode) => {
-    props.onSelectNav(mode);
-    props.onCloseMobile?.();
-  };
+function useScrollOverflowCue(depKey: string) {
+  const navRef = useRef<HTMLElement>(null);
+  const [hasMoreBelow, setHasMoreBelow] = useState(false);
 
-  const handleSearchSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    props.onCloseMobile?.();
-  };
+  useEffect(() => {
+    const el = navRef.current;
+    if (!el) return;
+    const check = () => {
+      const overflow = el.scrollHeight > el.clientHeight + 2;
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+      setHasMoreBelow(overflow && !atBottom);
+    };
+    check();
+    el.addEventListener("scroll", check, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(check) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", check);
+      ro?.disconnect();
+    };
+  }, [depKey]);
 
+  const scrollDown = () => {
+    const el = navRef.current;
+    if (!el) return;
+    if (typeof el.scrollBy === "function") {
+      el.scrollBy({ top: 160, behavior: "smooth" });
+    } else {
+      el.scrollTop += 160;
+    }
+  };
+  return { navRef, hasMoreBelow, scrollDown };
+}
+
+function SidebarNavBody({
+  props,
+  selectAndClose,
+}: {
+  props: SidebarProps;
+  selectAndClose: (mode: NavMode) => void;
+}) {
+  const { navRef, hasMoreBelow, scrollDown } = useScrollOverflowCue(
+    `${props.lists.length}:${props.tags.length}`
+  );
   const hasSearch = props.searchQuery.trim().length > 0;
   const activeListId = !hasSearch && props.navMode.kind === "tasks" && props.navMode.view === "list" ? props.navMode.listId : undefined;
   const activeTagId = !hasSearch && props.navMode.kind === "tasks" && props.navMode.view === "tag" ? props.navMode.tagId : undefined;
 
   return (
-    <aside aria-label="侧边导航栏" className="flex h-full w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] md:w-64">
-      <SidebarHeader syncStatus={props.syncStatus} onCloseMobile={props.onCloseMobile} />
-      <SidebarSearchBox value={props.searchQuery} onChange={props.onSearchChange} onSubmit={handleSearchSubmit} />
-      <nav aria-label="主导航" className="flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-2.5 pt-1 pb-3">
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <nav ref={navRef} aria-label="主导航" className="flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-2.5 pt-1 pb-3">
         <SmartViewsNav navMode={props.navMode} searchQuery={props.searchQuery} counts={props.counts} pomodoro={props.pomodoro} onSelect={selectAndClose} />
         <ListSection
           lists={props.lists}
@@ -439,34 +491,61 @@ export function Sidebar(props: SidebarProps) {
           onRequestDeleteTag={props.onRequestDeleteTag}
         />
       </nav>
+      {hasMoreBelow && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-[var(--bg-sidebar)] via-[var(--bg-sidebar)]/85 to-transparent pt-5 pb-1.5">
+          <button
+            type="button"
+            onClick={scrollDown}
+            className="pointer-events-auto min-h-10 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-control)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:min-h-0 md:px-2.5 md:py-0.5"
+          >
+            ↓ 更多内容
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function Sidebar(props: SidebarProps) {
+  const selectAndClose = (mode: NavMode) => {
+    props.onSelectNav(mode);
+    props.onCloseMobile?.();
+  };
+
+  const handleSearchSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    props.onCloseMobile?.();
+  };
+
+  const handleStatusPillClick = () => {
+    if (!props.syncStatus?.loggedIn && props.onOpenBackup) {
+      props.onOpenBackup();
+    } else {
+      props.onOpenSync();
+    }
+    props.onCloseMobile?.();
+  };
+
+  const closeAndCall = (fn?: () => void) =>
+    fn
+      ? () => {
+          fn();
+          props.onCloseMobile?.();
+        }
+      : undefined;
+
+  return (
+    <aside aria-label="侧边导航栏" className="flex h-full w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] md:w-64">
+      <SidebarHeader syncStatus={props.syncStatus} onClickStatus={handleStatusPillClick} onCloseMobile={props.onCloseMobile} />
+      <SidebarSearchBox value={props.searchQuery} onChange={props.onSearchChange} onSubmit={handleSearchSubmit} />
+      <SidebarNavBody props={props} selectAndClose={selectAndClose} />
       <SidebarSyncFooter
         syncStatus={props.syncStatus}
         aiEnabled={props.aiEnabled}
         aiOpen={props.aiOpen}
-        onOpenAI={
-          props.onOpenAI
-            ? () => {
-                props.onOpenAI?.();
-                props.onCloseMobile?.();
-              }
-            : undefined
-        }
-        onOpenBackup={
-          props.onOpenBackup
-            ? () => {
-                props.onOpenBackup?.();
-                props.onCloseMobile?.();
-              }
-            : undefined
-        }
-        onOpenSettings={
-          props.onOpenSettings
-            ? () => {
-                props.onOpenSettings?.();
-                props.onCloseMobile?.();
-              }
-            : undefined
-        }
+        onOpenAI={closeAndCall(props.onOpenAI)}
+        onOpenBackup={closeAndCall(props.onOpenBackup)}
+        onOpenSettings={closeAndCall(props.onOpenSettings)}
         onClick={() => {
           props.onOpenSync();
           props.onCloseMobile?.();

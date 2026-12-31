@@ -92,6 +92,23 @@ func (s *TaskService) ToggleComplete(ctx context.Context, id, timezone string) (
 	return res, nil
 }
 
+// UndoComplete restores a task to its prior status and safely removes an unmodified auto-spawned recurring occurrence.
+func (s *TaskService) UndoComplete(
+	ctx context.Context,
+	taskID string,
+	spawnedTaskID string,
+	expectedSpawnedUpdatedAtMs int64,
+	priorStatus domain.TaskStatus,
+) (store.UndoCompleteResult, error) {
+	res, err := s.store.UndoTaskComplete(ctx, taskID, spawnedTaskID, expectedSpawnedUpdatedAtMs, priorStatus)
+	if err != nil {
+		return store.UndoCompleteResult{}, err
+	}
+	s.shell.HapticSelection()
+	emitDataChanged("tasks", s.onMutate)
+	return res, nil
+}
+
 // QuickAddContextInput carries raw quick-add text plus optional active-view defaults
 // applied whenever the user did not specify an overriding inline token.
 type QuickAddContextInput struct {

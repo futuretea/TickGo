@@ -269,16 +269,16 @@ func (s *Store) spawnNextOccurrenceTx(tx *sqlite.Tx, completed domain.Task, fall
 	if err := insertTaskTx(tx, nextTask); err != nil {
 		return nil, err
 	}
-	if err := s.cloneTaskTagsTx(tx, completed.ID, nextTask.ID); err != nil {
+	if err := s.cloneTaskTagsTx(tx, completed.ID, nextTask.ID, now); err != nil {
 		return nil, err
 	}
-	if err := s.cloneTaskSubtasksTx(tx, completed.ID, nextTask.ID); err != nil {
+	if err := s.cloneTaskSubtasksTx(tx, completed.ID, nextTask.ID, now); err != nil {
 		return nil, err
 	}
 	return &nextTask, nil
 }
 
-func (s *Store) cloneTaskTagsTx(tx *sqlite.Tx, srcTaskID, dstTaskID string) error {
+func (s *Store) cloneTaskTagsTx(tx *sqlite.Tx, srcTaskID, dstTaskID string, stampMs int64) error {
 	tagRows, err := tx.Query(
 		`SELECT tt.tag_id
 		FROM task_tags tt
@@ -290,14 +290,23 @@ func (s *Store) cloneTaskTagsTx(tx *sqlite.Tx, srcTaskID, dstTaskID string) erro
 	if err != nil || len(tagRows.Values) == 0 {
 		return err
 	}
-	tagIDs := make([]string, 0, len(tagRows.Values))
 	for _, r := range tagRows.Values {
-		tagIDs = append(tagIDs, asString(r[0]))
+		tagID := asString(r[0])
+		if _, err := tx.Execute(
+			`INSERT INTO task_tags (task_id, tag_id, updated_at_ms, updated_by_device, deleted_at_ms, server_seq)
+			VALUES (?, ?, ?, ?, NULL, 0)`,
+			dstTaskID, tagID, stampMs, s.deviceID,
+		); err != nil {
+			return err
+		}
+		if err := enqueueOutboxTx(tx, syncproto.EntityTaskTag, taskTagKey(dstTaskID, tagID), stampMs, s.deviceID, nil, TaskTagPayload{TaskID: dstTaskID, TagID: tagID}); err != nil {
+			return err
+		}
 	}
-	return setTaskTagsTx(tx, s, dstTaskID, tagIDs)
+	return nil
 }
 
-func (s *Store) cloneTaskSubtasksTx(tx *sqlite.Tx, srcTaskID, dstTaskID string) error {
+func (s *Store) cloneTaskSubtasksTx(tx *sqlite.Tx, srcTaskID, dstTaskID string, stampMs int64) error {
 	subRows, err := tx.Query(
 		`SELECT title, sort_order FROM subtasks WHERE task_id = ? AND deleted_at_ms IS NULL ORDER BY sort_order ASC`,
 		srcTaskID,
@@ -306,15 +315,14 @@ func (s *Store) cloneTaskSubtasksTx(tx *sqlite.Tx, srcTaskID, dstTaskID string) 
 		return err
 	}
 	for _, r := range subRows.Values {
-		subNow := s.nextTimestampMs()
 		sub := domain.Subtask{
-			ID:        domain.NewIDAt(time.UnixMilli(subNow)),
+			ID:        domain.NewIDAt(time.UnixMilli(stampMs)),
 			TaskID:    dstTaskID,
 			Title:     asString(r[0]),
 			Done:      false,
 			SortOrder: asInt64(r[1]),
 			SyncEnvelope: domain.SyncEnvelope{
-				UpdatedAtMs:     subNow,
+				UpdatedAtMs:     stampMs,
 				UpdatedByDevice: s.deviceID,
 			},
 		}

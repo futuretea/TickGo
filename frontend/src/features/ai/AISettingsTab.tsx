@@ -118,6 +118,26 @@ function useSettingsForm({
   };
 }
 
+function resolveSettingsFieldMeta(
+  preset: ProviderPreset,
+  baseUrl: string,
+  model: string,
+  config: ConfigView
+) {
+  const meta = presetById(preset);
+  const unsaved = preset !== config.preset || (!config.enabled && !config.hasApiKey);
+  const sameSavedOrigin =
+    config.hasApiKey &&
+    preset === config.preset &&
+    urlOrigin(baseUrl) !== "" &&
+    urlOrigin(baseUrl) === urlOrigin(config.baseUrl);
+  return {
+    isDefaultBaseUrl: Boolean(unsaved && meta.baseUrl && baseUrl === meta.baseUrl),
+    isDefaultModel: Boolean(unsaved && meta.model && model === meta.model),
+    sameSavedOrigin,
+  };
+}
+
 export function AISettingsTab({
   config,
   busy,
@@ -130,11 +150,7 @@ export function AISettingsTab({
   onCancelTest,
 }: AISettingsTabProps) {
   const form = useSettingsForm({ config, onSave, onTest, onListModels });
-  const sameSavedOrigin =
-    config.hasApiKey &&
-    form.preset === config.preset &&
-    urlOrigin(form.baseUrl) !== "" &&
-    urlOrigin(form.baseUrl) === urlOrigin(config.baseUrl);
+  const fieldMeta = resolveSettingsFieldMeta(form.preset, form.baseUrl, form.model, config);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -150,10 +166,17 @@ export function AISettingsTab({
       )}
       <EnableToggleCard enabled={form.enabled} disabled={busy} onChange={form.setEnabled} />
       <PresetSelector preset={form.preset} disabled={busy} onSelect={form.selectPreset} />
-      <BaseURLField preset={form.preset} baseUrl={form.baseUrl} disabled={busy} onChange={form.updateBaseUrl} />
+      <BaseURLField
+        preset={form.preset}
+        baseUrl={form.baseUrl}
+        isDefaultValue={fieldMeta.isDefaultBaseUrl}
+        disabled={busy}
+        onChange={form.updateBaseUrl}
+      />
       <ModelPickerField
         preset={form.preset}
         model={form.model}
+        isDefaultValue={fieldMeta.isDefaultModel}
         disabled={busy}
         canFetch={!busy && Boolean(form.baseUrl.trim())}
         fetchingModels={fetchingModels}
@@ -165,7 +188,7 @@ export function AISettingsTab({
       <ApiKeyField
         preset={form.preset}
         apiKey={form.apiKey}
-        hasSavedKey={sameSavedOrigin}
+        hasSavedKey={fieldMeta.sameSavedOrigin}
         busy={busy}
         confirmingClear={form.confirmingClear}
         onApiKeyChange={form.updateApiKey}

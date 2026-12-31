@@ -87,7 +87,7 @@ DESKTOP_POMO="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ view: 
 echo "DESKTOP_POMO=$DESKTOP_POMO"
 
 echo "=== 2. DESKTOP SYNC & AI MODAL DIALOG + ESCAPE ==="
-agent-browser --session "$SESSION" find text "登录云同步" click
+agent-browser --session "$SESSION" find role button click --name "自建云同步"
 agent-browser --session "$SESSION" wait 250
 capture "desktop-sync-modal.png"
 SYNC_OPEN="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ hasDialog: !!document.querySelector("[role=dialog]"), ariaModal: document.querySelector("[role=dialog]")?.getAttribute("aria-modal") })')"
@@ -99,11 +99,12 @@ echo "SYNC_AFTER_ESC=$SYNC_AFTER_ESC"
 
 agent-browser --session "$SESSION" find role button click --name "AI 助手"
 agent-browser --session "$SESSION" wait 250
-agent-browser --session "$SESSION" find role button click --name "前往模型设置"
+agent-browser --session "$SESSION" find role button click --name "配置 AI 模型"
 agent-browser --session "$SESSION" wait 250
 capture "desktop-ai-modal.png"
 AI_SETTINGS_AUDIT_JS='(() => {
-  const dlg = document.querySelector("[role=\"dialog\"]");
+  const dlgs = Array.from(document.querySelectorAll("[role=\"dialog\"]"));
+  const dlg = dlgs[dlgs.length - 1] || null;
   const labelId = dlg?.getAttribute("aria-labelledby") || "";
   const labelText = labelId ? (document.getElementById(labelId)?.innerText || "").trim() : "";
   const bg = dlg ? getComputedStyle(dlg).backgroundColor : "";
@@ -137,7 +138,7 @@ AI_SETTINGS_AUDIT_JS='(() => {
   const backdrop = dlg?.parentElement;
   const backdropPadTop = backdrop ? getComputedStyle(backdrop).paddingTop : "";
   const backdropPadBottom = backdrop ? getComputedStyle(backdrop).paddingBottom : "";
-  return JSON.stringify({ hasDialog: !!dlg, ariaModal: dlg?.getAttribute("aria-modal"), labelText, bg, backdropPadTop, backdropPadBottom, overflowX, nestedInteractive, unnamedButtons, unlabeledInputs, bareOutlineNone, tabRowCount: tabTops.size, tabsClipped, smallTargetsUnder40px: smallTargets });
+  return JSON.stringify({ hasDialog: !!dlg, ariaModal: dlg?.getAttribute("aria-modal"), labelText, bg, backdropPadTop, backdropPadBottom, overflowX, nestedInteractive, unnamedButtons, unlabeledInputs, bareOutlineNone, tabCount: tabEls.length, tabRowCount: tabTops.size, tabsClipped, smallTargetsUnder40px: smallTargets });
 })()'
 AI_DESKTOP="$(agent-browser --session "$SESSION" eval "$AI_SETTINGS_AUDIT_JS")"
 echo "AI_DESKTOP=$AI_DESKTOP"
@@ -152,6 +153,8 @@ agent-browser --session "$SESSION" press Escape
 agent-browser --session "$SESSION" wait 200
 AI_DESKTOP_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
 echo "AI_DESKTOP_ESC=$AI_DESKTOP_ESC"
+agent-browser --session "$SESSION" find role button click --name "关闭 AI 助手"
+agent-browser --session "$SESSION" wait 150
 
 echo "=== 3. DESKTOP #quickadd SAME-DOC HASH + FRESH LOAD ==="
 agent-browser --session "$SESSION" set viewport 560 160
@@ -224,7 +227,7 @@ agent-browser --session "$SESSION" find role button click --name "打开侧边�
 agent-browser --session "$SESSION" wait 200
 agent-browser --session "$SESSION" find role button click --name "AI 助手"
 agent-browser --session "$SESSION" wait 250
-agent-browser --session "$SESSION" find role button click --name "前往模型设置"
+agent-browser --session "$SESSION" find role button click --name "配置 AI 模型"
 agent-browser --session "$SESSION" wait 250
 capture "mobile-ai-modal.png"
 AI_MOBILE="$(agent-browser --session "$SESSION" eval "$AI_SETTINGS_AUDIT_JS")"
@@ -236,6 +239,8 @@ AI_MOBILE_DARK="$(agent-browser --session "$SESSION" eval "$AI_SETTINGS_AUDIT_JS
 echo "AI_MOBILE_DARK=$AI_MOBILE_DARK"
 agent-browser --session "$SESSION" set media light
 agent-browser --session "$SESSION" wait 150
+agent-browser --session "$SESSION" press Escape
+agent-browser --session "$SESSION" wait 200
 agent-browser --session "$SESSION" press Escape
 agent-browser --session "$SESSION" wait 200
 AI_MOBILE_ESC="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ dialogStillOpen: !!document.querySelector("[role=dialog]") })')"
@@ -349,14 +354,14 @@ assert desktop_pomo["overflowX"] == 0, f"Desktop pomodoro overflow: {desktop_pom
 assert sync_open["hasDialog"] and sync_open["ariaModal"] == "true", f"SyncModal ARIA failed: {sync_open}"
 assert not sync_esc["dialogStillOpen"], f"SyncModal did not close on Escape: {sync_esc}"
 
-for name, ai_state in (
-    ("ai_desktop", ai_desktop),
-    ("ai_desktop_dark", ai_desktop_dark),
-    ("ai_mobile", ai_mobile),
-    ("ai_mobile_dark", ai_mobile_dark),
+for name, ai_state, expected_tab_rows in (
+    ("ai_desktop", ai_desktop, 4),
+    ("ai_desktop_dark", ai_desktop_dark, 4),
+    ("ai_mobile", ai_mobile, 1),
+    ("ai_mobile_dark", ai_mobile_dark, 1),
 ):
     assert ai_state["hasDialog"] and ai_state["ariaModal"] == "true", f"{name} ARIA failed: {ai_state}"
-    assert ai_state["labelText"] == "AI 助手", f"{name} missing dialog title: {ai_state}"
+    assert ai_state["labelText"] == "设置", f"{name} missing unified settings dialog title: {ai_state}"
     assert ai_state["bg"] not in ("", "rgba(0, 0, 0, 0)", "transparent"), f"{name} bg not opaque: {ai_state}"
     assert ai_state["backdropPadTop"] not in ("", "0px"), f"{name} backdrop top padding collapsed: {ai_state}"
     assert ai_state["backdropPadBottom"] not in ("", "0px"), f"{name} backdrop bottom padding collapsed: {ai_state}"
@@ -365,7 +370,7 @@ for name, ai_state in (
     assert ai_state["unnamedButtons"] == [], f"{name} unnamedButtons: {ai_state['unnamedButtons']}"
     assert ai_state["unlabeledInputs"] == [], f"{name} unlabeledInputs: {ai_state['unlabeledInputs']}"
     assert ai_state["bareOutlineNone"] == 0, f"{name} bareOutlineNone: {ai_state}"
-    assert ai_state["tabRowCount"] == 1, f"{name} tab bar wrapped into {ai_state['tabRowCount']} rows: {ai_state}"
+    assert ai_state["tabCount"] == 4 and ai_state["tabRowCount"] == expected_tab_rows, f"{name} unexpected tab layout: {ai_state}"
     assert ai_state["tabsClipped"] == 0, f"{name} clipped {ai_state['tabsClipped']} tab(s) outside tablist: {ai_state}"
     assert ai_state["smallTargetsUnder40px"] == [], f"{name} small targets (<40px): {ai_state['smallTargetsUnder40px']}"
 

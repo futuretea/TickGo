@@ -112,7 +112,11 @@ function notifyCompletionFeedback(
 ) {
   if (res.spawnedTask) {
     const due = formatDueBadge(res.spawnedTask.dueAtMs, false);
-    ws.showToast(due ? `已完成，已自动创建下一次任务（${due.text}）` : "已完成，已自动创建下一次重复任务");
+    ws.showToast({
+      message: due ? `已完成，已自动创建下一次任务（${due.text}）` : "已完成，已自动创建下一次重复任务",
+      actionLabel: "撤销",
+      onAction: onUndo,
+    });
     return;
   }
   if (res.task.status !== "done") {
@@ -124,11 +128,29 @@ function notifyCompletionFeedback(
 }
 
 function createToggleCompleteHandler(ws: WorkspaceState, tz: string, run: RunMutationFn) {
-  const undoComplete = async (id: string, priorStatus: TaskStatus) => {
+  const undoComplete = async (
+    id: string,
+    priorStatus: TaskStatus,
+    spawned?: Pick<Task, "id" | "updatedAtMs">
+  ) => {
     ws.markCompleting?.(id, false);
-    const updated = await run("撤销完成失败", () => TaskService.update(id, { status: priorStatus }));
-    if (!updated) return;
-    ws.showToast("已撤销完成");
+    if (spawned) {
+      const undone = await run("撤销完成失败", () =>
+        TaskService.undoComplete(id, spawned.id, spawned.updatedAtMs, priorStatus)
+      );
+      if (!undone) return;
+      ws.showToast(
+        undone.spawnedRetained
+          ? "已撤销完成（新周期任务已被编辑，已保留）"
+          : undone.spawnedDeleted
+            ? "已撤销完成并移除新生成的重复任务"
+            : "已撤销完成"
+      );
+    } else {
+      const updated = await run("撤销完成失败", () => TaskService.update(id, { status: priorStatus }));
+      if (!updated) return;
+      ws.showToast("已撤销完成");
+    }
     void ws.refreshDetailIfSelected?.(id);
     ws.scheduleRefresh(30);
   };
@@ -144,7 +166,7 @@ function createToggleCompleteHandler(ws: WorkspaceState, tz: string, run: RunMut
       return;
     }
     notifyCompletionFeedback(ws, res, () => {
-      void undoComplete(id, priorStatus);
+      void undoComplete(id, priorStatus, res.spawnedTask);
     });
     void ws.refreshDetailIfSelected?.(id);
     ws.scheduleRefresh(animateCompletion && res.task.status === "done" ? 260 : 30);

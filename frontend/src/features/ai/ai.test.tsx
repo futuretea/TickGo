@@ -843,7 +843,7 @@ describe("AICopilotModal & AISettingsPanel invariants", () => {
     fireEvent.change(settingsView.getByLabelText("模型名称"), { target: { value: "edited-draft-model" } });
     fireEvent.click(settingsView.getByRole("button", { name: "清除已存密钥" }));
     expect(client.saveConfig).toHaveBeenCalledTimes(0);
-    expect(settingsView.getByText(/确认从系统钥匙串永久删除/)).toBeTruthy();
+    expect(settingsView.getByText(/确认从本机系统钥匙串永久删除/)).toBeTruthy();
     fireEvent.click(settingsView.getByRole("button", { name: "确认清除密钥" }));
     await waitFor(() => {
       expect(client.saveConfig).toHaveBeenCalledWith({
@@ -888,9 +888,9 @@ describe("AICopilotModal & AISettingsPanel invariants", () => {
     expect(settingsView.queryByText(/stale-model/)).toBeNull();
 
     // 4) Dynamic /models discovery picker
-    fireEvent.click(settingsView.getByRole("button", { name: "拉取模型" }));
-    await waitFor(() => expect(settingsView.getByLabelText("选择已拉取模型")).toBeTruthy());
-    fireEvent.change(settingsView.getByLabelText("选择已拉取模型"), { target: { value: "deepseek-v4-pro" } });
+    fireEvent.click(settingsView.getByRole("button", { name: "获取模型列表" }));
+    await waitFor(() => expect(settingsView.getByLabelText("选择已获取模型")).toBeTruthy());
+    fireEvent.change(settingsView.getByLabelText("选择已获取模型"), { target: { value: "deepseek-v4-pro" } });
     expect((settingsView.getByLabelText("模型名称") as HTMLInputElement).value).toBe("deepseek-v4-pro");
     settingsView.unmount();
 
@@ -941,12 +941,12 @@ describe("AICopilotModal & AISettingsPanel invariants", () => {
       />
     );
 
-    expect(view.getByText("已保存在系统钥匙串")).toBeTruthy();
-    fireEvent.click(view.getByRole("button", { name: "拉取模型" }));
+    expect(view.getByText("已保存在本机系统钥匙串")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "获取模型列表" }));
     await waitFor(() => expect(view.getByText(/未发现可用模型/)).toBeTruthy());
 
     fireEvent.change(view.getByLabelText("接口 Base URL"), { target: { value: "https://proxy.example.com/v1" } });
-    expect(view.queryByText("已保存在系统钥匙串")).toBeNull();
+    expect(view.queryByText("已保存在本机系统钥匙串")).toBeNull();
     expect(view.queryByText(/未发现可用模型/)).toBeNull();
   });
 

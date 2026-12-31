@@ -4,7 +4,7 @@ import { CloseIcon, SparklesIcon, TimerIcon, TrashIcon } from "../../components/
 import { SlidingPill } from "../../components/SlidingIndicator";
 import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import { isIMEComposing } from "../../lib/keyboard";
-import { PRIORITY_LIST } from "../../lib/taskMeta";
+import { PRIORITY_LIST, priorityMeta } from "../../lib/taskMeta";
 import { ScheduleRecurrenceSection } from "./ScheduleRecurrenceSection";
 import { SubtaskSection } from "./SubtaskSection";
 import { TagPickerSection } from "./TagPickerSection";
@@ -179,6 +179,7 @@ function ListAndPriorityRow({
 }) {
   const listSelectId = useId();
   const slider = useSlidingIndicator(String(detail.priority), detail.id);
+  const activePriority = priorityMeta(detail.priority);
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div className="space-y-1.5">
@@ -200,7 +201,12 @@ function ListAndPriorityRow({
         </select>
       </div>
       <div className="space-y-1.5">
-        <span className="block text-[11px] font-medium text-[var(--text-secondary)]">优先级 / 象限</span>
+        <div className="flex items-center justify-between gap-1">
+          <span className="shrink-0 text-[11px] font-medium text-[var(--text-secondary)]">优先级 / 象限</span>
+          <span className={`truncate text-[11px] font-medium ${activePriority.color}`}>
+            {activePriority.quadrantLabel}
+          </span>
+        </div>
         <div ref={slider.containerRef} className="relative grid grid-cols-4 gap-0.5 rounded-lg bg-[var(--bg-surface-muted)] p-0.5" role="group" aria-label="优先级">
           <SlidingPill ready={slider.ready} style={slider.style} className="rounded-md" />
           {PRIORITY_LIST.map((p) => {
@@ -211,7 +217,8 @@ function ListAndPriorityRow({
                 type="button"
                 data-segment-key={String(p.value)}
                 aria-pressed={active}
-                aria-label={p.label}
+                aria-label={`${p.label}（${p.quadrantLabel}）`}
+                title={`${p.label}（${p.quadrantLabel}）`}
                 onClick={() => void onUpdateTask(detail.id, { priority: p.value as Priority })}
                 className={`relative z-10 min-h-10 rounded-md text-xs font-medium transition-colors duration-[var(--duration-fast)] lg:min-h-8 ${
                   active
@@ -240,26 +247,34 @@ function DetailFooter({
 }) {
   const canMarkWontDo = status === "todo";
   return (
-    <div className={`border-t border-[var(--border-subtle)] px-4 py-2.5 ${canMarkWontDo ? "flex items-center gap-2" : ""}`}>
+    <div className="space-y-2 border-t border-[var(--border-subtle)] px-4 py-2.5">
       {canMarkWontDo && (
+        <p className="text-[11px] leading-snug text-[var(--text-tertiary)]">
+          「不做了」将归档到「已完成」且可恢复；「删除任务」永久移除不可撤销。
+        </p>
+      )}
+      <div className={canMarkWontDo ? "flex items-center gap-2" : ""}>
+        {canMarkWontDo && (
+          <button
+            type="button"
+            onClick={onMarkWontDo}
+            title="归档为不做（可在「已完成」找回并恢复）"
+            className="tg-btn-secondary tg-pressable flex min-h-10 flex-1 items-center justify-center whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium"
+          >
+            不做了
+          </button>
+        )}
         <button
           type="button"
-          onClick={onMarkWontDo}
-          className="tg-btn-secondary tg-pressable flex min-h-10 flex-1 items-center justify-center whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium"
+          onClick={onRequestDelete}
+          className={`tg-pressable flex min-h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs font-medium text-[var(--status-danger-text)] hover:bg-[var(--status-danger)] hover:text-white ${
+            canMarkWontDo ? "flex-1" : "w-full"
+          }`}
         >
-          不做了
+          <TrashIcon className="h-4 w-4 shrink-0" />
+          <span>删除任务</span>
         </button>
-      )}
-      <button
-        type="button"
-        onClick={onRequestDelete}
-        className={`tg-pressable flex min-h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs font-medium text-[var(--status-danger-text)] hover:bg-[var(--status-danger)] hover:text-white ${
-          canMarkWontDo ? "flex-1" : "w-full"
-        }`}
-      >
-        <TrashIcon className="h-4 w-4 shrink-0" />
-        <span>删除任务</span>
-      </button>
+      </div>
     </div>
   );
 }

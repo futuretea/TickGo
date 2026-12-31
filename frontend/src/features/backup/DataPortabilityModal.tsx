@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, type ChangeEvent } from "react";
+import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
 import { AppService, type AppInfo, type ImportConflictMode } from "../../generated/mygo";
 import { ArchiveBoxIcon, CloseIcon } from "../../components/Icons";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
+import { copyToClipboard } from "../../lib/clipboard";
 import { formatSyncTimestamp } from "../../lib/date";
 import {
   usePortabilityController,
@@ -67,6 +68,73 @@ function ModalHeader({ titleId, busy, onClose }: { titleId: string; busy: boolea
   );
 }
 
+function LocalDBPathSection({ dbPath }: { dbPath?: string }) {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const mountedRef = useRef(true);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  if (!dbPath) return null;
+
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const handleCopy = async () => {
+    clearTimer();
+    try {
+      await copyToClipboard(dbPath);
+      if (!mountedRef.current) return;
+      setCopyState("copied");
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        if (mountedRef.current) setCopyState("idle");
+      }, 2000);
+    } catch {
+      if (mountedRef.current) setCopyState("failed");
+    }
+  };
+
+  return (
+    <section aria-label="本机数据库位置" className="space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold text-[var(--text-primary)]">本机数据库位置（SQLite）</h3>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="tg-btn-secondary min-h-10 shrink-0 rounded-lg px-2.5 text-[11px] font-medium sm:min-h-8"
+        >
+          {copyState === "copied" ? "已复制路径" : "复制路径"}
+        </button>
+      </div>
+      <code
+        translate="no"
+        className="block rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 font-mono text-[11px] leading-relaxed text-[var(--text-primary)] break-all select-all"
+      >
+        {dbPath}
+      </code>
+      {copyState === "failed" && (
+        <p role="status" className="text-[11px] text-[var(--status-warning-text)]">
+          当前环境无法写入剪贴板，请直接选中上方路径手动复制。
+        </p>
+      )}
+      <p className="text-[11px] leading-relaxed text-[var(--text-tertiary)]">
+        待办、清单与专注记录默认保存在本机此文件内，无需账号或联网即可离线使用。
+      </p>
+    </section>
+  );
+}
+
 function ExportSection({
   appInfo,
   busy,
@@ -91,7 +159,7 @@ function ExportSection({
         )}
       </div>
       <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-        导出所有活跃清单、标签、任务（含时间块与重复规则）、子任务及专注统计。
+        导出全部清单、标签、任务（含已完成、不做了、时间块与重复规则）、子任务及专注统计。
         不包含账号密码、云同步令牌与 AI API 密钥。
       </p>
       <button
@@ -245,7 +313,7 @@ function ImportSection({
       <h3 className="text-xs font-semibold text-[var(--text-primary)]">导入 JSON 备份</h3>
       <ConflictModeToggle mode={mode} busy={busy} onChange={onModeChange} />
       <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-        选择文件后会先校验格式并展示待导入摘要，确认后才会写入本地并加入云同步队列。
+        导入不会删除备份文件之外的本地任务；选择文件后会先校验格式并展示待导入摘要，确认后写入本地（若已开启云同步将自动加入同步队列）。
       </p>
       <input
         ref={fileInputRef}
@@ -323,6 +391,7 @@ export function BackupSettingsContent({
           {c.err}
         </div>
       )}
+      <LocalDBPathSection dbPath={appInfo?.dbPath} />
       <ExportSection appInfo={appInfo} busy={c.busy} exporting={c.busyAction === "export"} exportNotice={c.exportNotice} onExport={() => void c.handleExport()} />
       <ImportSection
         mode={c.mode}
@@ -382,6 +451,7 @@ export function DataPortabilityModal({
               {c.err}
             </div>
           )}
+          <LocalDBPathSection dbPath={appInfo?.dbPath} />
           <ExportSection appInfo={appInfo} busy={c.busy} exporting={c.busyAction === "export"} exportNotice={c.exportNotice} onExport={() => void c.handleExport()} />
           <ImportSection
             mode={c.mode}

@@ -130,6 +130,7 @@ export interface AgentIntegrationStatus {
   mcpCommand: string;
   mcpConfigJson: string;
   mcpReadOnlyJson: string;
+  skillPreview?: string;
   skills: AgentSkillTarget[];
 }
 
@@ -621,6 +622,16 @@ export interface UndoBatchOutcome {
   conflict?: UndoConflictError;
 }
 
+/**
+ * UndoCompleteResult reports the restored task and whether an auto-spawned recurring
+ * occurrence was safely removed or retained due to subsequent edits.
+ */
+export interface UndoCompleteResult {
+  task: Task;
+  spawnedDeleted: boolean;
+  spawnedRetained: boolean;
+}
+
 /** UndoConflictError reports post-batch modifications that block a non-forced undo. */
 export interface UndoConflictError {
   batchId: string;
@@ -667,6 +678,10 @@ export const AppService = {
   installAgentSkill: bind<[string], AgentIntegrationStatus>("AppService.InstallAgentSkill", (targetID: string) => [targetID]),
   /** InstallCLISymlink links the bundled tickgo CLI into ~/.local/bin/tickgo without overwriting regular files. */
   installCLISymlink: bind<[], AgentIntegrationStatus>("AppService.InstallCLISymlink", () => []),
+  /** UninstallAgentSkill removes TickGo-managed Skill files from a whitelisted local skills directory while preserving user files. */
+  uninstallAgentSkill: bind<[string], AgentIntegrationStatus>("AppService.UninstallAgentSkill", (targetID: string) => [targetID]),
+  /** UninstallCLISymlink removes a TickGo-managed symlink at ~/.local/bin/tickgo without touching regular files. */
+  uninstallCLISymlink: bind<[], AgentIntegrationStatus>("AppService.UninstallCLISymlink", () => []),
 } as const;
 
 /** TaskService exposes task, subtask, tag-assignment, quick-add, and sidebar count operations to the WebView. */
@@ -700,6 +715,8 @@ export const TaskService = {
   toggleComplete: bind<[string, string], ToggleCompleteResult>("TaskService.ToggleComplete", (id: string, timezone: string) => [id, timezone]),
   /** ToggleSubtask flips a subtask's completion state. */
   toggleSubtask: bind<[string], Subtask>("TaskService.ToggleSubtask", (id: string) => [id]),
+  /** UndoComplete restores a task to its prior status and safely removes an unmodified auto-spawned recurring occurrence. */
+  undoComplete: bind<[string, string, number, TaskStatus], UndoCompleteResult>("TaskService.UndoComplete", (taskID: string, spawnedTaskID: string, expectedSpawnedUpdatedAtMs: number, priorStatus: TaskStatus) => [taskID, spawnedTaskID, expectedSpawnedUpdatedAtMs, priorStatus]),
   /** Update applies partial edits to an existing task. */
   update: bind<[string, TaskUpdateInput], Task>("TaskService.Update", (id: string, in_: TaskUpdateInput) => [id, in_]),
   /** UpdateSubtaskTitle renames a subtask. */

@@ -3,13 +3,14 @@ import type { List, Priority, Status as SyncStatus, Tag, TaskView } from "../../
 import { CheckCircleIcon, ClockIcon, CloseIcon, MenuIcon, PlusIcon, RepeatIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
 import { TaskCheckButton } from "../../components/TaskCheckButton";
-import { endOfDayMs, formatDueBadge } from "../../lib/date";
+import { formatDueBadge } from "../../lib/date";
 import { formatRecurrenceLabel } from "../../lib/recurrence";
 import { preventIMEFormSubmit } from "../../lib/keyboard";
 import { priorityMeta } from "../../lib/taskMeta";
 import { DEFAULT_TIME_BLOCK_MINUTES, formatClockHM, formatTimeRange, hasTimeBlock } from "../../lib/timeBlock";
 import { parseQuickAddPreview } from "../../lib/quickaddPreview";
 import type { QuickAddContextDefaults } from "../../lib/types";
+import { buildQuickAddOverrides, QuickAddPickers, type DraftDueMode } from "./QuickAddPickers";
 
 interface TaskListPaneProps {
   viewKey?: string;
@@ -106,27 +107,6 @@ function TaskListHeader({
   );
 }
 
-type DraftDueMode = "default" | "today" | "tomorrow" | "none";
-
-function buildQuickAddOverrides(priority: Priority, dueMode: DraftDueMode): QuickAddContextDefaults {
-  const overrides: QuickAddContextDefaults = { defaultPriority: priority };
-  if (dueMode === "today") return { ...overrides, defaultDueAtMs: endOfDayMs(0), defaultDueAllDay: true };
-  if (dueMode === "tomorrow") return { ...overrides, defaultDueAtMs: endOfDayMs(1), defaultDueAllDay: true };
-  if (dueMode === "none") return { ...overrides, defaultDueAtMs: undefined, defaultDueAllDay: false };
-  return overrides;
-}
-
-function nextDueMode(current: DraftDueMode, isTodayView: boolean): DraftDueMode {
-  if (isTodayView) return current === "default" ? "tomorrow" : current === "tomorrow" ? "none" : "default";
-  return current === "default" ? "today" : current === "today" ? "tomorrow" : "default";
-}
-
-function resolveDueChip(dueMode: DraftDueMode, isTodayView: boolean): { label: string; active: boolean } {
-  if (dueMode === "tomorrow") return { label: "明天", active: true };
-  if (dueMode === "today" || (dueMode === "default" && isTodayView)) return { label: "今天", active: true };
-  return { label: "日期", active: false };
-}
-
 function QuickAddPreviewStrip({ raw }: { raw: string }) {
   const parsed = parseQuickAddPreview(raw);
   const hasAny = parsed.priorityLabel || parsed.dueLabel || parsed.tags.length > 0;
@@ -153,55 +133,6 @@ function QuickAddPreviewStrip({ raw }: { raw: string }) {
   );
 }
 
-function QuickAddActionChips({
-  draftPriority,
-  dueChip,
-  canSubmit,
-  submitting,
-  onCyclePriority,
-  onCycleDue,
-}: {
-  draftPriority: Priority;
-  dueChip: { label: string; active: boolean };
-  canSubmit: boolean;
-  submitting: boolean;
-  onCyclePriority: () => void;
-  onCycleDue: () => void;
-}) {
-  const prioMeta = priorityMeta(draftPriority);
-  return (
-    <>
-      <button
-        type="button"
-        onClick={onCyclePriority}
-        aria-label={`优先级：${prioMeta.label}，点击切换`}
-        title={`优先级：${prioMeta.label}`}
-        className={`tg-pressable min-h-10 min-w-10 shrink-0 rounded-lg px-2.5 text-xs font-medium hover:brightness-95 dark:hover:brightness-110 ${prioMeta.badgeBg}`}
-      >
-        {prioMeta.shortLabel}
-      </button>
-      <button
-        type="button"
-        onClick={onCycleDue}
-        aria-label={`默认截止日期：${dueChip.label}，点击切换`}
-        title="切换默认截止日期"
-        className={`tg-pressable min-h-10 min-w-10 shrink-0 rounded-lg px-2.5 text-xs font-medium ${
-          dueChip.active
-            ? "bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent-soft-hover)]"
-            : "bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] hover:bg-[var(--bg-active)]"
-        }`}
-      >
-        {dueChip.label}
-      </button>
-      {canSubmit && (
-        <button type="submit" disabled={submitting} className="tg-btn-primary tg-chip-enter min-h-10 min-w-10 shrink-0 rounded-lg px-3.5 text-xs font-medium disabled:opacity-50">
-          {submitting ? "添加中…" : "添加"}
-        </button>
-      )}
-    </>
-  );
-}
-
 function InlineQuickAddBar({
   viewKey,
   title,
@@ -222,7 +153,7 @@ function InlineQuickAddBar({
     setDraftDueMode("default");
   }, [viewKey]);
 
-  const dueChip = resolveDueChip(draftDueMode, isTodayView);
+  const targetName = viewKey?.startsWith("all:") ? "收集箱" : title;
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -249,20 +180,21 @@ function InlineQuickAddBar({
             type="text"
             name="quickTaskTitle"
             autoComplete="off"
-            aria-label={`添加任务到${title}`}
+            aria-label={`添加任务到${targetName}`}
             value={draftTitle}
             onChange={(e) => setDraftTitle(e.target.value)}
             onKeyDown={preventIMEFormSubmit}
-            placeholder={`添加到「${title}」，支持 !高 #标签 明天`}
+            placeholder={`添加到「${targetName}」，支持 !高 #标签 明天`}
             className="min-h-10 min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
           />
-          <QuickAddActionChips
+          <QuickAddPickers
             draftPriority={draftPriority}
-            dueChip={dueChip}
+            draftDueMode={draftDueMode}
+            isTodayView={isTodayView}
             canSubmit={draftTitle.trim().length > 0}
             submitting={submitting}
-            onCyclePriority={() => setDraftPriority(((draftPriority + 1) % 4) as Priority)}
-            onCycleDue={() => setDraftDueMode((m) => nextDueMode(m, isTodayView))}
+            onSelectPriority={setDraftPriority}
+            onSelectDueMode={setDraftDueMode}
           />
         </div>
         <QuickAddPreviewStrip raw={draftTitle} />

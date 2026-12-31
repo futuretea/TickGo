@@ -84,7 +84,7 @@ export function SyncStatusPanel({ status, busy, err, onSyncNow, onLogout }: Sync
         </button>
       </div>
       <p className="text-xs leading-relaxed text-[var(--text-tertiary)]">
-        退出登录不会删除本机已保存的任何任务，仅清除系统安全钥匙串中的同步凭据。
+        退出登录不会删除本机已保存的任何任务，仅清除本机系统钥匙串中的同步凭据。
       </p>
     </div>
   );

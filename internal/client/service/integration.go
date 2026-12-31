@@ -50,6 +50,7 @@ type AgentIntegrationStatus struct {
 	MCPCommand      string             `json:"mcpCommand"`
 	MCPConfigJSON   string             `json:"mcpConfigJson"`
 	MCPReadOnlyJSON string             `json:"mcpReadOnlyJson"`
+	SkillPreview    string             `json:"skillPreview,omitempty"`
 	Skills          []AgentSkillTarget `json:"skills"`
 }
 
@@ -74,7 +75,7 @@ type skillTargetSpec struct {
 }
 
 var knownSkillTargets = []skillTargetSpec{
-	{id: "agents", label: "通用 Agent (Codex / Antigravity)", relParts: []string{".agents", "skills", "tickgo"}, display: "~/.agents/skills/tickgo"},
+	{id: "agents", label: "通用 Agent 标准目录 (Codex 等)", relParts: []string{".agents", "skills", "tickgo"}, display: "~/.agents/skills/tickgo"},
 	{id: "claude", label: "Claude Code", relParts: []string{".claude", "skills", "tickgo"}, display: "~/.claude/skills/tickgo"},
 	{id: "gemini", label: "Antigravity / Gemini", relParts: []string{".gemini", "config", "skills", "tickgo"}, display: "~/.gemini/config/skills/tickgo"},
 }
@@ -228,7 +229,10 @@ func inspectCLILink(linkPath, targetPath string, supported bool) string {
 	if targetPath != "" && sameResolvedPath(linkPath, targetPath) {
 		return "installed"
 	}
-	return "outdated"
+	if isManagedCLISymlinkTarget(linkPath, targetPath) {
+		return "outdated"
+	}
+	return "conflict"
 }
 
 func dirInPath(dir, pathEnv string) bool {
@@ -418,6 +422,7 @@ func inspectAgentIntegration(env integrationEnv) (AgentIntegrationStatus, error)
 	if err != nil {
 		return AgentIntegrationStatus{}, err
 	}
+	status.SkillPreview = string(wantMain)
 	for _, spec := range knownSkillTargets {
 		status.Skills = append(status.Skills, inspectSkillTarget(env.homeDir, spec, wantMain, wantRef))
 	}
@@ -450,6 +455,9 @@ func installCLISymlink(env integrationEnv) (AgentIntegrationStatus, error) {
 	if info, err := os.Lstat(linkPath); err == nil {
 		if info.Mode()&os.ModeSymlink == 0 {
 			return AgentIntegrationStatus{}, fmt.Errorf("refusing to overwrite existing non-symlink file at %s", linkPath)
+		}
+		if !isManagedCLISymlinkTarget(linkPath, cliPath) {
+			return AgentIntegrationStatus{}, fmt.Errorf("refusing to overwrite existing symlink at %s pointing to a non-TickGo binary", linkPath)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return AgentIntegrationStatus{}, fmt.Errorf("inspect %s: %w", linkPath, err)

@@ -67,7 +67,7 @@ function SubtaskRow({ sub, editing, editTitle, titleBtnRef, onEditTitleChange, o
           {sub.title}
         </button>
       )}
-      <div className="flex shrink-0 items-center md:opacity-0 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+      <div className="flex shrink-0 items-center md:opacity-45 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100">
         {!editing && (
           <button type="button" onClick={onStartEdit} aria-label={`重命名子任务 ${sub.title}`} title="编辑子任务" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md lg:h-9 lg:w-9">
             <PencilIcon className="h-3.5 w-3.5" />

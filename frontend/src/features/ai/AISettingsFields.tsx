@@ -43,6 +43,16 @@ export function EnableToggleCard({
   );
 }
 
+function presetPreconditionCopy(preset: ProviderPreset): string {
+  if (preset === "ollama") {
+    return "以下为本机 Ollama 常用默认参数，需先在本机安装并启动 Ollama 服务，可先点「获取模型列表」或「测试连接」验证。";
+  }
+  if (preset === "custom") {
+    return "支持 OpenAI 兼容协议（/v1/chat/completions）端点，按服务端要求填写地址、模型与密钥。";
+  }
+  return "需填写对应服务商的自有 API Key；保存并启用前不会主动联网。";
+}
+
 export function PresetSelector({
   preset,
   disabled,
@@ -79,6 +89,7 @@ export function PresetSelector({
           );
         })}
       </div>
+      <p className="text-[11px] leading-relaxed text-[var(--text-tertiary)]">{presetPreconditionCopy(preset)}</p>
     </div>
   );
 }
@@ -86,11 +97,13 @@ export function PresetSelector({
 export function BaseURLField({
   preset,
   baseUrl,
+  isDefaultValue,
   disabled,
   onChange,
 }: {
   preset: ProviderPreset;
   baseUrl: string;
+  isDefaultValue?: boolean;
   disabled: boolean;
   onChange: (v: string) => void;
 }) {
@@ -99,9 +112,16 @@ export function BaseURLField({
   const insecure = checkInsecureRemoteHTTP(baseUrl);
   return (
     <div className="space-y-1.5">
-      <label htmlFor={urlId} className="block text-xs font-medium text-[var(--text-secondary)]">
-        接口 Base URL
-      </label>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor={urlId} className="text-xs font-medium text-[var(--text-secondary)]">
+          接口 Base URL
+        </label>
+        {isDefaultValue && (
+          <span className="rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-tertiary)]">
+            默认预设值
+          </span>
+        )}
+      </div>
       <input
         id={urlId}
         name="aiBaseUrl"
@@ -139,7 +159,7 @@ function DiscoveredModelSelect({
   return (
     <div className="tg-panel-enter space-y-1">
       <label htmlFor={discoveredId} className="block text-[11px] text-[var(--text-tertiary)]">
-        选择已拉取模型
+        选择已获取模型
       </label>
       <select
         id={discoveredId}
@@ -163,6 +183,7 @@ function DiscoveredModelSelect({
 export function ModelPickerField({
   preset,
   model,
+  isDefaultValue,
   disabled,
   canFetch,
   fetchingModels,
@@ -173,6 +194,7 @@ export function ModelPickerField({
 }: {
   preset: ProviderPreset;
   model: string;
+  isDefaultValue?: boolean;
   disabled: boolean;
   canFetch: boolean;
   fetchingModels?: boolean;
@@ -189,11 +211,18 @@ export function ModelPickerField({
         <label htmlFor={modelId} className="text-xs font-medium text-[var(--text-secondary)]">
           模型名称
         </label>
-        {discoveredModels.length > 0 && (
-          <span className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
-            已拉取 {discoveredModels.length} 个可用模型
-          </span>
-        )}
+        <div className="flex items-center gap-1.5">
+          {isDefaultValue && (
+            <span className="rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-tertiary)]">
+              默认预设值
+            </span>
+          )}
+          {discoveredModels.length > 0 && (
+            <span className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
+              已获取 {discoveredModels.length} 个可用模型
+            </span>
+          )}
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <input
@@ -206,16 +235,16 @@ export function ModelPickerField({
           disabled={disabled}
           value={model}
           onChange={(e) => onChange(e.target.value)}
-          placeholder={meta.model ? `${meta.model}…` : "点击「拉取模型」或手动输入模型 ID…"}
+          placeholder={meta.model ? `${meta.model}…` : "点击「获取模型列表」或手动输入模型 ID…"}
           className={`${MONO_INPUT_CLS} min-w-0 flex-1`}
         />
         <button type="button" disabled={!canFetch} onClick={onFetch} className="tg-btn-secondary min-h-10 shrink-0 rounded-xl px-3 text-xs font-medium disabled:opacity-50">
-          {fetchingModels ? "拉取中…" : "拉取模型"}
+          {fetchingModels ? "获取列表中…" : "获取模型列表"}
         </button>
       </div>
       {modelsEmpty && (
         <p role="status" aria-live="polite" className="text-xs text-[var(--text-tertiary)]">
-          未发现可用模型，请先在服务端拉取或直接手动输入模型 ID。
+          未发现可用模型，请确认服务已启动或直接手动输入模型 ID。
         </p>
       )}
       {discoveredModels.length > 0 && (
@@ -239,7 +268,7 @@ function ClearKeyConfirmBanner({
       role="alert"
       className="tg-panel-enter flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs text-[var(--status-danger-text)]"
     >
-      <span>确认从系统钥匙串永久删除该预设的 API Key？</span>
+      <span>确认从本机系统钥匙串永久删除该预设的 API Key？</span>
       <div className="flex items-center gap-1.5">
         <button type="button" disabled={busy} onClick={onCancel} className="tg-btn-secondary min-h-10 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50">
           取消
@@ -283,7 +312,7 @@ export function ApiKeyField({
         </label>
         {hasSavedKey && (
           <span className="rounded-md bg-[var(--status-success-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-success-text)]">
-            已保存在系统钥匙串
+            已保存在本机系统钥匙串
           </span>
         )}
       </div>

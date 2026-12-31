@@ -45,8 +45,9 @@ function makeDesktopStatus(overrides: Partial<AgentIntegrationStatus> = {}): Age
     mcpCommand: cli,
     mcpConfigJson: JSON.stringify({ mcpServers: { tickgo: { command: cli, args: ["mcp"] } } }, null, 2),
     mcpReadOnlyJson: JSON.stringify({ mcpServers: { "tickgo-readonly": { command: cli, args: ["mcp", "--read-only"] } } }, null, 2),
+    skillPreview: "---\nname: tickgo\n---\n# TickGo Agent Skill\n",
     skills: [
-      { id: "agents", label: "通用 Agent (Codex / Antigravity)", displayPath: "~/.agents/skills/tickgo", path: "/Users/demo/.agents/skills/tickgo", status: "missing" },
+      { id: "agents", label: "通用 Agent 标准目录 (Codex 等)", displayPath: "~/.agents/skills/tickgo", path: "/Users/demo/.agents/skills/tickgo", status: "missing" },
       { id: "claude", label: "Claude Code", displayPath: "~/.claude/skills/tickgo", path: "/Users/demo/.claude/skills/tickgo", status: "symlink" },
       { id: "gemini", label: "Antigravity / Gemini", displayPath: "~/.gemini/config/skills/tickgo", path: "/Users/demo/.gemini/config/skills/tickgo", status: "outdated" },
     ],
@@ -76,7 +77,7 @@ describe("External Agent integration (AgentConnectTab & AI onboarding route)", (
     expect(openedTabs).toEqual(["ai", "agents"]);
   });
 
-  test("AgentConnectTab supports CLI install, MCP read-only copy, and Skill install independently of embedded AI", async () => {
+  test("AgentConnectTab defaults MCP to read-only, previews SKILL.md, and supports symmetric CLI/Skill install & uninstall", async () => {
     const initial = makeDesktopStatus();
     const afterCLI = makeDesktopStatus({ linkStatus: "installed" });
     const afterSkill = makeDesktopStatus({
@@ -87,7 +88,9 @@ describe("External Agent integration (AgentConnectTab & AI onboarding route)", (
     const integrationClient: AgentIntegrationClient = {
       agentIntegration: mock(async () => initial),
       installCLISymlink: mock(async () => afterCLI),
+      uninstallCLISymlink: mock(async () => initial),
       installAgentSkill: mock(async () => afterSkill),
+      uninstallAgentSkill: mock(async () => afterCLI),
     };
     const copied: string[] = [];
     const copyText = mock(async (text: string) => {
@@ -99,14 +102,11 @@ describe("External Agent integration (AgentConnectTab & AI onboarding route)", (
       expect(view.getByText(/应用已内置/)).toBeTruthy();
     });
 
-    fireEvent.click(view.getByRole("button", { name: "安装 tickgo 命令" }));
-    await waitFor(() => {
-      expect(integrationClient.installCLISymlink).toHaveBeenCalledTimes(1);
-      expect(view.getByText(/已将 tickgo 链接至/)).toBeTruthy();
-      expect(view.getByRole("button", { name: "复制 PATH" })).toBeTruthy();
-    });
+    // MCP defaults conservatively to read-only mode before user clicks anything
+    expect(view.getByRole("button", { name: "只读" }).getAttribute("aria-pressed")).toBe("true");
+    expect(view.getByText(/预览将写入的 SKILL\.md 内容/)).toBeTruthy();
+    expect(view.getByText(/# TickGo Agent Skill/)).toBeTruthy();
 
-    fireEvent.click(view.getByRole("button", { name: "只读" }));
     fireEvent.click(view.getByRole("button", { name: "复制 MCP 配置" }));
     await waitFor(() => {
       expect(copied.length).toBe(1);
@@ -114,11 +114,33 @@ describe("External Agent integration (AgentConnectTab & AI onboarding route)", (
       expect(copied[0]).toContain("/Applications/TickGo.app/Contents/Resources/tickgo");
     });
 
+    // Install CLI then uninstall via inline confirmation
+    fireEvent.click(view.getByRole("button", { name: "安装 tickgo 命令" }));
+    await waitFor(() => {
+      expect(integrationClient.installCLISymlink).toHaveBeenCalledTimes(1);
+      expect(view.getByText(/已将 tickgo 链接至/)).toBeTruthy();
+      expect(view.getByRole("button", { name: "复制 PATH" })).toBeTruthy();
+    });
+    fireEvent.click(view.getByRole("button", { name: "卸载链接" }));
+    expect(view.getByText(/确认移除软链接/)).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "确认卸载" }));
+    await waitFor(() => {
+      expect(integrationClient.uninstallCLISymlink).toHaveBeenCalledTimes(1);
+      expect(view.getByText(/已移除软链接/)).toBeTruthy();
+    });
+
+    // Symlinked skill stays blocked; install then uninstall managed skill via inline confirmation
     expect((view.getByRole("button", { name: "已软链" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(view.getByRole("button", { name: "一键安装" }));
     await waitFor(() => {
       expect(integrationClient.installAgentSkill).toHaveBeenCalledWith("agents");
       expect(view.getByText(/已安装 TickGo Skill 到 ~\/\.agents\/skills\/tickgo/)).toBeTruthy();
+    });
+    fireEvent.click(view.getByRole("button", { name: /卸载 通用 Agent 标准目录/ }));
+    fireEvent.click(view.getByRole("button", { name: "确认卸载" }));
+    await waitFor(() => {
+      expect(integrationClient.uninstallAgentSkill).toHaveBeenCalledWith("agents");
+      expect(view.getByText(/已卸载 ~\/\.agents\/skills\/tickgo/)).toBeTruthy();
     });
   });
 

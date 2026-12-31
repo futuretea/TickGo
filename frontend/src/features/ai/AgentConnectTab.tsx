@@ -1,292 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  AppService,
-  type AgentIntegrationStatus,
-  type AgentSkillTarget,
-} from "../../generated/mygo";
+import { AppService, type AgentIntegrationStatus } from "../../generated/mygo";
+import { copyToClipboard } from "../../lib/clipboard";
 import { formatUserError } from "../../lib/errors";
+import { AgentSkillsCard, CLIInstallCard, MCPConfigCard } from "./AgentConnectCards";
 
 export interface AgentIntegrationClient {
   agentIntegration: () => Promise<AgentIntegrationStatus>;
   installCLISymlink: () => Promise<AgentIntegrationStatus>;
+  uninstallCLISymlink?: () => Promise<AgentIntegrationStatus>;
   installAgentSkill: (targetID: string) => Promise<AgentIntegrationStatus>;
+  uninstallAgentSkill?: (targetID: string) => Promise<AgentIntegrationStatus>;
 }
 
 export const defaultAgentIntegrationClient: AgentIntegrationClient = {
   agentIntegration: () => AppService.agentIntegration(),
   installCLISymlink: () => AppService.installCLISymlink(),
+  uninstallCLISymlink: () => AppService.uninstallCLISymlink(),
   installAgentSkill: (targetID) => AppService.installAgentSkill(targetID),
+  uninstallAgentSkill: (targetID) => AppService.uninstallAgentSkill(targetID),
 };
-
-async function copyToClipboard(text: string): Promise<void> {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  if (typeof document === "undefined") {
-    throw new Error("当前环境不支持剪贴板写入");
-  }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.select();
-  const ok = document.execCommand("copy");
-  ta.remove();
-  if (!ok) throw new Error("复制失败，请手动选中复制");
-}
-
-function cliLinkBadge(status: string): { label: string; cls: string } {
-  switch (status) {
-    case "installed":
-      return { label: "已安装", cls: "bg-[var(--status-success-soft)] text-[var(--status-success-text)]" };
-    case "outdated":
-      return { label: "可更新", cls: "bg-[var(--status-warning-soft)] text-[var(--status-warning-text)]" };
-    case "conflict":
-      return { label: "存在同名文件", cls: "bg-[var(--status-danger-soft)] text-[var(--status-danger-text)]" };
-    case "unsupported":
-      return { label: "直接路径", cls: "bg-[var(--bg-active)] text-[var(--text-secondary)]" };
-    default:
-      return { label: "未链接", cls: "bg-[var(--bg-active)] text-[var(--text-secondary)]" };
-  }
-}
-
-function skillStatusBadge(status: string): { label: string; cls: string } {
-  switch (status) {
-    case "installed":
-      return { label: "已安装", cls: "bg-[var(--status-success-soft)] text-[var(--status-success-text)]" };
-    case "symlink":
-      return { label: "软链关联", cls: "bg-[var(--accent-soft)] text-[var(--accent-text)]" };
-    case "outdated":
-      return { label: "有更新", cls: "bg-[var(--status-warning-soft)] text-[var(--status-warning-text)]" };
-    case "conflict":
-      return { label: "存在冲突", cls: "bg-[var(--status-danger-soft)] text-[var(--status-danger-text)]" };
-    default:
-      return { label: "未安装", cls: "bg-[var(--bg-active)] text-[var(--text-secondary)]" };
-  }
-}
-
-function mcpHelperCopy(status: AgentIntegrationStatus): string {
-  if (status.bundledCliPath) {
-    return "已使用应用内置绝对路径，直接粘贴到外部 Agent 的 MCP 配置即可生效，无需先配置 PATH。";
-  }
-  if (status.cliSource === "path") {
-    return "已填入本机 PATH 中检测到的 tickgo 路径，直接粘贴到外部 Agent 的 MCP 配置即可生效。";
-  }
-  return "当前未检测到本机 tickgo 二进制；请先安装正式版应用或构建 CLI（bun run build:cli），再将此配置粘贴至外部 Agent。";
-}
-
-function CLIInstallCard({
-  status,
-  busy,
-  copiedKey,
-  onInstallCLI,
-  onCopy,
-}: {
-  status: AgentIntegrationStatus;
-  busy: boolean;
-  copiedKey: string | null;
-  onInstallCLI: () => void;
-  onCopy: (key: string, text: string) => void;
-}) {
-  const badge = cliLinkBadge(status.linkStatus);
-  const canInstallBtn = status.canInstallLink && status.bundledCliPath !== "" && status.linkStatus !== "conflict";
-  const btnLabel =
-    status.linkStatus === "installed" ? "重新链接" : status.linkStatus === "outdated" ? "更新链接" : "安装 tickgo 命令";
-
-  return (
-    <section aria-label="本机命令行工具" className="space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold text-[var(--text-primary)]">1. 本机命令行（CLI）</h3>
-        <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${badge.cls}`}>{badge.label}</span>
-      </div>
-      {status.bundledCliPath ? (
-        <p className="text-xs leading-relaxed text-[var(--text-secondary)] break-all">
-          应用已内置 <code translate="no" className="rounded bg-[var(--bg-surface-muted)] px-1 py-0.5 text-[11px] text-[var(--text-primary)]">{status.bundledCliPath}</code>
-        </p>
-      ) : (
-        <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-          当前未检测到随包内置的 <span translate="no">tickgo</span> 二进制；正式安装桌面安装包后将自动内置（开发态可先执行 <code translate="no">bun run build:cli</code>）。
-        </p>
-      )}
-      {status.canInstallLink && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          <span className="min-w-0 flex-1 text-[11px] text-[var(--text-tertiary)] break-all">
-            目标路径：<code translate="no">{status.linkPath}</code>
-          </span>
-          <button
-            type="button"
-            disabled={busy || !canInstallBtn}
-            onClick={onInstallCLI}
-            className="tg-btn-primary min-h-10 shrink-0 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
-          >
-            {btnLabel}
-          </button>
-        </div>
-      )}
-      {status.linkStatus === "conflict" && (
-        <p className="text-xs leading-relaxed text-[var(--status-danger-text)]">
-          检测到 <code translate="no">{status.linkPath}</code> 为非软链接文件，已跳过覆写以保护原文件；如需切换请手动移除后再点安装。
-        </p>
-      )}
-      {status.pathExportHint && status.linkStatus === "installed" && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
-          <code translate="no" className="min-w-0 flex-1 text-[11px] text-[var(--text-secondary)] break-all">
-            {status.pathExportHint}
-          </code>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onCopy("path", status.pathExportHint ?? "")}
-            className="tg-btn-secondary min-h-10 shrink-0 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50"
-          >
-            {copiedKey === "path" ? "已复制" : "复制 PATH"}
-          </button>
-        </div>
-      )}
-    </section>
-  );
-}
-
-function MCPConfigCard({
-  status,
-  readOnly,
-  busy,
-  copiedKey,
-  onToggleReadOnly,
-  onCopy,
-}: {
-  status: AgentIntegrationStatus;
-  readOnly: boolean;
-  busy: boolean;
-  copiedKey: string | null;
-  onToggleReadOnly: (next: boolean) => void;
-  onCopy: (key: string, text: string) => void;
-}) {
-  const snippet = readOnly ? status.mcpReadOnlyJson : status.mcpConfigJson;
-  return (
-    <section aria-label="MCP 配置" className="space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold text-[var(--text-primary)]">2. MCP 配置（Claude Desktop / Cursor / Antigravity）</h3>
-        <div role="group" aria-label="MCP 权限模式" className="inline-flex rounded-lg bg-[var(--bg-surface-muted)] p-0.5">
-          {[
-            { ro: false, label: "读写" },
-            { ro: true, label: "只读" },
-          ].map((opt) => (
-            <button
-              key={opt.label}
-              type="button"
-              aria-pressed={readOnly === opt.ro}
-              onClick={() => onToggleReadOnly(opt.ro)}
-              className={`min-h-8 rounded-md px-2.5 text-[11px] font-medium transition-colors ${
-                readOnly === opt.ro
-                  ? "bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-[var(--shadow-control)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{mcpHelperCopy(status)}</p>
-      <pre
-        translate="no"
-        className="max-h-44 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-primary)]"
-      >
-        {snippet}
-      </pre>
-      <div className="flex justify-end">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => onCopy("mcp", snippet)}
-          className="tg-btn-secondary min-h-10 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
-        >
-          {copiedKey === "mcp" ? "已复制 MCP 配置" : "复制 MCP 配置"}
-        </button>
-      </div>
-    </section>
-  );
-}
-
-function skillButtonLabel(status: string): string {
-  switch (status) {
-    case "installed":
-      return "重新覆盖";
-    case "outdated":
-      return "更新 Skill";
-    case "symlink":
-      return "已软链";
-    case "conflict":
-      return "需手动处理";
-    default:
-      return "一键安装";
-  }
-}
-
-function SkillTargetRow({
-  skill,
-  busy,
-  onInstall,
-}: {
-  skill: AgentSkillTarget;
-  busy: boolean;
-  onInstall: (id: string) => void;
-}) {
-  const badge = skillStatusBadge(skill.status);
-  const blocked = skill.status === "symlink" || skill.status === "conflict";
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex items-center gap-2">
-          <span className="truncate text-xs font-medium text-[var(--text-primary)]">{skill.label}</span>
-          <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${badge.cls}`}>{badge.label}</span>
-        </div>
-        <p translate="no" className="truncate font-mono text-[11px] text-[var(--text-tertiary)]">
-          {skill.displayPath}
-        </p>
-      </div>
-      <button
-        type="button"
-        disabled={busy || blocked}
-        onClick={() => onInstall(skill.id)}
-        className={`min-h-10 shrink-0 rounded-lg px-3 text-xs font-medium disabled:opacity-50 ${
-          skill.status === "missing" || skill.status === "outdated" ? "tg-btn-primary" : "tg-btn-secondary"
-        }`}
-      >
-        {skillButtonLabel(skill.status)}
-      </button>
-    </div>
-  );
-}
-
-function AgentSkillsCard({
-  skills,
-  busy,
-  onInstallSkill,
-}: {
-  skills: AgentSkillTarget[];
-  busy: boolean;
-  onInstallSkill: (targetID: string) => void;
-}) {
-  return (
-    <section aria-label="Agent Skill 安装" className="space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3.5">
-      <div className="space-y-1">
-        <h3 className="text-xs font-semibold text-[var(--text-primary)]">3. Agent Skill（Claude Code / Codex / Antigravity）</h3>
-        <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-          离线写入 <span translate="no">SKILL.md</span> 与命令参考，规范外部 Agent 遵守「先探测库路径、批量写前先预览确认、禁止直改 SQLite」流程。
-        </p>
-      </div>
-      <div className="space-y-2">
-        {skills.map((skill) => (
-          <SkillTargetRow key={skill.id} skill={skill} busy={busy} onInstall={onInstallSkill} />
-        ))}
-      </div>
-    </section>
-  );
-}
 
 export interface AgentConnectTabProps {
   client?: AgentIntegrationClient;
@@ -365,7 +97,7 @@ function useAgentConnectState(
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
-  const [readOnlyMCP, setReadOnlyMCP] = useState(false);
+  const [readOnlyMCP, setReadOnlyMCP] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -432,6 +164,72 @@ function AgentStatusBanners({ err, notice }: { err: string | null; notice: strin
   );
 }
 
+function AgentConnectLoadedView({
+  status,
+  client,
+  state,
+}: {
+  status: AgentIntegrationStatus;
+  client: AgentIntegrationClient;
+  state: ReturnType<typeof useAgentConnectState>;
+}) {
+  const uninstallCLI = client.uninstallCLISymlink ?? (() => AppService.uninstallCLISymlink());
+  const uninstallSkill = client.uninstallAgentSkill ?? ((id: string) => AppService.uninstallAgentSkill(id));
+
+  return (
+    <div className="space-y-3.5">
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+        面向开发者与外部 AI 客户端：普通单机用户无需配置此页，不影响任何日常待办功能。
+      </div>
+      <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+        外部 Agent 通过本机 <span translate="no">CLI / MCP</span> 直接访问本地任务库，无需配置内嵌模型 <span translate="no">API Key</span>；保持 TickGo 运行即可自动刷新界面（若已开启云同步将同步至云端）。
+      </p>
+      <AgentStatusBanners err={state.err} notice={state.notice} />
+      <CLIInstallCard
+        status={status}
+        busy={state.acting}
+        copiedKey={state.copiedKey}
+        onInstallCLI={() =>
+          state.runAction("安装 tickgo 命令行失败", () => client.installCLISymlink(), `已将 tickgo 链接至 ${status.linkPath}`)
+        }
+        onUninstallCLI={() =>
+          state.runAction("卸载 tickgo 软链接失败", () => uninstallCLI(), `已移除软链接 ${status.linkPath}`)
+        }
+        onCopy={state.handleCopy}
+      />
+      <MCPConfigCard
+        status={status}
+        readOnly={state.readOnlyMCP}
+        busy={state.acting}
+        copiedKey={state.copiedKey}
+        onToggleReadOnly={state.setReadOnlyMCP}
+        onCopy={state.handleCopy}
+      />
+      <AgentSkillsCard
+        skills={status.skills}
+        skillPreview={status.skillPreview}
+        busy={state.acting}
+        onInstallSkill={(targetID) => {
+          const matched = status.skills.find((item) => item.id === targetID);
+          state.runAction(
+            "安装 Agent Skill 失败",
+            () => client.installAgentSkill(targetID),
+            `已安装 TickGo Skill 到 ${matched?.displayPath ?? targetID}`
+          );
+        }}
+        onUninstallSkill={(targetID) => {
+          const matched = status.skills.find((item) => item.id === targetID);
+          state.runAction(
+            "卸载 Agent Skill 失败",
+            () => uninstallSkill(targetID),
+            `已卸载 ${matched?.displayPath ?? targetID} 下的 TickGo Skill`
+          );
+        }}
+      />
+    </div>
+  );
+}
+
 export function AgentConnectTab({
   client = defaultAgentIntegrationClient,
   copyText = copyToClipboard,
@@ -464,42 +262,5 @@ export function AgentConnectTab({
     );
   }
 
-  const st = s.status;
-  return (
-    <div className="space-y-3.5">
-      <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-        外部 Agent 通过本机 <span translate="no">CLI / MCP</span> 直接读写本地任务库，无需配置内嵌模型 <span translate="no">API Key</span>；保持 TickGo 运行即可自动刷新界面并同步至云端。
-      </p>
-      <AgentStatusBanners err={s.err} notice={s.notice} />
-      <CLIInstallCard
-        status={st}
-        busy={s.acting}
-        copiedKey={s.copiedKey}
-        onInstallCLI={() =>
-          s.runAction("安装 tickgo 命令行失败", () => client.installCLISymlink(), `已将 tickgo 链接至 ${st.linkPath}`)
-        }
-        onCopy={s.handleCopy}
-      />
-      <MCPConfigCard
-        status={st}
-        readOnly={s.readOnlyMCP}
-        busy={s.acting}
-        copiedKey={s.copiedKey}
-        onToggleReadOnly={s.setReadOnlyMCP}
-        onCopy={s.handleCopy}
-      />
-      <AgentSkillsCard
-        skills={st.skills}
-        busy={s.acting}
-        onInstallSkill={(targetID) => {
-          const matched = st.skills.find((item) => item.id === targetID);
-          s.runAction(
-            "安装 Agent Skill 失败",
-            () => client.installAgentSkill(targetID),
-            `已安装 TickGo Skill 到 ${matched?.displayPath ?? targetID}`
-          );
-        }}
-      />
-    </div>
-  );
+  return <AgentConnectLoadedView status={s.status} client={client} state={s} />;
 }

@@ -120,6 +120,7 @@ function CalendarFilterControls({
   listFilter,
   includeCompleted,
   pendingCount,
+  overdueCount,
   drawerOpen,
   aiEnabled,
   onFilterChange,
@@ -131,6 +132,7 @@ function CalendarFilterControls({
   listFilter: string;
   includeCompleted: boolean;
   pendingCount: number;
+  overdueCount: number;
   drawerOpen: boolean;
   aiEnabled?: boolean;
   onFilterChange: (v: string) => void;
@@ -139,6 +141,7 @@ function CalendarFilterControls({
   onOpenAISchedule?: () => void;
 }) {
   const activeToggle = "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]";
+  const drawerBtnLabel = overdueCount > 0 ? `待排期与已过期 (${pendingCount})` : `待排期 (${pendingCount})`;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <select aria-label="按清单筛选日历" name="calendarListFilter" value={listFilter} onChange={(e) => onFilterChange(e.target.value)} className="tg-input min-h-10 max-w-[132px] rounded-lg px-2.5 py-1.5 text-xs font-medium sm:max-w-[160px]">
@@ -152,7 +155,7 @@ function CalendarFilterControls({
         {includeCompleted ? "隐藏已完成" : "显示已完成"}
       </button>
       <button type="button" onClick={onToggleDrawer} aria-pressed={drawerOpen} className={`min-h-10 rounded-lg border px-2.5 py-1.5 text-xs font-medium tabular-nums transition-colors ${drawerOpen ? activeToggle : "tg-btn-secondary"}`}>
-        待排期 ({pendingCount})
+        {drawerBtnLabel}
       </button>
       {aiEnabled && onOpenAISchedule && (
         <button
@@ -175,6 +178,7 @@ function CalendarHeader({
   listFilter,
   includeCompleted,
   pendingCount,
+  overdueCount,
   drawerOpen,
   syncStatus,
   aiEnabled,
@@ -195,6 +199,7 @@ function CalendarHeader({
   listFilter: string;
   includeCompleted: boolean;
   pendingCount: number;
+  overdueCount: number;
   drawerOpen: boolean;
   syncStatus: SyncStatus | null;
   aiEnabled?: boolean;
@@ -222,7 +227,7 @@ function CalendarHeader({
       </div>
       <div className="flex flex-wrap items-center justify-between gap-1.5 md:gap-2">
         <CalendarNavControls scale={scale} onPrev={onPrev} onNext={onNext} onGoToday={onGoToday} onScaleChange={onScaleChange} />
-        <CalendarFilterControls lists={lists} listFilter={listFilter} includeCompleted={includeCompleted} pendingCount={pendingCount} drawerOpen={drawerOpen} aiEnabled={aiEnabled} onFilterChange={onFilterChange} onToggleCompleted={onToggleCompleted} onToggleDrawer={onToggleDrawer} onOpenAISchedule={onOpenAISchedule} />
+        <CalendarFilterControls lists={lists} listFilter={listFilter} includeCompleted={includeCompleted} pendingCount={pendingCount} overdueCount={overdueCount} drawerOpen={drawerOpen} aiEnabled={aiEnabled} onFilterChange={onFilterChange} onToggleCompleted={onToggleCompleted} onToggleDrawer={onToggleDrawer} onOpenAISchedule={onOpenAISchedule} />
       </div>
     </header>
   );
@@ -453,6 +458,7 @@ export function CalendarView(props: CalendarViewProps) {
       <CalendarHeader
         heading={heading} scale={c.scale} lists={props.lists} listFilter={c.effectiveFilter}
         includeCompleted={props.includeCompleted} pendingCount={c.buckets.overdue.length + c.buckets.unscheduled.length}
+        overdueCount={c.buckets.overdue.length}
         drawerOpen={c.drawerOpen} syncStatus={props.syncStatus} aiEnabled={props.aiEnabled}
         onPrev={() => shiftPeriod(-1)} onNext={() => shiftPeriod(1)}
         onGoToday={() => { c.setSelectedDateKey(c.todayKey); c.setSelectedSlot(null); c.setExpandedDayOpen(false); }}

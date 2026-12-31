@@ -60,6 +60,8 @@ describe("DataPortabilityModal export, import, and validation", () => {
       />
     );
     expect(view.getByText("2 清单 · 5 任务")).toBeTruthy();
+    expect(view.getByText("/tmp/tickgo.db")).toBeTruthy();
+    expect(view.getByRole("button", { name: "复制路径" })).toBeTruthy();
 
     fireEvent.click(view.getByRole("button", { name: "导出 JSON 备份" }));
     await waitFor(() => {

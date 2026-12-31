@@ -140,8 +140,8 @@ function PomodoroActionControls({
           开始专注
         </button>
         <div className="grid grid-cols-2 gap-2 sm:flex">
-          <button type="button" disabled={busy} onClick={() => onStartBreak(false)} className={secondaryBtn}>短休 5 分钟</button>
-          <button type="button" disabled={busy} onClick={() => onStartBreak(true)} className={secondaryBtn}>长休 15 分钟</button>
+          <button type="button" disabled={busy} onClick={() => onStartBreak(false)} className={secondaryBtn}>立即短休 5 分钟</button>
+          <button type="button" disabled={busy} onClick={() => onStartBreak(true)} className={secondaryBtn}>立即长休 15 分钟</button>
         </div>
       </div>
     );
@@ -222,7 +222,7 @@ function PomodoroHeader({
           <h1 className="truncate text-[17px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">番茄专注</h1>
           <p className="truncate text-xs text-[var(--text-secondary)]">
             <span className="hidden md:inline">桌面菜单栏实时同步倒计时 · </span>
-            已完成 <span className="tabular-nums">{completedCycles}</span> 个循环
+            本次运行已完成 <span className="tabular-nums">{completedCycles}</span> 次专注
           </p>
         </div>
       </div>
@@ -315,6 +315,11 @@ export function PomodoroView(props: PomodoroViewProps) {
               onResume={() => void runAction(props.onResume)}
               onStop={() => void runAction(props.onStop)}
             />
+            {m.state === "idle" && !m.isBreakIdle && (
+              <p className="mt-3 text-center text-[11px] text-[var(--text-tertiary)]">
+                点击按钮立即开始倒计时；专注不足 1 分钟结束不计入统计。
+              </p>
+            )}
           </div>
           <FocusStatsSection stats={props.stats} taskTitleMap={buildTaskTitleMap(props.tasks, props.knownTasks)} />
         </div>

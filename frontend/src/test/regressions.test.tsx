@@ -501,7 +501,8 @@ describe("Cross-component & state-ownership regressions", () => {
       />
     );
     fireEvent.click(listView.getByRole("button", { name: /默认截止日期：今天/ }));
-    expect(listView.getByRole("button", { name: /默认截止日期：明天/ }).textContent).toBe("明天");
+    fireEvent.click(listView.getByRole("menuitemradio", { name: "明天" }));
+    expect(listView.getByRole("button", { name: /默认截止日期：明天/ }).textContent).toContain("明天");
     fireEvent.change(listView.getByLabelText("添加任务到今天"), { target: { value: "整理方案 !高 #评审 下周" } });
     expect(listView.getByText("高优先级")).toBeTruthy();
     expect(listView.getByText("#评审")).toBeTruthy();
@@ -531,7 +532,7 @@ describe("Cross-component & state-ownership regressions", () => {
         onOpenSync={() => {}}
       />
     );
-    expect(listView.getByRole("button", { name: /默认截止日期：日期/ }).textContent).toBe("日期");
+    expect(listView.getByRole("button", { name: /默认截止日期：日期/ }).textContent).toContain("日期");
     listView.unmount();
 
     const pomoView = render(

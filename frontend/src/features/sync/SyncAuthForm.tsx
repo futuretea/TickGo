@@ -10,11 +10,14 @@ interface SyncAuthFormProps {
   email: string;
   password: string;
   busy: boolean;
+  checkingHealth?: boolean;
+  healthNotice?: string | null;
   err: string | null;
   onModeChange: (m: "login" | "register") => void;
   onServerUrlChange: (v: string) => void;
   onEmailChange: (v: string) => void;
   onPasswordChange: (v: string) => void;
+  onTestConnection?: () => void;
   onSubmit: (e: FormEvent) => Promise<void>;
   onLogout?: () => Promise<void>;
 }
@@ -61,32 +64,99 @@ function AuthModeHeader({
   );
 }
 
+function ServerUrlField({
+  serverUrl,
+  busy,
+  checkingHealth,
+  healthNotice,
+  onServerUrlChange,
+  onTestConnection,
+}: Pick<SyncAuthFormProps, "serverUrl" | "busy" | "checkingHealth" | "healthNotice" | "onServerUrlChange" | "onTestConnection">) {
+  const urlId = useId();
+  const insecure = checkInsecureRemoteHTTP(serverUrl);
+  const canTest = Boolean(onTestConnection && serverUrl.trim() && !busy && !checkingHealth);
+
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={urlId} className="block text-xs font-medium text-[var(--text-secondary)]">自建后端地址</label>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          id={urlId}
+          name="serverUrl"
+          type="url"
+          autoComplete="url"
+          spellCheck={false}
+          required
+          disabled={busy}
+          value={serverUrl}
+          onChange={(e) => onServerUrlChange(e.target.value)}
+          placeholder="https://sync.yourdomain.com 或 http://127.0.0.1:8080"
+          className={`${MONO_INPUT_CLASS} min-w-0 flex-1`}
+        />
+        {onTestConnection && (
+          <button
+            type="button"
+            disabled={!canTest}
+            onClick={onTestConnection}
+            className="tg-btn-secondary min-h-10 shrink-0 rounded-xl px-3 text-xs font-medium disabled:opacity-50"
+          >
+            {checkingHealth ? "测试中…" : "测试连接"}
+          </button>
+        )}
+      </div>
+      {healthNotice && (
+        <p role="status" aria-live="polite" className="text-xs font-medium text-[var(--status-success-text)]">
+          {healthNotice}
+        </p>
+      )}
+      {insecure && (
+        <p role="status" aria-live="polite" className="text-xs font-medium text-[var(--status-warning-text)]">
+          警告：远端非本机地址使用明文 <span translate="no">HTTP</span>，强烈建议改用 <span translate="no">HTTPS</span>。
+        </p>
+      )}
+    </div>
+  );
+}
+
 function AuthFields({
   mode,
   serverUrl,
   email,
   password,
   busy,
+  checkingHealth,
+  healthNotice,
   onServerUrlChange,
   onEmailChange,
   onPasswordChange,
-}: Pick<SyncAuthFormProps, "mode" | "serverUrl" | "email" | "password" | "busy" | "onServerUrlChange" | "onEmailChange" | "onPasswordChange">) {
-  const urlId = useId();
+  onTestConnection,
+}: Pick<
+  SyncAuthFormProps,
+  | "mode"
+  | "serverUrl"
+  | "email"
+  | "password"
+  | "busy"
+  | "checkingHealth"
+  | "healthNotice"
+  | "onServerUrlChange"
+  | "onEmailChange"
+  | "onPasswordChange"
+  | "onTestConnection"
+>) {
   const emailId = useId();
   const passwordId = useId();
-  const insecure = checkInsecureRemoteHTTP(serverUrl);
 
   return (
     <>
-      <div className="space-y-1.5">
-        <label htmlFor={urlId} className="block text-xs font-medium text-[var(--text-secondary)]">自建后端地址</label>
-        <input id={urlId} name="serverUrl" type="url" autoComplete="url" spellCheck={false} required disabled={busy} value={serverUrl} onChange={(e) => onServerUrlChange(e.target.value)} placeholder="https://todo.yourdomain.com" className={MONO_INPUT_CLASS} />
-        {insecure && (
-          <p role="status" aria-live="polite" className="text-xs font-medium text-[var(--status-warning-text)]">
-            警告：远端非本机地址使用明文 <span translate="no">HTTP</span>，强烈建议改用 <span translate="no">HTTPS</span>。
-          </p>
-        )}
-      </div>
+      <ServerUrlField
+        serverUrl={serverUrl}
+        busy={busy}
+        checkingHealth={checkingHealth}
+        healthNotice={healthNotice}
+        onServerUrlChange={onServerUrlChange}
+        onTestConnection={onTestConnection}
+      />
       <div className="space-y-1.5">
         <label htmlFor={emailId} className="block text-xs font-medium text-[var(--text-secondary)]">邮箱</label>
         <input id={emailId} name="email" type="email" autoComplete="email" spellCheck={false} required disabled={busy} value={email} onChange={(e) => onEmailChange(e.target.value)} placeholder="name@example.com" className={INPUT_CLASS} />
@@ -110,6 +180,11 @@ export function SyncAuthForm(props: SyncAuthFormProps) {
 
   return (
     <form onSubmit={(e) => void props.onSubmit(e)} className="space-y-3.5">
+      {!props.isReauth && (
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+          云同步完全可选，无需账号即可纯离线使用；TickGo 不提供托管云账号，仅支持连接自建同步后端（单机导出请切至「本地备份」）。
+        </div>
+      )}
       <AuthModeHeader isReauth={props.isReauth} mode={props.mode} busy={props.busy} onModeChange={props.onModeChange} />
       <AuthFields
         mode={props.mode}
@@ -117,9 +192,12 @@ export function SyncAuthForm(props: SyncAuthFormProps) {
         email={props.email}
         password={props.password}
         busy={props.busy}
+        checkingHealth={props.checkingHealth}
+        healthNotice={props.healthNotice}
         onServerUrlChange={props.onServerUrlChange}
         onEmailChange={props.onEmailChange}
         onPasswordChange={props.onPasswordChange}
+        onTestConnection={props.onTestConnection}
       />
 
       {props.err && (
@@ -140,7 +218,7 @@ export function SyncAuthForm(props: SyncAuthFormProps) {
       </div>
 
       <p className="text-xs leading-relaxed text-[var(--text-tertiary)]">
-        凭据仅存入系统安全钥匙串，登录后会自动合并并上传本地已有任务。
+        凭据仅存入本机系统钥匙串，登录后会自动合并并上传本地已有任务；退出登录仅停止云同步，不会删除本机已有任务。
       </p>
     </form>
   );

@@ -29,7 +29,7 @@ import { PomodoroView } from "../features/pomodoro/PomodoroView";
 import { QuadrantView } from "../features/quadrant/QuadrantView";
 import { QuickAddPanel } from "../features/quickadd/QuickAddPanel";
 import { Sidebar } from "../features/sidebar/Sidebar";
-import { SyncModal } from "../features/sync/SyncModal";
+import { SyncModal, SyncSettingsContent } from "../features/sync/SyncModal";
 import { SubtaskSection } from "../features/tasks/SubtaskSection";
 import { TagPickerSection } from "../features/tasks/TagPickerSection";
 import { TaskDetailPane } from "../features/tasks/TaskDetailPane";
@@ -378,6 +378,8 @@ describe("Core interactive flows & UX regressions", () => {
     );
 
     expect(view.getByRole("group", { name: "账号认证方式" })).toBeTruthy();
+    expect((view.getByLabelText("自建后端地址") as HTMLInputElement).value).toBe("");
+    expect(view.getByText(/云同步完全可选/)).toBeTruthy();
 
     // Switch to register mode -> failure displays localized Chinese error (never Ollama) and releases busy lock
     fireEvent.click(view.getByRole("button", { name: "注册新账号" }));
@@ -452,6 +454,44 @@ describe("Core interactive flows & UX regressions", () => {
     mb.rerender(<MobileSyncButton syncStatus={loggedInStatus} onClick={() => {}} />);
     expect(mb.getByRole("button", { name: "打开同步设置（离线）" })).toBeTruthy();
     mb.unmount();
+
+    // SyncSettingsContent wires "测试连接" to checkServerHealth, locks form while checking, and suppresses stale results
+    let resolveHealth!: (res: { status: string; db: string; version: string; timeMs: number }) => void;
+    const checkHealth = mock(
+      (_url: string) =>
+        new Promise<{ status: string; db: string; version: string; timeMs: number }>((resolve) => {
+          resolveHealth = resolve;
+        })
+    );
+    const syncContent = render(
+      <SyncSettingsContent
+        active={true}
+        status={null}
+        checkServerHealth={checkHealth}
+        onLogin={onLogin}
+        onRegister={onRegister}
+        onSyncNow={onSyncNow}
+        onLogout={onLogout}
+      />
+    );
+    const testBtn = syncContent.getByRole("button", { name: "测试连接" }) as HTMLButtonElement;
+    expect(testBtn.disabled).toBe(true);
+    fireEvent.change(syncContent.getByLabelText("自建后端地址"), { target: { value: "https://sync.example.com" } });
+    expect(testBtn.disabled).toBe(false);
+    fireEvent.click(testBtn);
+    fireEvent.click(testBtn);
+    expect(checkHealth).toHaveBeenCalledTimes(1);
+    expect((syncContent.getByLabelText("自建后端地址") as HTMLInputElement).disabled).toBe(true);
+    expect((syncContent.getByRole("button", { name: "登录已有账号" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      resolveHealth({ status: "ok", db: "sqlite", version: "1.2.3", timeMs: 123 });
+    });
+    await waitFor(() => {
+      expect(checkHealth).toHaveBeenCalledWith("https://sync.example.com");
+      expect(syncContent.getByRole("status").textContent).toContain("自建后端连接正常");
+      expect((syncContent.getByLabelText("自建后端地址") as HTMLInputElement).disabled).toBe(false);
+    });
+    syncContent.unmount();
   });
 
   test("PomodoroView covers start/break/pause/resume/stop controls, busy guard, stale-task fallback, and break-skip task+duration continuity", async () => {
@@ -507,9 +547,9 @@ describe("Core interactive flows & UX regressions", () => {
     await waitFor(() => expect(startBtn.disabled).toBe(false));
 
     // Short/long break buttons from idle focus
-    fireEvent.click(view.getByRole("button", { name: "短休 5 分钟" }));
+    fireEvent.click(view.getByRole("button", { name: "立即短休 5 分钟" }));
     await waitFor(() => expect(onStartBreak).toHaveBeenCalledWith(false));
-    fireEvent.click(view.getByRole("button", { name: "长休 15 分钟" }));
+    fireEvent.click(view.getByRole("button", { name: "立即长休 15 分钟" }));
     await waitFor(() => expect(onStartBreak).toHaveBeenCalledWith(true));
 
     // Running focus < 60s elapsed -> shows "关联任务：完成架构设计", Pause, and "结束计时"
@@ -860,23 +900,43 @@ describe("Core interactive flows & UX regressions", () => {
       (events.syncStatus as unknown as { on: typeof events.syncStatus.on }).on = origServices.onSync;
     }
 
-    // 3) Idempotent Undo completion toast, manual uncomplete toast dismissal, and wont_do restore
+    // 3) Idempotent Undo completion toast, recurring atomic Undo, manual uncomplete toast dismissal, and wont_do restore
     const mutableTaskSvc = TaskService as unknown as {
       toggleComplete: (id: string, tz: string) => Promise<{ task: TaskView; spawnedTask?: TaskView }>;
+      undoComplete: (
+        id: string,
+        spawnedId: string,
+        expectedSpawnedUpdatedAtMs: number,
+        priorStatus: TaskView["status"]
+      ) => Promise<{ task: TaskView; spawnedDeleted: boolean; spawnedRetained: boolean }>;
       update: (id: string, patch: TaskUpdateInput) => Promise<TaskView>;
     };
     const origToggle = mutableTaskSvc.toggleComplete;
+    const origUndoComplete = mutableTaskSvc.undoComplete;
     const origUpdate = mutableTaskSvc.update;
     let currentStatus: TaskView["status"] = "todo";
+    let nextSpawned: TaskView | undefined;
+    let undoSpawnedMode: "deleted" | "retained" | "absent" = "deleted";
     const toggleSpy = mock(async (_id: string, _tz: string) => {
       currentStatus = currentStatus === "done" ? "todo" : "done";
-      return { task: { ...taskA, status: currentStatus } };
+      return { task: { ...taskA, status: currentStatus }, spawnedTask: currentStatus === "done" ? nextSpawned : undefined };
     });
+    const undoCompleteSpy = mock(
+      async (id: string, _spawnedId: string, _expectedMs: number, priorStatus: TaskView["status"]) => {
+        currentStatus = priorStatus;
+        return {
+          task: { ...taskA, id, status: priorStatus },
+          spawnedDeleted: undoSpawnedMode === "deleted",
+          spawnedRetained: undoSpawnedMode === "retained",
+        };
+      }
+    );
     const updateSpy = mock(async (_id: string, patch: TaskUpdateInput) => {
       if (patch.status) currentStatus = patch.status;
       return { ...taskA, status: currentStatus };
     });
     mutableTaskSvc.toggleComplete = toggleSpy;
+    mutableTaskSvc.undoComplete = undoCompleteSpy;
     mutableTaskSvc.update = updateSpy;
     const markCompleting = mock(() => {});
     const scheduleRefresh = mock(() => {});
@@ -1000,9 +1060,46 @@ describe("Core interactive flows & UX regressions", () => {
         expect(updateSpy.mock.calls[updateSpy.mock.calls.length - 1]).toEqual(["task-1", { status: "wont_do" }]);
         expect(currentStatus).toBe("wont_do");
       });
+
+      // Completing a recurring task offers Undo toast calling TaskService.undoComplete
+      currentStatus = "todo";
+      nextSpawned = { ...taskA, id: "task-spawned-1", updatedAtMs: 777000 };
+      undoSpawnedMode = "deleted";
+      harnessTasks = [{ ...taskA, status: "todo" }];
+      undoView.rerender(<UndoHarness />);
+      fireEvent.click(undoView.getByRole("button", { name: "完成" }));
+      await waitFor(() => {
+        expect(lastToast?.actionLabel).toBe("撤销");
+        expect(lastToast?.message).toContain("已自动创建下一次");
+      });
+      lastToast!.onAction!();
+      await waitFor(() => {
+        expect(undoCompleteSpy).toHaveBeenCalledWith("task-1", "task-spawned-1", 777000, "todo");
+        expect(lastToast?.message).toBe("已撤销完成并移除新生成的重复任务");
+      });
+
+      // When spawned occurrence was edited, Undo reports that it was retained safely
+      undoSpawnedMode = "retained";
+      fireEvent.click(undoView.getByRole("button", { name: "完成" }));
+      await waitFor(() => expect(lastToast?.actionLabel).toBe("撤销"));
+      lastToast!.onAction!();
+      await waitFor(() => {
+        expect(lastToast?.message).toBe("已撤销完成（新周期任务已被编辑，已保留）");
+      });
+
+      // When spawned occurrence was already absent, Undo reports plain "已撤销完成"
+      undoSpawnedMode = "absent";
+      fireEvent.click(undoView.getByRole("button", { name: "完成" }));
+      await waitFor(() => expect(lastToast?.actionLabel).toBe("撤销"));
+      lastToast!.onAction!();
+      await waitFor(() => {
+        expect(lastToast?.message).toBe("已撤销完成");
+      });
+      nextSpawned = undefined;
       undoView.unmount();
     } finally {
       mutableTaskSvc.toggleComplete = origToggle;
+      mutableTaskSvc.undoComplete = origUndoComplete;
       mutableTaskSvc.update = origUpdate;
     }
 
@@ -1037,6 +1134,29 @@ describe("Core interactive flows & UX regressions", () => {
     expect(detailView.getByRole("button", { name: "+ 新建标签" }).getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(detailView.getByRole("button", { name: "不做了（恢复待办）" }));
     expect(onUpdateTask).toHaveBeenCalledWith("task-1", { status: "todo" });
+
+    // Todo detail shows active quadrant label and reversible archive hint above footer actions
+    detailView.rerender(
+      <TaskDetailPane
+        detail={{ ...detailA, status: "todo", priority: 3 }}
+        lists={[listA]}
+        tags={[tagA]}
+        aiEnabled={false}
+        onClose={() => {}}
+        onUpdateTask={onUpdateTask}
+        onToggleComplete={async () => {}}
+        onRequestDeleteTask={() => {}}
+        onSetTags={async () => true}
+        onCreateTag={async () => undefined}
+        onCreateSubtask={async () => true}
+        onToggleSubtask={async () => {}}
+        onUpdateSubtaskTitle={async () => true}
+        onRequestDeleteSubtask={() => {}}
+        onStartFocus={() => {}}
+      />
+    );
+    expect(detailView.getByText("I 重要且紧急")).toBeTruthy();
+    expect(detailView.getByText(/「不做了」将归档到「已完成」且可恢复/)).toBeTruthy();
     detailView.unmount();
 
     const listWontDo = render(

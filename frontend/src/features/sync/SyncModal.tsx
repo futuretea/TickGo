@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import type { Status as SyncStatus } from "../../generated/mygo";
+import { AppService, type HealthResponse, type Status as SyncStatus } from "../../generated/mygo";
 import { CloseIcon, CloudIcon } from "../../components/Icons";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { formatSyncError } from "../../lib/errors";
@@ -19,11 +19,12 @@ interface SyncModalProps {
 function useSyncModalActions(
   props: SyncModalProps,
   state: { mode: "login" | "register"; isAuthExpired: boolean; serverUrl: string; email: string; password: string },
-  setters: { setBusy: (b: boolean) => void; setErr: (e: string | null) => void; setPassword: (p: string) => void },
+  setters: { setBusy: (b: boolean) => void; setErr: (e: string | null) => void; setPassword: (p: string) => void; onStartAction?: () => void },
   busy: boolean
 ) {
   const runBusy = async (fallbackMsg: string, fn: () => Promise<void>) => {
     if (busy) return;
+    setters.onStartAction?.();
     setters.setBusy(true);
     setters.setErr(null);
     try {
@@ -90,6 +91,7 @@ function useResetAuthModeOnOpen(
 export interface SyncSettingsContentProps {
   active: boolean;
   status: SyncStatus | null;
+  checkServerHealth?: (rawUrl: string) => Promise<HealthResponse>;
   onLogin: (serverUrl: string, email: string, password: string) => Promise<void>;
   onRegister: (serverUrl: string, email: string, password: string) => Promise<void>;
   onSyncNow: () => Promise<void>;
@@ -97,25 +99,80 @@ export interface SyncSettingsContentProps {
   onBusyChange?: (busy: boolean) => void;
 }
 
+function useServerHealthCheck(
+  checkServerHealth: (rawUrl: string) => Promise<HealthResponse>,
+  setErr: (e: string | null) => void
+) {
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const [healthNotice, setHealthNotice] = useState<string | null>(null);
+  const seqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      inFlightRef.current = false;
+    };
+  }, []);
+
+  const resetHealth = () => {
+    seqRef.current += 1;
+    inFlightRef.current = false;
+    setCheckingHealth(false);
+    setHealthNotice(null);
+  };
+
+  const testConnection = async (rawUrl: string, busy: boolean) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || busy || inFlightRef.current) return;
+    inFlightRef.current = true;
+    const seq = ++seqRef.current;
+    setCheckingHealth(true);
+    setErr(null);
+    setHealthNotice(null);
+    try {
+      const res = await checkServerHealth(trimmed);
+      if (!mountedRef.current || seqRef.current !== seq) return;
+      const verSuffix = res.version ? ` · 版本 ${res.version}` : "";
+      setHealthNotice(`自建后端连接正常（状态：${res.status || "ok"}${verSuffix}）`);
+    } catch (e) {
+      if (!mountedRef.current || seqRef.current !== seq) return;
+      setErr(formatSyncError(e, "连接测试失败，请检查后端地址与服务是否已启动。"));
+    } finally {
+      if (seqRef.current === seq) {
+        inFlightRef.current = false;
+        if (mountedRef.current) setCheckingHealth(false);
+      }
+    }
+  };
+
+  return { checkingHealth, healthNotice, resetHealth, testConnection };
+}
+
 export function SyncSettingsContent(props: SyncSettingsContentProps) {
-  const { active, status, onBusyChange } = props;
+  const { active, status, onBusyChange, checkServerHealth = AppService.checkServerHealth } = props;
   const [mode, setMode] = useState<"login" | "register">("login");
   useResetAuthModeOnOpen(active, mode, setMode);
-  const [serverUrl, setServerUrl] = useState(status?.serverUrl || "http://127.0.0.1:8080");
+  const [serverUrl, setServerUrl] = useState(status?.serverUrl || "");
   const [email, setEmail] = useState(status?.userEmail || "");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const health = useServerHealthCheck(checkServerHealth, setErr);
+  const formBusy = busy || health.checkingHealth;
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
 
   useEffect(() => {
-    onBusyChange?.(active && busy);
-  }, [active, busy, onBusyChange]);
+    onBusyChange?.(active && formBusy);
+  }, [active, formBusy, onBusyChange]);
 
   useEffect(() => () => { onBusyChangeRef.current?.(false); }, []);
 
   useEffect(() => {
+    health.resetHealth();
     setPassword("");
     setErr(null);
     if (active) {
@@ -129,12 +186,12 @@ export function SyncSettingsContent(props: SyncSettingsContentProps) {
   const actions = useSyncModalActions(
     { ...props, open: active, onClose: () => {} },
     { mode, isAuthExpired, serverUrl, email, password },
-    { setBusy, setErr, setPassword },
-    busy
+    { setBusy, setErr, setPassword, onStartAction: health.resetHealth },
+    formBusy
   );
 
   if (status?.loggedIn && !isAuthExpired) {
-    return <SyncStatusPanel status={status} busy={busy} err={err} onSyncNow={actions.handleSync} onLogout={actions.handleLogout} />;
+    return <SyncStatusPanel status={status} busy={formBusy} err={err} onSyncNow={actions.handleSync} onLogout={actions.handleLogout} />;
   }
   return (
     <SyncAuthForm
@@ -143,12 +200,15 @@ export function SyncSettingsContent(props: SyncSettingsContentProps) {
       serverUrl={serverUrl}
       email={email}
       password={password}
-      busy={busy}
+      busy={formBusy}
+      checkingHealth={health.checkingHealth}
+      healthNotice={health.healthNotice}
       err={err}
-      onModeChange={(m) => { setMode(m); setErr(null); }}
-      onServerUrlChange={setServerUrl}
+      onModeChange={(m) => { health.resetHealth(); setMode(m); setErr(null); }}
+      onServerUrlChange={(v) => { health.resetHealth(); setServerUrl(v); }}
       onEmailChange={setEmail}
       onPasswordChange={setPassword}
+      onTestConnection={() => void health.testConnection(serverUrl, busy)}
       onSubmit={actions.handleAuth}
       onLogout={isAuthExpired ? actions.handleLogout : undefined}
     />

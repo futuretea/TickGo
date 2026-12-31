@@ -1,7 +1,13 @@
-import type { List, TaskView } from "../../generated/mygo";
+import type { List, Priority, TaskView } from "../../generated/mygo";
 import { CloseIcon } from "../../components/Icons";
 import { formatDueBadge } from "../../lib/date";
-import { priorityMeta } from "../../lib/taskMeta";
+
+const PRIORITY_DOT_CLASS: Record<Priority, string> = {
+  3: "bg-rose-500",
+  2: "bg-amber-500",
+  1: "bg-sky-500",
+  0: "bg-[var(--text-tertiary)]",
+};
 
 interface UnscheduledDrawerProps {
   open: boolean;
@@ -48,8 +54,8 @@ function DrawerTaskItem({
   onSelect: () => void;
   onSchedule: () => void;
 }) {
-  const pMeta = priorityMeta(task.priority);
   const due = showDue ? formatDueBadge(task.dueAtMs, false, todayDate) : null;
+  const dotCls = PRIORITY_DOT_CLASS[task.priority] ?? PRIORITY_DOT_CLASS[0];
   return (
     <div
       draggable
@@ -67,7 +73,7 @@ function DrawerTaskItem({
           : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-default)]"
       }`}
     >
-      <span aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 rounded-full border-2 ${pMeta.border}`} />
+      <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} />
       <button type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} className="min-h-10 min-w-0 flex-1 text-left">
         <div className="truncate text-xs font-medium text-[var(--text-primary)]">{task.title}</div>
         {(due || list) && (
@@ -202,7 +208,7 @@ export function UnscheduledDrawer(props: UnscheduledDrawerProps) {
           <p className="mt-0.5 text-[11px] leading-snug text-[var(--text-tertiary)]">
             <span className="hidden md:inline">拖拽到日期或排入 </span>
             <span className="md:hidden">点击「排入此日」排期至 </span>
-            <span className="whitespace-nowrap font-medium text-[var(--accent-text)]">{props.selectedDateLabel}</span>
+            <span className="whitespace-nowrap font-medium text-[var(--text-primary)]">{props.selectedDateLabel}</span>
           </p>
         </div>
         <button

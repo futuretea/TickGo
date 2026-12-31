@@ -32,18 +32,65 @@ interface ScheduleRecurrenceSectionProps {
 }
 
 const QUICK_DATES = [
-  { label: "今天", offset: 0 },
-  { label: "明天", offset: 1 },
-  { label: "下周", offset: 7 },
+  { label: "今天", offset: 0, title: "设为今天" },
+  { label: "明天", offset: 1, title: "设为明天" },
+  { label: "下周", offset: 7, title: "设为 7 天后" },
 ];
+
+const WEEKDAYS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+
+function formatReadableDateLabel(dateKey: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(d.getTime())) return null;
+  return `${m[1]}年${Number(m[2])}月${Number(m[3])}日 ${WEEKDAYS_ZH[d.getDay()]}`;
+}
+
+function QuickDateButtons({
+  detailId,
+  activeQuick,
+  onPickOffset,
+}: {
+  detailId: string;
+  activeQuick: string | null;
+  onPickOffset: (offset: number) => void;
+}) {
+  const slider = useSlidingIndicator(activeQuick, detailId);
+  return (
+    <div ref={slider.containerRef} role="group" aria-label="快捷截止日期" className="relative inline-flex rounded-lg bg-[var(--bg-surface-muted)] p-0.5">
+      <SlidingPill ready={slider.ready} style={slider.style} className="rounded-md" />
+      {QUICK_DATES.map((btn) => {
+        const selected = activeQuick === btn.label;
+        return (
+          <button
+            key={btn.label}
+            type="button"
+            data-segment-key={btn.label}
+            aria-pressed={selected}
+            title={btn.title}
+            onClick={() => onPickOffset(btn.offset)}
+            className={`relative z-10 min-h-10 rounded-md px-3 py-1 text-xs font-medium transition-colors duration-[var(--duration-fast)] lg:min-h-8 lg:px-2.5 ${
+              selected
+                ? `text-[var(--accent-text)] ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {btn.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
   const dueDateId = useId();
   const activeBlock = hasTimeBlock(detail);
   const sourceMs = activeBlock ? detail.startAtMs : detail.dueAtMs;
   const activeDateStr = msToDateInput(sourceMs);
+  const readableDate = formatReadableDateLabel(activeDateStr);
   const activeQuick = QUICK_DATES.find((btn) => activeDateStr === msToDateInput(endOfDayMs(btn.offset)))?.label ?? null;
-  const slider = useSlidingIndicator(activeQuick, detail.id);
   const dueInput = useBufferedTemporalInput({
     committedValue: activeDateStr,
     syncKey: `${detail.id}:${sourceMs ?? ""}`,
@@ -55,12 +102,25 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
     },
   });
 
+  const handlePickOffset = (offset: number) => {
+    dueInput.reset();
+    const patch = buildDueDateChangePatch(detail, msToDateInput(endOfDayMs(offset)));
+    if (patch) void onUpdateTask(detail.id, patch);
+  };
+
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between">
-        <label htmlFor={dueDateId} className="text-[11px] font-medium text-[var(--text-secondary)]">
-          截止日期
-        </label>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <label htmlFor={dueDateId} className="shrink-0 text-[11px] font-medium text-[var(--text-secondary)]">
+            截止日期
+          </label>
+          {readableDate && (
+            <span className="truncate text-[11px] font-medium tabular-nums text-[var(--text-tertiary)]">
+              {readableDate}
+            </span>
+          )}
+        </div>
         {(detail.dueAtMs || activeBlock) && (
           <button
             type="button"
@@ -75,33 +135,7 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
         )}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <div ref={slider.containerRef} role="group" aria-label="快捷截止日期" className="relative inline-flex rounded-lg bg-[var(--bg-surface-muted)] p-0.5">
-          <SlidingPill ready={slider.ready} style={slider.style} className="rounded-md" />
-          {QUICK_DATES.map((btn) => {
-            const selected = activeQuick === btn.label;
-            return (
-              <button
-                key={btn.label}
-                type="button"
-                data-segment-key={btn.label}
-                aria-pressed={selected}
-                onClick={() => {
-                  dueInput.reset();
-                  const targetKey = msToDateInput(endOfDayMs(btn.offset));
-                  const patch = buildDueDateChangePatch(detail, targetKey);
-                  if (patch) void onUpdateTask(detail.id, patch);
-                }}
-                className={`relative z-10 min-h-10 rounded-md px-3 py-1 text-xs font-medium transition-colors duration-[var(--duration-fast)] lg:min-h-8 lg:px-2.5 ${
-                  selected
-                    ? `text-[var(--accent-text)] ${slider.ready ? "" : "bg-[var(--bg-surface)] shadow-[var(--shadow-control)]"}`
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {btn.label}
-              </button>
-            );
-          })}
-        </div>
+        <QuickDateButtons detailId={detail.id} activeQuick={activeQuick} onPickOffset={handlePickOffset} />
         <input
           id={dueDateId}
           type="date"
@@ -161,6 +195,9 @@ function RemindField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
         onBlur={remindInput.onBlur}
         className="tg-input min-h-10 w-full rounded-lg px-2.5 py-1.5 text-xs tabular-nums lg:min-h-9"
       />
+      <p className="text-[11px] text-[var(--text-tertiary)]">
+        应用运行时按本机时间触发系统通知，独立于日历时间块。
+      </p>
     </div>
   );
 }
@@ -357,11 +394,11 @@ function TimeBlockField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps
           {hasCustomDur && <option value={String(currentDur)}>{formatDurationLabel(currentDur)}</option>}
         </select>
       </div>
-      {!activeBlock && (
-        <p className="text-[11px] text-[var(--text-tertiary)]">
-          先选择开始时间即可调整时长；未设截止日期时将默认排入今天。
-        </p>
-      )}
+      <p className="text-[11px] text-[var(--text-tertiary)]">
+        {activeBlock
+          ? "点击上方「清除」截止日期会同时清除时间块；「清除时段」仅退回全天。"
+          : "先选择开始时间即可调整时长并排入日历周时间轴；未设截止日期时默认排入今天。"}
+      </p>
     </div>
   );
 }

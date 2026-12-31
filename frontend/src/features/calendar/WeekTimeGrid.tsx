@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { List, TaskView } from "../../generated/mygo";
 import { TaskCheckButton } from "../../components/TaskCheckButton";
 import { priorityMeta } from "../../lib/taskMeta";
@@ -96,8 +96,8 @@ function AllDayChip(p: {
         buttonClassName="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
         onToggle={p.onToggleComplete}
       />
-      <button type="button" onClick={p.onSelect} aria-current={p.selected ? "true" : undefined} className="min-h-7 min-w-0 flex-1 py-0.5 text-left">
-        <div className={`text-[11px] leading-snug break-words ${resolveTaskTitleClass(done, wontDo, p.overdue)}`}>{p.task.title}</div>
+      <button type="button" onClick={p.onSelect} title={p.task.title} aria-current={p.selected ? "true" : undefined} className="min-h-7 min-w-0 flex-1 py-0.5 text-left">
+        <div className={`line-clamp-2 text-[11px] leading-snug break-words ${resolveTaskTitleClass(done, wontDo, p.overdue)}`}>{p.task.title}</div>
         {wontDo && <span className="mt-0.5 inline-block rounded bg-[var(--bg-surface-muted)] px-1 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">不做了</span>}
         {p.list && (
           <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--text-tertiary)]">
@@ -110,7 +110,13 @@ function AllDayChip(p: {
   );
 }
 
+const ALL_DAY_PREVIEW_LIMIT = 2;
+
 function AllDayDayCell(p: AllDayCellProps) {
+  const [expanded, setExpanded] = useState(false);
+  const hasOverflow = p.allDayItems.length > ALL_DAY_PREVIEW_LIMIT;
+  const visibleItems = expanded || !hasOverflow ? p.allDayItems : p.allDayItems.slice(0, ALL_DAY_PREVIEW_LIMIT);
+  const hiddenCount = p.allDayItems.length - ALL_DAY_PREVIEW_LIMIT;
   const frame = p.isDragOver
     ? "bg-[var(--accent-soft)] ring-2 ring-inset ring-[var(--accent-focus)]"
     : p.selected ? "bg-[var(--accent-soft)]/30" : "";
@@ -132,16 +138,31 @@ function AllDayDayCell(p: AllDayCellProps) {
         </span>
         {p.totalCount > 0 && <span className="text-[11px] tabular-nums text-[var(--text-tertiary)]">{p.totalCount}</span>}
       </button>
-      <div className="max-h-28 space-y-1 overflow-y-auto p-1">
-        {p.allDayItems.map((task) => (
-          <AllDayChip
-            key={task.id} task={task} list={task.listId ? p.listMap.get(task.listId) : undefined}
-            selected={task.id === p.selectedTaskId} optimisticDone={Boolean(p.completingIds?.has(task.id))}
-            dragging={task.id === p.draggingId} overdue={p.cell.dateKey < p.todayKey}
-            onSelect={() => p.onSelectTask(task.id)} onToggleComplete={() => p.onToggleComplete(task.id)}
-            onDragStart={() => p.onDragStartTask(task.id)} onDragEnd={p.onDragEndTask}
-          />
-        ))}
+      <div className="p-1">
+        <div
+          data-allday-list={p.cell.dateKey}
+          className={`space-y-1 ${expanded ? "max-h-52 overflow-y-auto overscroll-contain pr-0.5" : ""}`}
+        >
+          {visibleItems.map((task) => (
+            <AllDayChip
+              key={task.id} task={task} list={task.listId ? p.listMap.get(task.listId) : undefined}
+              selected={task.id === p.selectedTaskId} optimisticDone={Boolean(p.completingIds?.has(task.id))}
+              dragging={task.id === p.draggingId} overdue={p.cell.dateKey < p.todayKey}
+              onSelect={() => p.onSelectTask(task.id)} onToggleComplete={() => p.onToggleComplete(task.id)}
+              onDragStart={() => p.onDragStartTask(task.id)} onDragEnd={p.onDragEndTask}
+            />
+          ))}
+        </div>
+        {hasOverflow && (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            aria-expanded={expanded}
+            className="mt-1 w-full rounded-md px-1.5 py-0.5 text-left text-[11px] font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--accent-soft)]"
+          >
+            {expanded ? "收起" : `+${hiddenCount} 更多`}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -310,6 +331,7 @@ function TimelineHourSlot(p: {
     >
       <button
         type="button" onClick={p.onSelect} aria-pressed={p.isSelected} aria-label={`选择 ${p.dateKey} ${label} 时段`}
+        title="点击选中此时段，可在顶部快捷录入或排入待排期任务"
         className="h-full w-full text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-focus)]"
       >
         {(p.isOver || p.isSelected) && (
@@ -375,27 +397,51 @@ function buildWeekTimelineData(cells: CalendarCell[], byDate: Map<string, TaskVi
   const allDayByDate = new Map<string, TaskView[]>();
   const blocksByDate = new Map<string, PositionedTimeBlock[]>();
   const timedCountByDate = new Map<string, number>();
+  let earliestBlockTopPx: number | null = null;
   for (const cell of cells) {
     const split = splitDayTasks(byDate.get(cell.dateKey) ?? []);
+    const blocks = computeOverlapLayout(split.timed, startHour, HOUR_HEIGHT_PX);
     allDayByDate.set(cell.dateKey, split.allDay);
-    blocksByDate.set(cell.dateKey, computeOverlapLayout(split.timed, startHour, HOUR_HEIGHT_PX));
+    blocksByDate.set(cell.dateKey, blocks);
     timedCountByDate.set(cell.dateKey, split.timed.length);
+    for (const b of blocks) {
+      if (earliestBlockTopPx === null || b.topPx < earliestBlockTopPx) {
+        earliestBlockTopPx = b.topPx;
+      }
+    }
   }
-  return { hours, allDayByDate, blocksByDate, timedCountByDate };
+  return { startHour, hours, allDayByDate, blocksByDate, timedCountByDate, earliestBlockTopPx };
 }
 
 export function WeekTimeGrid(props: WeekTimeGridProps) {
   const [dragOverSlotKey, setDragOverSlotKey] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const lastScrolledRef = useRef<{ weekKey: string; hadBlocks: boolean } | null>(null);
   const data = useMemo(() => buildWeekTimelineData(props.cells, props.byDate), [props.cells, props.byDate]);
+  const weekKey = props.cells.map((c) => c.dateKey).join(",");
 
   useEffect(() => {
     if (!props.draggingId) setDragOverSlotKey(null);
   }, [props.draggingId]);
 
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const hasBlocks = data.earliestBlockTopPx !== null;
+    const prev = lastScrolledRef.current;
+    if (prev && prev.weekKey === weekKey && (prev.hadBlocks || !hasBlocks)) return;
+    lastScrolledRef.current = { weekKey, hadBlocks: hasBlocks };
+    const defaultTop = Math.max(0, (8 - data.startHour) * HOUR_HEIGHT_PX);
+    const targetTop = data.earliestBlockTopPx !== null
+      ? Math.max(0, data.earliestBlockTopPx - HOUR_HEIGHT_PX)
+      : defaultTop;
+    el.scrollTop = targetTop;
+  }, [weekKey, data.startHour, data.earliestBlockTopPx]);
+
   return (
     <div className="hidden min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] @[640px]:flex">
       <AllDayHeaderRow {...props} allDayByDate={data.allDayByDate} timedCountByDate={data.timedCountByDate} />
-      <div className="flex-1 overflow-y-auto overscroll-contain">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto overscroll-contain">
         <div className="grid grid-cols-[54px_repeat(7,minmax(0,1fr))]">
           <div className="border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50">
             {data.hours.map((hour) => (

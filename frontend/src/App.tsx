@@ -101,7 +101,7 @@ const VIEW_HEADERS: Record<string, { title: string; subtitle: string }> = {
   today: { title: "今天", subtitle: "今日到期与已过期任务" },
   next7: { title: "最近 7 天", subtitle: "未来 7 天日程安排" },
   inbox: { title: "收集箱", subtitle: "尚未归类清单的快速收集任务" },
-  all: { title: "全部任务", subtitle: "所有活跃清单与收集箱任务" },
+  all: { title: "全部任务", subtitle: "所有清单与收集箱中的未完成任务" },
   completed: { title: "已完成", subtitle: "已完成与不做的归档记录" },
 };
 
@@ -427,6 +427,7 @@ function WorkspaceSidebar({
   aiOpen,
   onOpenAI,
   onOpenSync,
+  onOpenBackup,
   onOpenSettings,
   onCloseMobile,
 }: {
@@ -436,6 +437,7 @@ function WorkspaceSidebar({
   aiOpen: boolean;
   onOpenAI: () => void;
   onOpenSync: () => void;
+  onOpenBackup: () => void;
   onOpenSettings: () => void;
   onCloseMobile?: () => void;
 }) {
@@ -451,6 +453,7 @@ function WorkspaceSidebar({
       pomodoro={ws.pomodoro}
       syncStatus={ws.syncStatus}
       onOpenSync={onOpenSync}
+      onOpenBackup={onOpenBackup}
       onOpenSettings={onOpenSettings}
       aiEnabled={aiEnabled}
       aiOpen={aiOpen}
@@ -513,6 +516,7 @@ function MainWorkspace() {
   useEffect(() => { if (isDesktopSidebar) { setDrawerOpen(false); setQuickAddOpen(false); } }, [isDesktopSidebar]);
 
   const openSync = () => setSettingsTab("sync");
+  const openBackup = () => setSettingsTab("backup");
   const handleSelectTask = (id: string | null) => {
     if (id && !isCompact && ai.open && !ai.busy) ai.close();
     ws.selectTask(id);
@@ -530,10 +534,10 @@ function MainWorkspace() {
       </a>
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="hidden h-full md:flex">
-          <WorkspaceSidebar ws={ws} mut={mut} aiEnabled={ai.config.enabled} aiOpen={ai.open} onOpenAI={ai.toggle} onOpenSync={openSync} onOpenSettings={openSync} />
+          <WorkspaceSidebar ws={ws} mut={mut} aiEnabled={ai.config.enabled} aiOpen={ai.open} onOpenAI={ai.toggle} onOpenSync={openSync} onOpenBackup={openBackup} onOpenSettings={openSync} />
         </div>
         <MobileDrawerDialog open={drawerOpen} onClose={closeDrawer}>
-          <WorkspaceSidebar ws={ws} mut={mut} aiEnabled={ai.config.enabled} aiOpen={ai.open} onOpenAI={ai.toggle} onOpenSync={openSync} onOpenSettings={openSync} onCloseMobile={closeDrawer} />
+          <WorkspaceSidebar ws={ws} mut={mut} aiEnabled={ai.config.enabled} aiOpen={ai.open} onOpenAI={ai.toggle} onOpenSync={openSync} onOpenBackup={openBackup} onOpenSettings={openSync} onCloseMobile={closeDrawer} />
         </MobileDrawerDialog>
         <main id="main-content" className="flex min-w-0 flex-1 overflow-hidden">
           <WorkspaceMainContent ws={ws} mut={mut} viewHeader={viewHeader} aiEnabled={ai.config.enabled} onSelectTask={handleSelectTask} onOpenDrawer={() => setDrawerOpen(true)} onOpenSync={openSync} onOpenAISchedule={ai.openSchedule} onOpenAIReview={ai.openReview} />

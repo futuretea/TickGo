@@ -79,7 +79,7 @@ function SettingsNav({
       role="tablist"
       aria-label="设置分类"
       onKeyDown={handleKeyDown}
-      className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2 sm:w-48 sm:flex-col sm:border-r sm:border-b-0 sm:p-3"
+      className="grid shrink-0 grid-cols-4 gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-1.5 sm:flex sm:w-48 sm:flex-col sm:border-r sm:border-b-0 sm:p-3"
     >
       {SETTINGS_ITEMS.map((item, idx) => {
         const active = activeTab === item.id;
@@ -95,13 +95,13 @@ function SettingsNav({
             tabIndex={active ? 0 : -1}
             disabled={busy && !active}
             onClick={() => onSelect(item.id)}
-            className={`flex min-h-10 shrink-0 items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors disabled:opacity-50 sm:w-full ${
+            className={`flex min-h-10 min-w-0 items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-center text-xs font-medium transition-colors disabled:opacity-50 sm:w-full sm:justify-start sm:gap-2.5 sm:px-3 sm:text-left ${
               active
                 ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            {item.icon}
+            <span className="hidden sm:inline-flex">{item.icon}</span>
             <span className="truncate">{item.label}</span>
           </button>
         );

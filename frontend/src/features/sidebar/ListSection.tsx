@@ -124,16 +124,16 @@ function ListRow({
         <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: list.color || LIST_COLORS[0].value }} />
         <span className="min-w-0 flex-1 truncate text-left">{list.name}</span>
         {count > 0 && (
-          <span className={`shrink-0 text-xs tabular-nums transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0 ${active ? "text-[var(--accent-text)]" : "text-[var(--text-tertiary)]"}`}>
+          <span className={`shrink-0 text-xs tabular-nums ${active ? "text-[var(--accent-text)]" : "text-[var(--text-tertiary)]"}`}>
             {count}
           </span>
         )}
       </button>
-      <div className="flex shrink-0 items-center gap-0.5 rounded-lg md:pointer-events-none md:absolute md:right-0.5 md:bg-[var(--bg-sidebar)] md:opacity-0 md:transition-opacity md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100">
-        <button type="button" onClick={onEdit} aria-label={`编辑清单 ${list.name}`} title="编辑清单" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-9 md:w-9">
+      <div className="flex shrink-0 items-center gap-0.5 md:opacity-45 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+        <button type="button" onClick={onEdit} aria-label={`编辑清单 ${list.name}`} title="编辑清单" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-7 md:w-7">
           <PencilIcon className="h-3.5 w-3.5" />
         </button>
-        <button type="button" onClick={onDelete} aria-label={`删除清单 ${list.name}`} title="删除清单（任务将回到收集箱）" className="flex h-10 w-10 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] md:h-9 md:w-9">
+        <button type="button" onClick={onDelete} aria-label={`删除清单 ${list.name}`} title="删除清单（任务将回到收集箱）" className="flex h-10 w-10 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] md:h-7 md:w-7">
           <TrashIcon className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -182,7 +182,9 @@ export function ListSection({ lists, counts, activeListId, onSelectList, onCreat
   return (
     <section aria-label="自定义清单">
       <div className="mb-0.5 flex items-center justify-between px-2">
-        <span className="text-[11px] font-semibold text-[var(--text-tertiary)]">清单</span>
+        <span className="text-[11px] font-semibold text-[var(--text-tertiary)]">
+          清单{lists.length > 0 ? ` (${lists.length})` : ""}
+        </span>
         <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建清单" aria-expanded={adding} title="新建清单" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-7 md:w-7">
           <PlusIcon className={`h-4 w-4 transition-transform duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${adding ? "rotate-45" : ""}`} />
         </button>

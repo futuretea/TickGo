@@ -101,7 +101,7 @@ function useAISettingsPanelState(
     showGoAI,
     save,
     testConn: (input: ConnectionTestInput) => run("test", "测试连接失败", (sig) => client.testConnection(input, sig)),
-    listModels: (input: ListModelsInput) => run("models", "拉取模型列表失败", (sig) => client.listModels(input, sig)),
+    listModels: (input: ListModelsInput) => run("models", "获取模型列表失败", (sig) => client.listModels(input, sig)),
     cancel: () => { abort(); setNotice("已取消本次请求。"); },
   };
 }

@@ -205,11 +205,16 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
     // No nested buttons inside role="button"
     expect(view.container.querySelectorAll('[role="button"] button').length).toBe(0);
 
-    // Toggle both draft priority and due chips before submit, then verify both reset cleanly
+    // Open both draft priority and due menus before submit, verify quadrant mapping & clean reset
     fireEvent.click(view.getByRole("button", { name: /优先级：无优先级/ }));
-    expect(view.getByRole("button", { name: /优先级：低优先级/ }).textContent).toBe("!低");
+    expect(view.getByRole("menu", { name: "选择优先级与象限" })).toBeTruthy();
+    fireEvent.click(view.getByRole("menuitemradio", { name: /!低.*不重要但紧急/ }));
+    expect(view.getByRole("button", { name: /优先级：低优先级/ }).textContent).toContain("!低");
+
     fireEvent.click(view.getByRole("button", { name: /默认截止日期：今天/ }));
-    expect(view.getByRole("button", { name: /默认截止日期：明天/ }).textContent).toBe("明天");
+    expect(view.getByRole("menu", { name: "选择默认截止日期" })).toBeTruthy();
+    fireEvent.click(view.getByRole("menuitemradio", { name: "明天" }));
+    expect(view.getByRole("button", { name: /默认截止日期：明天/ }).textContent).toContain("明天");
 
     const input = view.getByLabelText("添加任务到今天") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "买咖啡 !高 明天" } });
@@ -217,8 +222,8 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
     await waitFor(() => {
       expect(onQuickAdd).toHaveBeenCalledTimes(1);
       expect(input.value).toBe("");
-      expect(view.getByRole("button", { name: /优先级：无优先级/ }).textContent).toBe("!无");
-      expect(view.getByRole("button", { name: /默认截止日期：今天/ }).textContent).toBe("今天");
+      expect(view.getByRole("button", { name: /优先级：无优先级/ }).textContent).toContain("优先级");
+      expect(view.getByRole("button", { name: /默认截止日期：今天/ }).textContent).toContain("今天");
     });
 
     // Empty search view shows accurate empty state and clear button (no fake input instruction)

@@ -86,16 +86,16 @@ function TagRow({
           {tag.name}
         </span>
         {count > 0 && (
-          <span className={`shrink-0 text-xs tabular-nums transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0 ${active ? "text-[var(--accent-text)]" : "text-[var(--text-tertiary)]"}`}>
+          <span className={`shrink-0 text-xs tabular-nums ${active ? "text-[var(--accent-text)]" : "text-[var(--text-tertiary)]"}`}>
             {count}
           </span>
         )}
       </button>
-      <div className="flex shrink-0 items-center gap-0.5 rounded-lg md:pointer-events-none md:absolute md:right-0.5 md:bg-[var(--bg-sidebar)] md:opacity-0 md:transition-opacity md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100">
-        <button type="button" onClick={onEdit} aria-label={`编辑标签 ${tag.name}`} title="重命名标签" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-9 md:w-9">
+      <div className="flex shrink-0 items-center gap-0.5 md:opacity-45 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+        <button type="button" onClick={onEdit} aria-label={`编辑标签 ${tag.name}`} title="重命名标签" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-7 md:w-7">
           <PencilIcon className="h-3.5 w-3.5" />
         </button>
-        <button type="button" onClick={onDelete} aria-label={`删除标签 ${tag.name}`} title="删除标签" className="flex h-10 w-10 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] md:h-9 md:w-9">
+        <button type="button" onClick={onDelete} aria-label={`删除标签 ${tag.name}`} title="删除标签" className="flex h-10 w-10 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger-text)] md:h-7 md:w-7">
           <TrashIcon className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -143,7 +143,9 @@ export function TagSection({ tags, counts, activeTagId, onSelectTag, onCreateTag
   return (
     <section aria-label="标签">
       <div className="mb-0.5 flex items-center justify-between px-2">
-        <span className="text-[11px] font-semibold text-[var(--text-tertiary)]">标签</span>
+        <span className="text-[11px] font-semibold text-[var(--text-tertiary)]">
+          标签{tags.length > 0 ? ` (${tags.length})` : ""}
+        </span>
         <button type="button" onClick={() => setAdding((v) => !v)} aria-label="新建标签" aria-expanded={adding} title="新建标签" className="tg-btn-ghost flex h-10 w-10 items-center justify-center rounded-md md:h-7 md:w-7">
           <PlusIcon className={`h-4 w-4 transition-transform duration-[var(--duration-fast)] ease-[var(--ease-decelerate)] ${adding ? "rotate-45" : ""}`} />
         </button>
