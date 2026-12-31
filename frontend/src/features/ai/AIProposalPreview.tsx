@@ -321,6 +321,25 @@ function ProposalHeader({
   );
 }
 
+function useProposalSelection(proposal: AIProposal) {
+  const initialSelected = useMemo(() => createInitialSelection(proposal), [proposal]);
+  const [state, setState] = useState<{ proposal: AIProposal; selected: Set<number> }>(() => ({
+    proposal,
+    selected: initialSelected,
+  }));
+  const selected = state.proposal === proposal ? state.selected : initialSelected;
+
+  const setSelected = (next: Set<number> | ((prev: Set<number>) => Set<number>)) => {
+    setState((cur) => {
+      const base = cur.proposal === proposal ? cur.selected : initialSelected;
+      const resolved = typeof next === "function" ? next(base) : next;
+      return { proposal, selected: resolved };
+    });
+  };
+
+  return [selected, setSelected] as const;
+}
+
 export function AIProposalPreview({
   proposal,
   applying,
@@ -331,10 +350,9 @@ export function AIProposalPreview({
   onApplyAndStartFocus,
 }: AIProposalPreviewProps) {
   const sectionRef = useRef<HTMLElement>(null);
-  const [selected, setSelected] = useState<Set<number>>(() => createInitialSelection(proposal));
+  const [selected, setSelected] = useProposalSelection(proposal);
   const depGraph = useMemo(() => buildProposalDependencyGraph(proposal.plan.ops), [proposal]);
 
-  useEffect(() => { setSelected(createInitialSelection(proposal)); }, [proposal]);
   useEffect(() => {
     sectionRef.current?.scrollIntoView?.({ block: "nearest", behavior: prefersReducedMotion() ? "auto" : "smooth" });
   }, [proposal]);

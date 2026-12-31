@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { describe, expect, mock, test } from "bun:test";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import type {
@@ -17,6 +18,7 @@ import type {
   UndoBatchOutcome,
 } from "../../generated/mygo";
 import { AICopilotModal, type AIClient, type AICopilotModalProps } from "./AICopilotModal";
+import { AIProposalPreview } from "./AIProposalPreview";
 import { AISettingsPanel } from "./AISettingsPanel";
 import { isAIConfigError } from "./aiClient";
 import { formatUndoConflictItem } from "./aiDisplay";
@@ -385,6 +387,50 @@ describe("AICopilotModal & AISettingsPanel invariants", () => {
     // Discard clears preview cleanly
     fireEvent.click(view.getByRole("button", { name: "放弃" }));
     expect(view.queryByLabelText("变更预览")).toBeNull();
+  });
+
+  test("AIProposalPreview preserves immediate checkbox toggle before passive effects flush and resets on new proposal", async () => {
+    function AsyncProposalHost() {
+      const [proposal, setProposal] = useState<AIProposal | null>(null);
+      return (
+        <>
+          <button type="button" onClick={() => void Promise.resolve().then(() => setProposal(sampleLinkedProposal))}>
+            加载提案
+          </button>
+          <button type="button" onClick={() => setProposal({ ...sampleLinkedProposal, summary: "新一轮提案" })}>
+            切换提案
+          </button>
+          {proposal && (
+            <AIProposalPreview
+              proposal={proposal}
+              applying={false}
+              onApply={() => {}}
+              onDiscard={() => {}}
+            />
+          )}
+        </>
+      );
+    }
+
+    const view = render(<AsyncProposalHost />);
+    fireEvent.click(view.getByRole("button", { name: "加载提案" }));
+
+    // Toggle right at DOM commit microtask (strictly before React 19 flushes passive mount effects)
+    let clicked = false;
+    await waitFor(() => {
+      const checkbox = view.getByLabelText("选择变更：发版项目");
+      if (!clicked) {
+        clicked = true;
+        fireEvent.click(checkbox);
+      }
+    });
+    expect((view.getByLabelText("选择变更：发版项目") as HTMLInputElement).checked).toBe(false);
+    expect((view.getByLabelText("选择变更：归档说明") as HTMLInputElement).checked).toBe(false);
+
+    // Replacing proposal resets selection synchronously to the new proposal's items
+    fireEvent.click(view.getByRole("button", { name: "切换提案" }));
+    expect((view.getByLabelText("选择变更：发版项目") as HTMLInputElement).checked).toBe(true);
+    expect((view.getByLabelText("选择变更：归档说明") as HTMLInputElement).checked).toBe(true);
   });
 
   test("covers ScheduleTab scope counts, initialScheduleListId, empty-scope guard, Enter submit, and ReviewTab segmented pills + suggested proposal", async () => {
