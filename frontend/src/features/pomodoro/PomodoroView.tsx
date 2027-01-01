@@ -1,10 +1,15 @@
-import { useEffect, useState } from "react";
-import type { FocusStats, Phase, Snapshot, State, Status as SyncStatus, TaskView } from "../../generated/mygo";
-import { MenuIcon, SparklesIcon } from "../../components/Icons";
+import { useEffect, useMemo, useState } from "react";
+import type { FocusStats, Phase, Snapshot, State, Status as SyncStatus, TaskDetail, TaskView } from "../../generated/mygo";
+import { SparklesIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
+import { SearchableTaskPicker, type SearchableTaskOption } from "../../components/SearchableTaskPicker";
+import { SidebarToggleButton } from "../../components/SidebarToggleButton";
 import { SlidingPill } from "../../components/SlidingIndicator";
 import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
+import { msToDateInput } from "../../lib/date";
+import { getTaskScheduleDateKey } from "../../lib/timeBlock";
 import { buildTaskTitleMap, FocusStatsSection } from "./FocusStatsSection";
+import { LinkedFocusTaskCard } from "./LinkedFocusTaskCard";
 import { TimerRing } from "./TimerRing";
 
 interface PomodoroViewProps {
@@ -12,13 +17,18 @@ interface PomodoroViewProps {
   stats: FocusStats | null;
   tasks: TaskView[];
   knownTasks?: TaskView[];
+  linkedDetail?: TaskDetail | null;
   syncStatus: SyncStatus | null;
   onStartFocus: (taskId: string, durationMin: number) => Promise<void>;
   onStartBreak: (longBreak: boolean) => Promise<void>;
   onPause: () => Promise<void>;
   onResume: () => Promise<void>;
   onStop: () => Promise<void>;
+  onToggleComplete?: (id: string) => Promise<void>;
+  onToggleSubtask?: (taskId: string, subtaskId: string) => Promise<void>;
   onOpenMobileDrawer: () => void;
+  desktopSidebarCollapsed?: boolean;
+  onExpandDesktopSidebar?: () => void;
   onOpenSync: () => void;
   aiEnabled?: boolean;
   onOpenAIReview?: () => void;
@@ -41,6 +51,81 @@ function computeTimerMetrics(snapshot: Snapshot | null, durationMin: number) {
   const elapsedSec = Math.max(0, plannedSec - remainingSec);
   const stopLabel = phase !== "focus" ? "结束休息" : elapsedSec >= 60 ? "结束并记录" : "结束计时";
   return { state, phase, isBreakIdle: state === "idle" && phase !== "focus", remainingSec, progress, stopLabel };
+}
+
+function FocusTaskSelector({
+  selectedTaskId,
+  activeTodoTasks,
+  onTaskChange,
+}: {
+  selectedTaskId: string;
+  activeTodoTasks: TaskView[];
+  onTaskChange: (id: string) => void;
+}) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const todayKey = msToDateInput(Date.now());
+  const selectedTask = activeTodoTasks.find((t) => t.id === selectedTaskId);
+  const options: SearchableTaskOption[] = useMemo(
+    () =>
+      activeTodoTasks.map((t) => {
+        const key = getTaskScheduleDateKey(t);
+        return {
+          id: t.id,
+          title: t.title,
+          priority: t.priority,
+          subtaskCount: t.subtaskCount,
+          isToday: key === todayKey,
+          isOverdue: Boolean(key && key < todayKey),
+        };
+      }),
+    [activeTodoTasks, todayKey]
+  );
+
+  const closePicker = () => {
+    setPickerOpen(false);
+    setQuery("");
+  };
+
+  return (
+    <div className="w-full space-y-2">
+      <button
+        type="button"
+        aria-expanded={pickerOpen}
+        aria-label={`关联专注任务：${selectedTask ? selectedTask.title : "自由专注"}`}
+        onClick={() => setPickerOpen((v) => !v)}
+        className="tg-input flex min-h-10 w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm"
+      >
+        <span className={`truncate ${selectedTask ? "font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}`}>
+          {selectedTask ? selectedTask.title : "自由专注（不关联特定任务）"}
+        </span>
+        <span className="shrink-0 text-xs font-medium text-[var(--accent-text)]">
+          {pickerOpen ? "收起" : selectedTask ? "更换" : "选择任务"}
+        </span>
+      </button>
+
+      {pickerOpen && (
+        <div className="tg-panel-enter rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2.5">
+          <SearchableTaskPicker
+            options={options}
+            selectedId={selectedTaskId}
+            query={query}
+            allowNone={true}
+            noneLabel="自由专注（不关联特定任务）"
+            canCancel={true}
+            sortTodayFirst={true}
+            searchPlaceholder="搜索任务标题（优先显示今日任务）…"
+            searchAriaLabel="搜索专注任务"
+            listboxAriaLabel="关联专注任务列表"
+            onQueryChange={setQuery}
+            onSelect={(id) => { onTaskChange(id); closePicker(); }}
+            onSelectNone={() => { onTaskChange(""); closePicker(); }}
+            onCancel={closePicker}
+          />
+        </div>
+      )}
+    </div>
+  );
 }
 
 function FocusPresetSelector({
@@ -81,18 +166,7 @@ function FocusPresetSelector({
           );
         })}
       </div>
-      <select
-        aria-label="关联专注任务"
-        name="pomodoroTask"
-        value={selectedTaskId}
-        onChange={(e) => onTaskChange(e.target.value)}
-        className="tg-input min-h-10 w-full rounded-xl px-3 py-2 text-sm"
-      >
-        <option value="">自由专注（不关联特定任务）</option>
-        {activeTodoTasks.map((t) => (
-          <option key={t.id} value={t.id}>{t.title}</option>
-        ))}
-      </select>
+      <FocusTaskSelector selectedTaskId={selectedTaskId} activeTodoTasks={activeTodoTasks} onTaskChange={onTaskChange} />
     </div>
   );
 }
@@ -169,16 +243,20 @@ function usePomodoroSelection(tasks: TaskView[], snapshot: Snapshot | null) {
 
   const snapPhase = snapshot?.phase;
   const snapState = snapshot?.state;
+  const snapTaskId = snapshot?.taskId ?? "";
   const snapPlannedSec = snapshot?.plannedSec ?? 0;
 
   useEffect(() => {
-    if (snapPhase === "focus" && snapState && snapState !== "idle" && snapPlannedSec >= 60) {
-      setLastFocusDurationMin(Math.round(snapPlannedSec / 60));
+    if (snapPhase === "focus" && snapState && snapState !== "idle") {
+      setSelectedTaskOverride(null);
+      if (snapPlannedSec >= 60) {
+        setLastFocusDurationMin(Math.round(snapPlannedSec / 60));
+      }
     }
-  }, [snapPhase, snapState, snapPlannedSec]);
+  }, [snapPhase, snapState, snapTaskId, snapPlannedSec]);
 
   const activeTodoTasks = tasks.filter((t) => t.status === "todo");
-  const candidateTaskId = selectedTaskOverride ?? snapshot?.taskId ?? "";
+  const candidateTaskId = selectedTaskOverride ?? snapTaskId;
   const effectiveTask = activeTodoTasks.find((t) => t.id === candidateTaskId);
   const effectiveTaskId = effectiveTask?.id ?? "";
   const setDuration = (min: number) => {
@@ -190,6 +268,7 @@ function usePomodoroSelection(tasks: TaskView[], snapshot: Snapshot | null) {
     activeTodoTasks,
     effectiveTask,
     effectiveTaskId,
+    selectedTaskOverride,
     durationMin,
     lastFocusDurationMin,
     setDuration,
@@ -198,31 +277,37 @@ function usePomodoroSelection(tasks: TaskView[], snapshot: Snapshot | null) {
 }
 
 function PomodoroHeader({
-  completedCycles,
+  todayCount,
   syncStatus,
   aiEnabled,
   onOpenAIReview,
   onOpenMobileDrawer,
+  desktopSidebarCollapsed,
+  onExpandDesktopSidebar,
   onOpenSync,
 }: {
-  completedCycles: number;
+  todayCount: number;
   syncStatus: SyncStatus | null;
   aiEnabled?: boolean;
   onOpenAIReview?: () => void;
   onOpenMobileDrawer: () => void;
+  desktopSidebarCollapsed?: boolean;
+  onExpandDesktopSidebar?: () => void;
   onOpenSync: () => void;
 }) {
   return (
     <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:min-h-[70px] md:px-6 md:py-3">
       <div className="flex min-w-0 items-center gap-2">
-        <button type="button" onClick={onOpenMobileDrawer} aria-label="打开侧边栏" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden">
-          <MenuIcon className="h-5 w-5" />
-        </button>
+        <SidebarToggleButton
+          onOpenMobileDrawer={onOpenMobileDrawer}
+          desktopSidebarCollapsed={desktopSidebarCollapsed}
+          onExpandDesktopSidebar={onExpandDesktopSidebar}
+        />
         <div className="min-w-0">
           <h1 className="truncate text-[17px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">番茄专注</h1>
           <p className="truncate text-xs text-[var(--text-secondary)]">
             <span className="hidden md:inline">桌面菜单栏实时同步倒计时 · </span>
-            本次运行已完成 <span className="tabular-nums">{completedCycles}</span> 次专注
+            今日已完成 <span className="tabular-nums">{todayCount}</span> 次专注
           </p>
         </div>
       </div>
@@ -243,16 +328,40 @@ function PomodoroHeader({
   );
 }
 
-function resolveTaskContextPill(
+interface LinkedTaskDisplay {
+  labelPrefix: string;
+  fallbackTitle?: string;
+  detail?: TaskDetail | null;
+}
+
+function makeLinkedDisplay(
+  labelPrefix: string,
+  targetId: string | undefined,
+  fallbackTitle: string | undefined,
+  linkedDetail: TaskDetail | null | undefined
+): LinkedTaskDisplay | null {
+  const detail = targetId && linkedDetail?.id === targetId ? linkedDetail : null;
+  const title = detail?.title ?? fallbackTitle;
+  return detail || title ? { labelPrefix, fallbackTitle: title, detail } : null;
+}
+
+function resolveLinkedTaskDisplay(
   m: ReturnType<typeof computeTimerMetrics>,
   snapshot: Snapshot | null,
-  effectiveTask: TaskView | undefined
-): string | null {
-  if (m.state !== "idle" && m.phase === "focus" && snapshot?.taskTitle) {
-    return `关联任务：${snapshot.taskTitle}`;
+  effectiveTask: TaskView | undefined,
+  selectedTaskOverride: string | null,
+  linkedDetail: TaskDetail | null | undefined
+): LinkedTaskDisplay | null {
+  const snapTaskId = snapshot?.taskId || "";
+  if (m.state !== "idle" && m.phase === "focus") {
+    return makeLinkedDisplay("关联任务", snapTaskId, snapshot?.taskTitle, linkedDetail);
   }
-  if (m.isBreakIdle && effectiveTask) {
-    return `继续关联任务：${effectiveTask.title}`;
+  if (m.isBreakIdle) {
+    return makeLinkedDisplay("继续关联任务", snapTaskId || effectiveTask?.id, effectiveTask?.title, linkedDetail);
+  }
+  if (m.state === "idle" && selectedTaskOverride !== "" && snapTaskId) {
+    const targetId = selectedTaskOverride ?? snapTaskId;
+    return linkedDetail?.id === targetId ? { labelPrefix: "关联任务", fallbackTitle: linkedDetail.title, detail: linkedDetail } : null;
   }
   return null;
 }
@@ -262,7 +371,7 @@ export function PomodoroView(props: PomodoroViewProps) {
   const [busy, setBusy] = useState(false);
 
   const m = computeTimerMetrics(props.snapshot, sel.durationMin);
-  const contextPill = resolveTaskContextPill(m, props.snapshot, sel.effectiveTask);
+  const linkedDisplay = resolveLinkedTaskDisplay(m, props.snapshot, sel.effectiveTask, sel.selectedTaskOverride, props.linkedDetail);
   const nextFocusDuration = m.isBreakIdle && sel.lastFocusDurationMin ? sel.lastFocusDurationMin : sel.durationMin;
 
   const runAction = async (fn: () => Promise<void>) => {
@@ -278,11 +387,13 @@ export function PomodoroView(props: PomodoroViewProps) {
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
       <PomodoroHeader
-        completedCycles={props.snapshot?.completedCycles ?? 0}
+        todayCount={props.stats?.todayCount ?? 0}
         syncStatus={props.syncStatus}
         aiEnabled={props.aiEnabled}
         onOpenAIReview={props.onOpenAIReview}
         onOpenMobileDrawer={props.onOpenMobileDrawer}
+        desktopSidebarCollapsed={props.desktopSidebarCollapsed}
+        onExpandDesktopSidebar={props.onExpandDesktopSidebar}
         onOpenSync={props.onOpenSync}
       />
 
@@ -293,11 +404,6 @@ export function PomodoroView(props: PomodoroViewProps) {
               <span className="rounded-md bg-[var(--bg-surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)]">
                 {PHASE_LABELS[m.phase]}
               </span>
-            )}
-            {contextPill && (
-              <p className="mt-2 max-w-full truncate rounded-lg bg-[var(--accent-soft)] px-3 py-1 text-xs font-medium text-[var(--accent-text)]">
-                {contextPill}
-              </p>
             )}
             <TimerRing phase={m.phase} state={m.state} remainingSec={m.remainingSec} progress={m.progress} />
             {m.state === "idle" && !m.isBreakIdle && (
@@ -311,10 +417,19 @@ export function PomodoroView(props: PomodoroViewProps) {
               stopLabel={m.stopLabel}
               onStartFocus={() => void runAction(() => props.onStartFocus(sel.effectiveTaskId, nextFocusDuration))}
               onStartBreak={(long) => void runAction(() => props.onStartBreak(long))}
-              onPause={() => void runAction(props.onPause)}
-              onResume={() => void runAction(props.onResume)}
-              onStop={() => void runAction(props.onStop)}
+              onPause={() => void runAction(() => props.onPause())}
+              onResume={() => void runAction(() => props.onResume())}
+              onStop={() => void runAction(() => props.onStop())}
             />
+            {linkedDisplay && (
+              <LinkedFocusTaskCard
+                labelPrefix={linkedDisplay.labelPrefix}
+                fallbackTitle={linkedDisplay.fallbackTitle}
+                detail={linkedDisplay.detail}
+                onToggleComplete={props.onToggleComplete}
+                onToggleSubtask={props.onToggleSubtask}
+              />
+            )}
             {m.state === "idle" && !m.isBreakIdle && (
               <p className="mt-3 text-center text-[11px] text-[var(--text-tertiary)]">
                 点击按钮立即开始倒计时；专注不足 1 分钟结束不计入统计。

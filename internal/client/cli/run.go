@@ -47,8 +47,11 @@ func DefaultEnv() Env {
 
 var globalValueFlags = map[string]bool{
 	"--db":       true,
+	"-db":        true,
 	"--data-dir": true,
+	"-data-dir":  true,
 	"--tz":       true,
+	"-tz":        true,
 }
 
 type globalOpts struct {
@@ -91,7 +94,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 		return exitOK
 	}
 
-	jsonErr := hasJSONFlag(subArgs[1:], nil)
+	jsonErr := hasJSONFlag(subArgs[1:], globalValueFlags)
 	g.jsonErr = &jsonErr
 	cmdErr := dispatchCommand(ctx, g, subArgs, env)
 	if cmdErr == nil || errors.Is(cmdErr, errHelpPrinted) {
@@ -143,43 +146,90 @@ func applyGlobalFlag(g *globalOpts, rest []string) (int, error) {
 		return rest[1], 2, nil
 	}
 	switch flagName {
-	case "--db":
+	case "--db", "-db":
 		v, n, err := nextVal()
 		g.dbFlag = v
 		return n, err
-	case "--data-dir":
+	case "--data-dir", "-data-dir":
 		v, n, err := nextVal()
 		g.dataDirFlag = v
 		return n, err
-	case "--dev":
-		if !hasInline {
-			g.devFlag = true
-			return 1, nil
-		}
-		v, err := strconv.ParseBool(inlineVal)
-		if err != nil {
-			return 0, fmt.Errorf("invalid boolean value %q for --dev", inlineVal)
-		}
-		g.devFlag = v
-		return 1, nil
-	case "--init":
-		if !hasInline {
-			g.initFlag = true
-			return 1, nil
-		}
-		v, err := strconv.ParseBool(inlineVal)
-		if err != nil {
-			return 0, fmt.Errorf("invalid boolean value %q for --init", inlineVal)
-		}
-		g.initFlag = v
-		return 1, nil
-	case "--tz":
+	case "--dev", "-dev":
+		return parseGlobalBoolFlag(&g.devFlag, flagName, inlineVal, hasInline)
+	case "--init", "-init":
+		return parseGlobalBoolFlag(&g.initFlag, flagName, inlineVal, hasInline)
+	case "--tz", "-tz":
 		v, n, err := nextVal()
 		g.tzFlag = v
 		return n, err
 	default:
 		return 0, fmt.Errorf("unknown global flag %q", flagName)
 	}
+}
+
+func parseGlobalBoolFlag(dst *bool, flagName, inlineVal string, hasInline bool) (int, error) {
+	if !hasInline {
+		*dst = true
+		return 1, nil
+	}
+	v, err := strconv.ParseBool(inlineVal)
+	if err != nil {
+		return 0, fmt.Errorf("invalid boolean value %q for %s", inlineVal, flagName)
+	}
+	*dst = v
+	return 1, nil
+}
+
+func bindGlobalFlags(fs *flag.FlagSet, g *globalOpts) {
+	if g == nil {
+		return
+	}
+	fs.StringVar(&g.dbFlag, "db", g.dbFlag, "explicit SQLite database path")
+	fs.StringVar(&g.dataDirFlag, "data-dir", g.dataDirFlag, "TickGo data directory")
+	fs.BoolVar(&g.devFlag, "dev", g.devFlag, "use dev database")
+	fs.BoolVar(&g.initFlag, "init", g.initFlag, "allow creating a new production database when dev database exists")
+	fs.StringVar(&g.tzFlag, "tz", g.tzFlag, "IANA timezone")
+}
+
+func consumeLeadingGlobalFlags(g *globalOpts, args []string) ([]string, bool, error) {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == "--" {
+			return args[i:], false, nil
+		}
+		if a == "-h" || a == "--help" {
+			return nil, true, nil
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			return args[i:], false, nil
+		}
+		consumed, err := applyGlobalFlag(g, args[i:])
+		if err != nil {
+			return nil, false, &cliError{
+				exitCode: exitUsage,
+				code:     "usage_error",
+				message:  err.Error(),
+				hint:     "Pass global flags before or after subcommands (before '--').",
+			}
+		}
+		i += consumed
+	}
+	return nil, false, nil
+}
+
+func parseSubcommandGroup(g *globalOpts, args []string, group, missingMsg, missingHint string, stdout io.Writer) (string, []string, error) {
+	rest, showHelp, err := consumeLeadingGlobalFlags(g, args)
+	if err != nil {
+		return "", nil, err
+	}
+	if showHelp || (len(rest) > 0 && isHelpArg(rest[0])) {
+		return "", nil, printSubcommandHelp(stdout, group)
+	}
+	if len(rest) == 0 {
+		return "", nil, &cliError{exitCode: exitUsage, code: "usage_error", message: missingMsg, hint: missingHint}
+	}
+	return rest[0], rest[1:], nil
 }
 
 func resolveDB(g globalOpts, env Env) (ResolvedDBPath, error) {
@@ -317,10 +367,11 @@ func collectValueFlags(fs *flag.FlagSet) map[string]bool {
 	return valueFlags
 }
 
-func parseFlags(fs *flag.FlagSet, args []string, jsonErr *bool, stdout io.Writer) error {
+func parseFlags(fs *flag.FlagSet, g *globalOpts, args []string, stdout io.Writer) error {
+	bindGlobalFlags(fs, g)
 	valueFlags := collectValueFlags(fs)
-	if jsonErr != nil {
-		*jsonErr = fs.Lookup("json") != nil && hasJSONFlag(args, valueFlags)
+	if g != nil && g.jsonErr != nil {
+		*g.jsonErr = fs.Lookup("json") != nil && hasJSONFlag(args, valueFlags)
 	}
 	reordered, err := reorderArgs(args, valueFlags)
 	if err != nil {
@@ -335,8 +386,8 @@ func parseFlags(fs *flag.FlagSet, args []string, jsonErr *bool, stdout io.Writer
 	return nil
 }
 
-func parseFlagsNoArgs(fs *flag.FlagSet, args []string, jsonErr *bool, stdout io.Writer) error {
-	if err := parseFlags(fs, args, jsonErr, stdout); err != nil {
+func parseFlagsNoArgs(fs *flag.FlagSet, g *globalOpts, args []string, stdout io.Writer) error {
+	if err := parseFlags(fs, g, args, stdout); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

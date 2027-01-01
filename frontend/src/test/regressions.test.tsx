@@ -13,6 +13,7 @@ import type { ConfirmRequest, NavMode } from "../lib/types";
 import { QuadrantView } from "../features/quadrant/QuadrantView";
 import { PomodoroView } from "../features/pomodoro/PomodoroView";
 import { MobileQuickAddSheet } from "../features/quickadd/MobileQuickAddSheet";
+import { resolveDesktopTaskSelect } from "../App";
 import { Sidebar } from "../features/sidebar/Sidebar";
 import { SyncStatusPanel } from "../features/sync/SyncStatusPanel";
 import { TaskDetailPane } from "../features/tasks/TaskDetailPane";
@@ -1258,5 +1259,39 @@ describe("Cross-component & state-ownership regressions", () => {
     } finally {
       view.unmount();
     }
+  });
+
+  test("Sidebar shows pending AI badge when proposal is unapplied and desktop task selection blocks silently switching during AI busy", () => {
+    expect(resolveDesktopTaskSelect("t1", false, true, true)).toBe("block_busy");
+    expect(resolveDesktopTaskSelect("t1", false, true, false)).toBe("close_ai_and_select");
+    expect(resolveDesktopTaskSelect("t1", true, true, true)).toBe("select");
+    expect(resolveDesktopTaskSelect(null, false, true, true)).toBe("select");
+
+    const view = render(
+      <Sidebar
+        navMode={{ kind: "tasks", view: "today" }}
+        onSelectNav={() => {}}
+        searchQuery=""
+        onSearchChange={() => {}}
+        counts={null}
+        lists={[listA]}
+        tags={[tagA]}
+        pomodoro={null}
+        syncStatus={null}
+        aiEnabled={true}
+        aiOpen={false}
+        aiHasPending={true}
+        onOpenAI={() => {}}
+        onOpenSync={() => {}}
+        onCreateList={async () => true}
+        onUpdateList={async () => true}
+        onRequestDeleteList={() => {}}
+        onCreateTag={async () => undefined}
+        onUpdateTag={async () => true}
+        onRequestDeleteTag={() => {}}
+      />
+    );
+    expect(view.getByText("待确认")).toBeTruthy();
+    view.unmount();
   });
 });

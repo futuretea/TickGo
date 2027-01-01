@@ -405,8 +405,9 @@ export function MonthGrid(props: MonthGridProps) {
   }, [props.expandedDayOpen, props.selectedDateKey]);
 
   return (
-    <div className={`@container flex-1 overflow-y-auto p-2.5 pb-20 md:p-3.5 md:pb-5 ${props.isDraggingAny ? "select-none" : ""}`}>
-      <div className="hidden @[640px]:block">
+    <div className={`@container flex min-h-0 flex-1 overflow-hidden ${props.isDraggingAny ? "select-none" : ""}`}>
+      <div className="flex-1 overflow-y-auto p-2.5 pb-20 md:p-3.5 md:pb-5">
+        <div className="hidden @[580px]:block">
         <div className="overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)]">
           <div className="grid grid-cols-7 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
             {WEEKDAY_HEADERS.map((wd) => (
@@ -445,9 +446,10 @@ export function MonthGrid(props: MonthGridProps) {
         )}
       </div>
 
-      <div className="space-y-3 @[640px]:hidden">
+      <div className="space-y-3 @[580px]:hidden">
         <CompactMonthCalendar cells={props.cells} byDate={props.byDate} selectedDateKey={props.selectedDateKey} onSelectDate={props.onSelectDate} />
         <SelectedDayAgenda label={props.selectedDateLabel} items={selectedTasks} listMap={props.listMap} selectedTaskId={props.selectedTaskId} completingIds={props.completingIds} overdue={selectedOverdue} onSelectTask={props.onSelectTask} onToggleComplete={props.onToggleComplete} />
+      </div>
       </div>
     </div>
   );

@@ -602,7 +602,8 @@ func TestCLIFlagParsingAndStrictPositionalArgs(t *testing.T) {
 			fs := newFlagSet("no-json-cmd")
 			fs.String("name", "", "name")
 			jsonErr := true
-			err := parseFlags(fs, []string{"--json"}, &jsonErr, io.Discard)
+			g := globalOpts{jsonErr: &jsonErr}
+			err := parseFlags(fs, &g, []string{"--json"}, io.Discard)
 			if err == nil || jsonErr {
 				t.Fatalf("expected parse error and jsonErr=false, got err=%v jsonErr=%v", err, jsonErr)
 			}
@@ -949,5 +950,452 @@ func TestDoctorAndExportUseInjectedVersionWithoutCreatingDB(t *testing.T) {
 	}
 	if !strings.Contains(expOut, `"appVersion": "0.2.0-test"`) {
 		t.Fatalf("export JSON did not stamp injected Version: %s", expOut)
+	}
+}
+
+func TestCLIGlobalFlagsAnywhereBeforeDoubleDash(t *testing.T) {
+	cfgDir := t.TempDir()
+	devDir := filepath.Join(cfgDir, "TickGo Dev")
+	if err := os.MkdirAll(devDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	devDB := filepath.Join(devDir, "tickgo.db")
+	prodDB := filepath.Join(cfgDir, "TickGo", "tickgo.db")
+
+	st, err := store.Open(context.Background(), devDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devTask, err := st.CreateTask(context.Background(), "Dev global flag task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApplyActionBatch(context.Background(), store.ActionBatchInput{
+		Source:  "cli",
+		Summary: "dev seed batch",
+		Ops:     []store.ActionOp{{Op: store.OpQuickAdd, RawText: "Dev batch task"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	// 1. Trailing global flags on read-only & export & doctor commands read dev DB without creating prod DB.
+	code, out, errOut := execCLI(t, []string{"context", "--dev", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "Dev global flag task") {
+		t.Fatalf("context --dev --json failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = execCLI(t, []string{"export", "--dev"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "Dev global flag task") {
+		t.Fatalf("export --dev failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = execCLI(t, []string{"tasks", "list", "--view", "all", "--dev", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "Dev global flag task") {
+		t.Fatalf("tasks list --dev failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = execCLI(t, []string{"doctor", "--dev", "--tz", "Asia/Tokyo", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, `"--dev"`) || !strings.Contains(out, `"Asia/Tokyo"`) {
+		t.Fatalf("doctor --dev --tz failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	if _, err := os.Stat(prodDB); !os.IsNotExist(err) {
+		t.Fatalf("trailing --dev commands must not create prodDB")
+	}
+
+	// 2. Intermediate global flags in two-level commands (tasks, batch) and --help preservation.
+	code, out, errOut = execCLI(t, []string{"tasks", "--dev", "list", "--view", "all", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "Dev global flag task") {
+		t.Fatalf("tasks --dev list failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = execCLI(t, []string{"batch", "--dev", "history", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "dev seed batch") {
+		t.Fatalf("batch --dev history failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	for _, helpArgs := range [][]string{
+		{"tasks", "--dev", "--help"},
+		{"tasks", "--dev", "-h"},
+		{"batch", "--dev", "--help"},
+		{"batch", "--dev", "-h"},
+	} {
+		code, hOut, hErr := execCLI(t, helpArgs, "", nil, cfgDir)
+		if code != exitOK || !strings.Contains(hOut, "Usage:") || !strings.Contains(hOut, "before or after subcommands") || hErr != "" {
+			t.Fatalf("tickgo %v: code=%d out=%q err=%q, want help with global flag placement note", helpArgs, code, hOut, hErr)
+		}
+	}
+	for _, listHelp := range [][]string{
+		{"context", "--help"},
+		{"tasks", "list", "--help"},
+		{"tasks", "update", "--help"},
+		{"add", "--help"},
+		{"review", "--help"},
+	} {
+		code, hOut, hErr := execCLI(t, listHelp, "", nil, cfgDir)
+		if code != exitOK || !strings.Contains(hOut, "--list <id|name>") || !strings.Contains(hOut, "ambiguous_list_name") || hErr != "" {
+			t.Fatalf("tickgo %v: missing --list <id|name> or ambiguous_list_name in help: code=%d out=%q err=%q", listHelp, code, hOut, hErr)
+		}
+	}
+	for _, badGroup := range [][]string{
+		{"tasks", "--dev"},
+		{"batch", "--dev"},
+		{"tasks", "--unknown", "list"},
+	} {
+		code, _, errOut := execCLI(t, badGroup, "", nil, cfgDir)
+		if code != exitUsage {
+			t.Fatalf("tickgo %v: code=%d err=%q, want exitUsage", badGroup, code, errOut)
+		}
+	}
+
+	// 3. Split mutual-exclusion conflicts across before/after subcommand must fail with invalid_db_flags (exit 2).
+	otherDB := filepath.Join(t.TempDir(), "other.db")
+	conflictCases := []struct {
+		args     []string
+		wantJSON bool
+	}{
+		{[]string{"--dev", "context", "--db", otherDB}, false},
+		{[]string{"--dev", "context", "--db", otherDB, "--json"}, true},
+		{[]string{"--dev", "context", "--json", "--db", otherDB}, true},
+		{[]string{"--db", otherDB, "context", "--data-dir", t.TempDir()}, false},
+		{[]string{"tasks", "--dev", "list", "--db", otherDB, "--json"}, true},
+	}
+	for _, tc := range conflictCases {
+		code, _, errOut := execCLI(t, tc.args, "", nil, cfgDir)
+		if code != exitUsage || !strings.Contains(errOut, "invalid_db_flags") {
+			t.Fatalf("conflict %v: code=%d err=%q, want exitUsage invalid_db_flags", tc.args, code, errOut)
+		}
+		if gotJSON := isJSONErrorOutput(errOut); gotJSON != tc.wantJSON {
+			t.Fatalf("conflict %v: jsonErr=%v want %v (stderr=%q)", tc.args, gotJSON, tc.wantJSON, errOut)
+		}
+	}
+	if _, err := os.Stat(otherDB); !os.IsNotExist(err) {
+		t.Fatalf("conflicting DB flags must not create %s", otherDB)
+	}
+
+	// 4. Zero-DB-creation guardrails remain intact with trailing --dev=false / --init=false.
+	code, _, errOut = execCLI(t, []string{"context", "--dev=false"}, "", nil, cfgDir)
+	if code != exitNotFound || !strings.Contains(errOut, "db_not_found") {
+		t.Fatalf("context --dev=false: code=%d err=%q, want exitNotFound db_not_found", code, errOut)
+	}
+	code, _, errOut = execCLI(t, []string{"tasks", "update", devTask.ID, "--title", "x", "--dev=false"}, "", nil, cfgDir)
+	if code != exitNotFound || !strings.Contains(errOut, "db_not_found") {
+		t.Fatalf("tasks update --dev=false: code=%d err=%q, want exitNotFound db_not_found", code, errOut)
+	}
+	code, _, errOut = execCLI(t, []string{"add", "Blocked prod task", "--init=false"}, "", nil, cfgDir)
+	if code != exitUsage || !strings.Contains(errOut, "dev_db_exists_hint") {
+		t.Fatalf("add --init=false: code=%d err=%q, want exitUsage dev_db_exists_hint", code, errOut)
+	}
+	if _, err := os.Stat(prodDB); !os.IsNotExist(err) {
+		t.Fatalf("guardrail commands must not create prodDB")
+	}
+
+	// 5. Subcommand value args like "--title --dev" must NOT be misparsed as global --dev.
+	explicitDB := filepath.Join(t.TempDir(), "explicit.db")
+	stExp, err := store.Open(context.Background(), explicitDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expTask, err := stExp.CreateTask(context.Background(), "Original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stExp.Close()
+
+	code, _, errOut = execCLI(t, []string{"--db", explicitDB, "tasks", "update", expTask.ID, "--title", "--dev", "--json"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tasks update --title --dev failed: code=%d err=%q", code, errOut)
+	}
+	stExpCheck, err := store.OpenReadOnly(context.Background(), explicitDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedExp, err := stExpCheck.GetTaskDetail(context.Background(), expTask.ID)
+	_ = stExpCheck.Close()
+	if err != nil || updatedExp.Title != "--dev" {
+		t.Fatalf("expected title '--dev' in explicitDB, got %+v (err=%v)", updatedExp, err)
+	}
+
+	// And --db --json --unknown must NOT mistake --json value of --db as JSON error flag.
+	code, _, errOut = execCLI(t, []string{"context", "--db", "--json", "--unknown"}, "", nil, cfgDir)
+	if code != exitUsage || isJSONErrorOutput(errOut) {
+		t.Fatalf("context --db --json --unknown: code=%d err=%q, want plain exitUsage", code, errOut)
+	}
+
+	// 6. "--" passthrough stays intact both before and after trailing global flags.
+	for _, args := range [][]string{
+		{"--dev", "add", "--json", "--", "修复 --tz 问题"},
+		{"add", "--dev", "--json", "--", "修复 --tz 问题2"},
+	} {
+		code, addOut, addErr := execCLI(t, args, "", nil, cfgDir)
+		if code != exitOK {
+			t.Fatalf("add %v failed: code=%d err=%q", args, code, addErr)
+		}
+		var res store.BatchResult
+		if err := json.Unmarshal([]byte(addOut), &res); err != nil || len(res.Effects) != 1 {
+			t.Fatalf("decode add %v output: %v (%s)", args, err, addOut)
+		}
+		stCheck, err := store.OpenReadOnly(context.Background(), devDB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := stCheck.GetTaskDetail(context.Background(), res.Effects[0].TargetID)
+		_ = stCheck.Close()
+		wantTitle := args[len(args)-1]
+		if err != nil || d.Title != wantTitle {
+			t.Fatalf("add %v saved title=%q, want %q (err=%v)", args, d.Title, wantTitle, err)
+		}
+	}
+	// "--dev" after "--" must stay literal in title and NOT trigger conflict with --db.
+	code, addOut, addErr := execCLI(t, []string{"--db", explicitDB, "add", "--json", "--", "--dev", "--tz", "UTC"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(addOut, "--dev --tz UTC") {
+		t.Fatalf("add -- --dev --tz UTC failed: code=%d out=%s err=%q", code, addOut, addErr)
+	}
+}
+
+func TestCLIListResolutionByIDAndCaseInsensitiveName(t *testing.T) {
+	cfgDir := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "list-resolve.db")
+
+	st, err := store.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listA, err := st.CreateList(context.Background(), store.ListInput{Name: "Alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// List B's name literally equals List A's ID to verify exact ID precedence.
+	listB, err := st.CreateList(context.Background(), store.ListInput{Name: listA.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workList, err := st.CreateList(context.Background(), store.ListInput{Name: "WorkSpace"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	personalList, err := st.CreateList(context.Background(), store.ListInput{Name: "Personal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup1, err := st.CreateList(context.Background(), store.ListInput{Name: "Sprint"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup2, err := st.CreateList(context.Background(), store.ListInput{Name: "sprint"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	soloDeleted, err := st.CreateList(context.Background(), store.ListInput{Name: "Solo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteList(context.Background(), soloDeleted.ID); err != nil {
+		t.Fatal(err)
+	}
+	soloActive, err := st.CreateList(context.Background(), store.ListInput{Name: "solo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := st.CreateTaskWithInput(context.Background(), store.TaskCreateInput{Title: "TaskInA", ListID: &listA.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTaskWithInput(context.Background(), store.TaskCreateInput{Title: "TaskInB", ListID: &listB.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTaskWithInput(context.Background(), store.TaskCreateInput{Title: "WS Todo", ListID: &workList.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTaskWithInput(context.Background(), store.TaskCreateInput{Title: "SoloTask", ListID: &soloActive.ID}); err != nil {
+		t.Fatal(err)
+	}
+	inboxTask, err := st.CreateTask(context.Background(), "Inbox Movable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneStatus := domain.StatusDone
+	wsDoneTitle := "WS Done"
+	persDoneTitle := "Personal Done"
+	if _, err := st.ApplyActionBatch(context.Background(), store.ActionBatchInput{
+		Summary:  "seed done",
+		Timezone: "UTC",
+		Ops: []store.ActionOp{
+			{Op: store.OpCreateTask, Title: &wsDoneTitle, ListID: &workList.ID, Status: &doneStatus},
+			{Op: store.OpCreateTask, Title: &persDoneTitle, ListID: &personalList.ID, Status: &doneStatus},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	// 1. Exact ID takes precedence over another list whose name equals that ID.
+	code, out, errOut := execCLI(t, []string{"--db", dbPath, "tasks", "list", "--list", listA.ID, "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "TaskInA") || strings.Contains(out, "TaskInB") {
+		t.Fatalf("exact ID precedence failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	// 2. Case-insensitive unique name match across all 5 --list callers.
+	code, out, errOut = execCLI(t, []string{"--db", dbPath, "tasks", "list", "--list", "workspace", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "WS Todo") || strings.Contains(out, "Inbox Movable") {
+		t.Fatalf("tasks list by name failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = execCLI(t, []string{"--db", dbPath, "tasks", "list", "--view", "list", "--list", "WORKSPACE", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "WS Todo") || strings.Contains(out, "Inbox Movable") {
+		t.Fatalf("tasks list --view list by name failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = execCLI(t, []string{"--db", dbPath, "context", "--list", "WORKSPACE", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "WS Todo") || strings.Contains(out, "Inbox Movable") {
+		t.Fatalf("context by list name failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = execCLI(t, []string{"--db", dbPath, "--tz", "UTC", "review", "--list", "WORKSPACE", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "WS Done") || strings.Contains(out, "Personal Done") {
+		t.Fatalf("review by list name failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	// add --list by name assigns canonical workList.ID.
+	code, out, errOut = execCLI(t, []string{"--db", dbPath, "add", "--list", "workspace", "AddedByListName", "--json"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("add by list name failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	var addRes store.BatchResult
+	if err := json.Unmarshal([]byte(out), &addRes); err != nil || len(addRes.Effects) != 1 {
+		t.Fatalf("decode add by name failed: %v (%s)", err, out)
+	}
+
+	// tasks update --list by name moves inboxTask into workList.ID.
+	code, out, errOut = execCLI(t, []string{"--db", dbPath, "tasks", "update", inboxTask.ID, "--list", "WORKSPACE", "--json"}, "", nil, cfgDir)
+	if code != exitOK {
+		t.Fatalf("tasks update by list name failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	stVerify, err := store.OpenReadOnly(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addedDetail, err := stVerify.GetTaskDetail(context.Background(), addRes.Effects[0].TargetID)
+	if err != nil || addedDetail.ListID == nil || *addedDetail.ListID != workList.ID {
+		t.Fatalf("add by list name did not store canonical listID=%s: %+v (err=%v)", workList.ID, addedDetail, err)
+	}
+	movedDetail, err := stVerify.GetTaskDetail(context.Background(), inboxTask.ID)
+	if err != nil || movedDetail.ListID == nil || *movedDetail.ListID != workList.ID {
+		t.Fatalf("tasks update by list name did not store canonical listID=%s: %+v (err=%v)", workList.ID, movedDetail, err)
+	}
+	beforeStats, err := stVerify.Stats(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stVerify.Close()
+
+	// 3. Soft-deleted list does not cause ambiguity.
+	code, out, errOut = execCLI(t, []string{"--db", dbPath, "tasks", "list", "--list", "SOLO", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "SoloTask") {
+		t.Fatalf("soft-deleted list should not block unique active match: code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	// 4. Duplicate active list names fail with exitUsage (2), code=ambiguous_list_name, and ALL candidate IDs & names.
+	ambigCmds := [][]string{
+		{"--db", dbPath, "tasks", "list", "--list", "SPRINT", "--json"},
+		{"--db", dbPath, "context", "--list", "sprint", "--json"},
+		{"--db", dbPath, "review", "--list", "Sprint", "--json"},
+		{"--db", dbPath, "add", "--list", "sprint", "ShouldNotCreate", "--json"},
+		{"--db", dbPath, "tasks", "update", inboxTask.ID, "--list", "SPRINT", "--json"},
+	}
+	for _, argv := range ambigCmds {
+		code, _, errOut := execCLI(t, argv, "", nil, cfgDir)
+		if code != exitUsage {
+			t.Fatalf("ambiguous %v: code=%d err=%q, want exitUsage (2)", argv, code, errOut)
+		}
+		var env struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &env); err != nil {
+			t.Fatalf("ambiguous %v invalid JSON error: %v (%q)", argv, err, errOut)
+		}
+		if env.Error.Code != "ambiguous_list_name" ||
+			!strings.Contains(env.Error.Message, dup1.ID) || !strings.Contains(env.Error.Message, dup1.Name) ||
+			!strings.Contains(env.Error.Message, dup2.ID) || !strings.Contains(env.Error.Message, dup2.Name) {
+			t.Fatalf("ambiguous %v unexpected error payload: %+v", argv, env.Error)
+		}
+	}
+
+	// 5. Unknown list name fails with exitNotFound (4), code=not_found, and lists hint.
+	missingListCmds := [][]string{
+		{"--db", dbPath, "tasks", "list", "--list", "NoSuchList", "--json"},
+		{"--db", dbPath, "context", "--list", "NoSuchList", "--json"},
+		{"--db", dbPath, "review", "--list", "NoSuchList", "--json"},
+		{"--db", dbPath, "add", "--list", "NoSuchList", "ShouldNotCreate", "--json"},
+		{"--db", dbPath, "tasks", "update", inboxTask.ID, "--list", "NoSuchList", "--json"},
+	}
+	for _, argv := range missingListCmds {
+		code, _, errOut := execCLI(t, argv, "", nil, cfgDir)
+		if code != exitNotFound {
+			t.Fatalf("missing list %v: code=%d err=%q, want exitNotFound (4)", argv, code, errOut)
+		}
+		var env struct {
+			Error struct {
+				Code string `json:"code"`
+				Hint string `json:"hint"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &env); err != nil || env.Error.Code != "not_found" || !strings.Contains(env.Error.Hint, "tickgo lists") {
+			t.Fatalf("missing list %v unexpected error payload: %q (err=%v)", argv, errOut, err)
+		}
+	}
+
+	// Failed add/update with ambiguous or missing list must not mutate DB.
+	stAfter, err := store.OpenReadOnly(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterStats, err := stAfter.Stats(context.Background())
+	_ = stAfter.Close()
+	if err != nil || afterStats != beforeStats {
+		t.Fatalf("failed list-resolution commands mutated DB: %+v -> %+v", beforeStats, afterStats)
+	}
+
+	// 6. --clear-list combined with --list still fails with validation_error (exit 2), not not_found.
+	code, _, errOut = execCLI(t, []string{"--db", dbPath, "tasks", "update", inboxTask.ID, "--clear-list", "--list", "NoSuchList", "--json"}, "", nil, cfgDir)
+	if code != exitUsage || !strings.Contains(errOut, `"validation_error"`) {
+		t.Fatalf("--clear-list + --list: code=%d err=%q, want exitUsage validation_error", code, errOut)
+	}
+
+	// 7. Missing DB guardrail takes precedence over missing list (returns db_not_found and creates zero DB).
+	missingDB := filepath.Join(t.TempDir(), "missing-list-guard.db")
+	for _, argv := range [][]string{
+		{"--db", missingDB, "tasks", "list", "--list", "NoSuchList", "--json"},
+		{"--db", missingDB, "context", "--list", "NoSuchList", "--json"},
+		{"--db", missingDB, "review", "--list", "NoSuchList", "--json"},
+		{"--db", missingDB, "tasks", "update", "any-task-id", "--list", "NoSuchList", "--json"},
+	} {
+		code, _, errOut := execCLI(t, argv, "", nil, cfgDir)
+		if code != exitNotFound || !strings.Contains(errOut, `"db_not_found"`) {
+			t.Fatalf("missing DB %v: code=%d err=%q, want exitNotFound db_not_found", argv, code, errOut)
+		}
+		if _, statErr := os.Stat(missingDB); !os.IsNotExist(statErr) {
+			t.Fatalf("missing DB %v created %s unexpectedly", argv, missingDB)
+		}
+	}
+
+	// 8. Combined trailing --dev + Chinese list name on dev DB works end-to-end.
+	devDir := filepath.Join(cfgDir, "TickGo Dev")
+	if err := os.MkdirAll(devDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	devDB := filepath.Join(devDir, "tickgo.db")
+	stDev, err := store.Open(context.Background(), devDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnList, err := stDev.CreateList(context.Background(), store.ListInput{Name: "工作"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stDev.CreateTaskWithInput(context.Background(), store.TaskCreateInput{Title: "开发库工作任务", ListID: &cnList.ID}); err != nil {
+		t.Fatal(err)
+	}
+	_ = stDev.Close()
+
+	code, out, errOut = execCLI(t, []string{"tasks", "list", "--dev", "--list", "工作", "--json"}, "", nil, cfgDir)
+	if code != exitOK || !strings.Contains(out, "开发库工作任务") {
+		t.Fatalf("tasks list --dev --list 工作 failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 }

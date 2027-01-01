@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { List, Status as SyncStatus, TaskUpdateInput, TaskView } from "../../generated/mygo";
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, MenuIcon, PlusIcon, SparklesIcon } from "../../components/Icons";
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, PlusIcon, SparklesIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
+import { QuickAddPreviewStrip } from "../../components/QuickAddPreviewStrip";
+import { SidebarToggleButton } from "../../components/SidebarToggleButton";
 import { SlidingPill } from "../../components/SlidingIndicator";
 import { useAnimateOnKeyChange, useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import { dateInputToMs } from "../../lib/date";
 import { preventIMEFormSubmit } from "../../lib/keyboard";
-import { parseQuickAddPreview } from "../../lib/quickaddPreview";
+import {
+  buildRescheduleWithReminder,
+  buildSlotRescheduleWithReminder,
+  formatReminderShiftToast,
+  type RescheduleResult,
+} from "../../lib/schedulePatch";
 import {
   bucketTasksByDate,
   buildMonthCells,
-  buildReschedulePatch,
   buildWeekCells,
   formatMonthHeading,
   formatSelectedDateLabel,
@@ -22,7 +28,6 @@ import {
 } from "./calendarModel";
 import { MonthGrid } from "./MonthGrid";
 import {
-  buildDemoteToAllDayPatch,
   buildTimeBlockPatch,
   DEFAULT_TIME_BLOCK_MINUTES,
   formatClockHM,
@@ -46,7 +51,7 @@ interface CalendarViewProps {
   onSelectTask: (id: string) => void;
   onToggleComplete: (id: string) => Promise<void>;
   onToggleIncludeCompleted: () => void;
-  onRescheduleTask: (id: string, patch: TaskUpdateInput) => Promise<boolean>;
+  onRescheduleTask: (id: string, patch: TaskUpdateInput, opts?: { successToast?: string }) => Promise<boolean>;
   onQuickAddToDate: (
     rawText: string,
     dueAtMs: number,
@@ -54,6 +59,9 @@ interface CalendarViewProps {
     timeBlock?: { startAtMs: number; durationMin: number }
   ) => Promise<boolean>;
   onOpenMobileDrawer: () => void;
+  desktopSidebarCollapsed?: boolean;
+  onExpandDesktopSidebar?: () => void;
+  aiOpen?: boolean;
   onOpenSync: () => void;
   aiEnabled?: boolean;
   onOpenAISchedule?: (listId?: string) => void;
@@ -191,6 +199,8 @@ function CalendarHeader({
   onToggleDrawer,
   onOpenAISchedule,
   onOpenMobileDrawer,
+  desktopSidebarCollapsed,
+  onExpandDesktopSidebar,
   onOpenSync,
 }: {
   heading: string;
@@ -212,15 +222,19 @@ function CalendarHeader({
   onToggleDrawer: () => void;
   onOpenAISchedule?: () => void;
   onOpenMobileDrawer: () => void;
+  desktopSidebarCollapsed?: boolean;
+  onExpandDesktopSidebar?: () => void;
   onOpenSync: () => void;
 }) {
   return (
     <header className="space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 md:space-y-2 md:px-6 md:py-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <button type="button" onClick={onOpenMobileDrawer} aria-label="打开侧边栏" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden">
-            <MenuIcon className="h-5 w-5" />
-          </button>
+          <SidebarToggleButton
+            onOpenMobileDrawer={onOpenMobileDrawer}
+            desktopSidebarCollapsed={desktopSidebarCollapsed}
+            onExpandDesktopSidebar={onExpandDesktopSidebar}
+          />
           <h1 className="truncate text-[17px] font-semibold tracking-tight tabular-nums text-[var(--text-primary)] text-balance">{heading}</h1>
         </div>
         <MobileSyncButton syncStatus={syncStatus} onClick={onOpenSync} />
@@ -230,21 +244,6 @@ function CalendarHeader({
         <CalendarFilterControls lists={lists} listFilter={listFilter} includeCompleted={includeCompleted} pendingCount={pendingCount} overdueCount={overdueCount} drawerOpen={drawerOpen} aiEnabled={aiEnabled} onFilterChange={onFilterChange} onToggleCompleted={onToggleCompleted} onToggleDrawer={onToggleDrawer} onOpenAISchedule={onOpenAISchedule} />
       </div>
     </header>
-  );
-}
-
-function QuickAddPreviewChips({ draft }: { draft: string }) {
-  const parsed = parseQuickAddPreview(draft);
-  if (!parsed.priorityLabel && !parsed.dueLabel && parsed.tags.length === 0) return null;
-  return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1 text-[11px] text-[var(--text-secondary)]">
-      <span className="text-[var(--text-tertiary)]">识别：</span>
-      {parsed.priorityLabel && <span className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-primary)]">{parsed.priorityLabel}</span>}
-      {parsed.dueLabel && <span className="tg-chip-enter rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">{parsed.dueLabel}</span>}
-      {parsed.tags.map((t, idx) => (
-        <span key={idx} className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">#{t}</span>
-      ))}
-    </div>
   );
 }
 
@@ -331,7 +330,7 @@ function SelectedDateQuickAddBar({
           </button>
         )}
       </div>
-      <QuickAddPreviewChips draft={draft} />
+      <QuickAddPreviewStrip raw={draft} />
     </form>
   );
 }
@@ -343,27 +342,37 @@ function resolveListFilter(listFilter: string, lists: List[]): { effectiveFilter
   return { effectiveFilter, targetListId };
 }
 
-function resolveDateDropPatch(tasks: TaskView[], taskId: string, targetDateKey: string, demoteTimeBlock = false): TaskUpdateInput | null {
+function resolveDateDropResult(
+  tasks: TaskView[],
+  taskId: string,
+  targetDateKey: string,
+  demoteTimeBlock = false
+): RescheduleResult | null {
   const task = tasks.find((t) => t.id === taskId);
   if (!task) return null;
-  if (demoteTimeBlock && hasTimeBlock(task)) {
-    return buildDemoteToAllDayPatch(targetDateKey);
+  if (!demoteTimeBlock || !hasTimeBlock(task)) {
+    const currentKey = getTaskScheduleDateKey(task);
+    if (currentKey && currentKey === targetDateKey) return null;
   }
-  const currentKey = getTaskScheduleDateKey(task);
-  if (currentKey && currentKey === targetDateKey) return null;
-  return buildReschedulePatch(task, targetDateKey);
+  return buildRescheduleWithReminder(task, targetDateKey, { demoteTimeBlock });
 }
 
-function resolveSlotDropPatch(tasks: TaskView[], taskId: string, targetDateKey: string, hour: number, minute: number): TaskUpdateInput | null {
+function resolveSlotDropResult(
+  tasks: TaskView[],
+  taskId: string,
+  targetDateKey: string,
+  hour: number,
+  minute: number
+): RescheduleResult | null {
   const task = tasks.find((t) => t.id === taskId);
   if (!task) return null;
   const dur = hasTimeBlock(task) ? task.durationMin : DEFAULT_TIME_BLOCK_MINUTES;
-  const patch = buildTimeBlockPatch(targetDateKey, hour, minute, dur);
-  if (!patch) return null;
-  if (hasTimeBlock(task) && task.startAtMs === patch.startAtMs && task.durationMin === patch.durationMin) {
+  const res = buildSlotRescheduleWithReminder(task, targetDateKey, hour, minute, dur);
+  if (!res) return null;
+  if (hasTimeBlock(task) && task.startAtMs === res.patch.startAtMs && task.durationMin === res.patch.durationMin) {
     return null;
   }
-  return patch;
+  return res;
 }
 
 function useCalendarController(props: CalendarViewProps) {
@@ -381,8 +390,11 @@ function useCalendarController(props: CalendarViewProps) {
   const { effectiveFilter, targetListId } = resolveListFilter(listFilter, props.lists);
 
   useEffect(() => {
-    if (props.selectedTaskId && typeof window !== "undefined" && window.innerWidth < 1280) setDrawerOpen(false);
-  }, [props.selectedTaskId]);
+    const rightRailOpen = Boolean(props.selectedTaskId || props.aiOpen);
+    if (!rightRailOpen || typeof window === "undefined") return;
+    const minFourPaneWidth = props.desktopSidebarCollapsed ? 1248 : 1504;
+    if (window.innerWidth < minFourPaneWidth) setDrawerOpen(false);
+  }, [props.selectedTaskId, props.aiOpen, props.desktopSidebarCollapsed]);
 
   const listMap = useMemo(() => new Map(props.lists.map((l) => [l.id, l])), [props.lists]);
   const filtered = useMemo(() => filterTasksByList(props.tasks, effectiveFilter), [props.tasks, effectiveFilter]);
@@ -390,14 +402,23 @@ function useCalendarController(props: CalendarViewProps) {
   const monthCells = useMemo(() => buildMonthCells(selectedDateKey, todayKey), [selectedDateKey, todayKey]);
   const weekCells = useMemo(() => buildWeekCells(selectedDateKey, todayKey), [selectedDateKey, todayKey]);
 
+  const commitReschedule = (taskId: string, res: RescheduleResult | null) => {
+    if (!res) return;
+    if (res.reminderShiftedToMs) {
+      void props.onRescheduleTask(taskId, res.patch, {
+        successToast: formatReminderShiftToast(res.reminderShiftedToMs),
+      });
+    } else {
+      void props.onRescheduleTask(taskId, res.patch);
+    }
+  };
+
   const rescheduleToDate = (taskId: string, targetDateKey: string, demoteTimeBlock = false) => {
-    const patch = resolveDateDropPatch(props.tasks, taskId, targetDateKey, demoteTimeBlock);
-    if (patch) void props.onRescheduleTask(taskId, patch);
+    commitReschedule(taskId, resolveDateDropResult(props.tasks, taskId, targetDateKey, demoteTimeBlock));
   };
 
   const rescheduleToSlot = (taskId: string, targetDateKey: string, hour: number, minute: number) => {
-    const patch = resolveSlotDropPatch(props.tasks, taskId, targetDateKey, hour, minute);
-    if (patch) void props.onRescheduleTask(taskId, patch);
+    commitReschedule(taskId, resolveSlotDropResult(props.tasks, taskId, targetDateKey, hour, minute));
   };
 
   const clearTaskDue = (taskId: string) => {
@@ -466,13 +487,16 @@ export function CalendarView(props: CalendarViewProps) {
         onFilterChange={c.setListFilter}
         onToggleCompleted={props.onToggleIncludeCompleted} onToggleDrawer={() => c.setDrawerOpen((v) => !v)}
         onOpenAISchedule={props.onOpenAISchedule ? () => props.onOpenAISchedule?.(c.targetListId) : undefined}
-        onOpenMobileDrawer={props.onOpenMobileDrawer} onOpenSync={props.onOpenSync}
+        onOpenMobileDrawer={props.onOpenMobileDrawer}
+        desktopSidebarCollapsed={props.desktopSidebarCollapsed}
+        onExpandDesktopSidebar={props.onExpandDesktopSidebar}
+        onOpenSync={props.onOpenSync}
       />
       <SelectedDateQuickAddBar
         selectedDateKey={c.selectedDateKey} selectedDateLabel={selectedDateLabel} selectedSlot={c.selectedSlot}
         targetListId={c.targetListId} onClearSlot={() => c.setSelectedSlot(null)} onQuickAddToDate={props.onQuickAddToDate}
       />
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden xl:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden min-[1160px]:flex-row">
         <div key={c.scale} className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${scaleAnimated ? "tg-view-enter" : ""}`}>
           {c.scale === "month" ? (
             <MonthGrid {...gridShared} cells={c.monthCells} expandedDayOpen={c.expandedDayOpen} onExpandDay={(key) => { c.setSelectedDateKey(key); c.setExpandedDayOpen(true); }} onCloseExpandedDay={() => c.setExpandedDayOpen(false)} />

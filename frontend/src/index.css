@@ -327,7 +327,7 @@
     animation: tg-sheet-in var(--duration-base) var(--ease-decelerate);
   }
 
-  @media (min-width: 1280px) {
+  @media (min-width: 1160px) {
     .tg-drawer-responsive-enter {
       animation: tg-panel-right-in var(--duration-base) var(--ease-decelerate);
     }

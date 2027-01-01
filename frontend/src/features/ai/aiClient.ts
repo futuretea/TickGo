@@ -20,8 +20,9 @@ import {
   type UndoBatchOutcome,
 } from "../../generated/mygo";
 import { runWithMyGoChannel } from "../../lib/mygoChannel";
+import type { AITab } from "../../lib/types";
 
-export type AITab = "capture" | "schedule" | "breakdown" | "review";
+export type { AITab };
 
 export interface StreamProgressState {
   status: string;

@@ -184,7 +184,10 @@ MOBILE_AUDIT="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
       return { label: (b.getAttribute('aria-label') || b.innerText || '').trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) };
     })
     .filter(x => x.w < 40 || x.h < 40);
-  return JSON.stringify({ overflowX, visibleButtons: visibleButtons.length, smallTargetsUnder40px: smallTargets });
+  const inlineInput = document.querySelector('input[name="quickTaskTitle"]');
+  const inlineRect = inlineInput ? inlineInput.getBoundingClientRect() : null;
+  const inlineQuickAddVisible = Boolean(inlineRect && inlineRect.width > 0 && inlineRect.height > 0);
+  return JSON.stringify({ overflowX, visibleButtons: visibleButtons.length, smallTargetsUnder40px: smallTargets, inlineQuickAddVisible });
 })()
 EOF
 )"
@@ -194,7 +197,24 @@ echo "=== 5. MOBILE QUICKADD SHEET DIALOG + ESCAPE ==="
 agent-browser --session "$SESSION" find role button click --name "快速添加任务"
 agent-browser --session "$SESSION" wait 250
 capture "mobile-quickadd.png"
-SHEET_OPEN="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ hasDialog: !!document.querySelector("[role=dialog]"), ariaModal: document.querySelector("[role=dialog]")?.getAttribute("aria-modal"), padBottom: getComputedStyle(document.querySelector("[role=dialog]")).paddingBottom })')"
+SHEET_OPEN="$(cat <<'EOF' | agent-browser --session "$SESSION" eval --stdin
+(() => {
+  const dlg = document.querySelector("[role=dialog]");
+  const smallTargets = Array.from((dlg || document).querySelectorAll("button"))
+    .filter(b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+    .map(b => { const r = b.getBoundingClientRect(); return { label: (b.getAttribute("aria-label") || b.innerText || "").trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
+    .filter(x => x.w < 40 || x.h < 40);
+  return JSON.stringify({
+    hasDialog: !!dlg,
+    ariaModal: dlg?.getAttribute("aria-modal"),
+    padBottom: dlg ? getComputedStyle(dlg).paddingBottom : "",
+    hasPriorityGroup: !!document.querySelector('[role="group"][aria-label="选择优先级"]'),
+    hasDueGroup: !!document.querySelector('[role="group"][aria-label="选择截止日期"]'),
+    smallTargetsUnder40px: smallTargets,
+  });
+})()
+EOF
+)"
 echo "SHEET_OPEN=$SHEET_OPEN"
 agent-browser --session "$SESSION" press Escape
 agent-browser --session "$SESSION" wait 200
@@ -384,9 +404,12 @@ assert quickadd["overflowX"] == 0 and quickadd["overflowY"] == 0, f"#quickadd ov
 
 assert mobile["overflowX"] == 0, f"Mobile overflowX={mobile['overflowX']}"
 assert mobile["smallTargetsUnder40px"] == [], f"Mobile small targets (<40px): {mobile['smallTargetsUnder40px']}"
+assert not mobile["inlineQuickAddVisible"], f"Mobile inline quickadd should be hidden on <md: {mobile}"
 
 assert sheet_open["hasDialog"] and sheet_open["ariaModal"] == "true", f"Sheet ARIA failed: {sheet_open}"
 assert sheet_open["padBottom"] != "0px", f"Sheet bottom padding collapsed to 0px: {sheet_open}"
+assert sheet_open["hasPriorityGroup"] and sheet_open["hasDueGroup"], f"Sheet missing structured controls: {sheet_open}"
+assert sheet_open["smallTargetsUnder40px"] == [], f"Sheet small targets (<40px): {sheet_open['smallTargetsUnder40px']}"
 assert not sheet_esc["dialogStillOpen"], f"Sheet did not close on Escape: {sheet_esc}"
 
 assert drawer_open["hasDialog"] and drawer_open["ariaModal"] == "true", f"Drawer ARIA failed: {drawer_open}"
@@ -475,6 +498,42 @@ agent-browser --session "$SESSION" wait 250
 capture "desktop-calendar-1024-detail.png"
 CAL_1024_DETAIL="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ w: window.innerWidth, overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth, hasDetail: !!document.querySelector("textarea[name=taskTitle]") })')"
 echo "CAL_1024_DETAIL=$CAL_1024_DETAIL"
+agent-browser --session "$SESSION" find role button click --name "关闭详情" || true
+agent-browser --session "$SESSION" wait 150
+
+# G1: Desktop 1200x780 & 1280x800 Calendar Week 7-day grid coexistence with right rail + collapsible sidebar
+CAL_WEEK_COEXIST_JS='(() => {
+  const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  const hasTimeline = Array.from(document.querySelectorAll("div")).some(
+    el => (el.textContent || "").trim() === "09:00" && el.getBoundingClientRect().width > 0
+  );
+  const hasRightRail = !!document.querySelector("textarea[name=taskTitle]") || !!document.querySelector("[aria-label=\"关闭 AI 助手\"]");
+  return JSON.stringify({ w: window.innerWidth, overflowX, hasTimeline, hasRightRail });
+})()'
+
+agent-browser --session "$SESSION" set viewport 1200 780
+agent-browser --session "$SESSION" find role button click --name "周" --exact
+agent-browser --session "$SESSION" wait 250
+agent-browser --session "$SESSION" find text "准备架构评审材料" click
+agent-browser --session "$SESSION" wait 250
+capture "desktop-calendar-week-1200-detail.png"
+CAL_WEEK_1200="$(agent-browser --session "$SESSION" eval "$CAL_WEEK_COEXIST_JS")"
+echo "CAL_WEEK_1200=$CAL_WEEK_1200"
+
+agent-browser --session "$SESSION" set viewport 1280 800
+agent-browser --session "$SESSION" wait 250
+capture "desktop-calendar-week-1280-detail.png"
+CAL_WEEK_1280="$(agent-browser --session "$SESSION" eval "$CAL_WEEK_COEXIST_JS")"
+echo "CAL_WEEK_1280=$CAL_WEEK_1280"
+
+agent-browser --session "$SESSION" find role button click --name "收起侧边栏"
+agent-browser --session "$SESSION" wait 200
+SIDEBAR_COLLAPSED="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ expandVisible: !!document.querySelector("button[aria-label=\"展开侧边栏\"]"), collapsePresent: !!document.querySelector("button[aria-label=\"收起侧边栏\"]") })')"
+echo "SIDEBAR_COLLAPSED=$SIDEBAR_COLLAPSED"
+agent-browser --session "$SESSION" find role button click --name "展开侧边栏"
+agent-browser --session "$SESSION" wait 200
+SIDEBAR_EXPANDED="$(agent-browser --session "$SESSION" eval 'JSON.stringify({ collapsePresent: !!document.querySelector("button[aria-label=\"收起侧边栏\"]") })')"
+echo "SIDEBAR_EXPANDED=$SIDEBAR_EXPANDED"
 agent-browser --session "$SESSION" find role button click --name "关闭详情" || true
 agent-browser --session "$SESSION" wait 150
 
@@ -581,7 +640,7 @@ echo "MOBILE_QUAD_TARGETS=$MOBILE_QUAD_TARGETS"
 E2E_ERRORS="$(agent-browser --session "$SESSION" errors 2>&1 || true)"
 echo "E2E_PAGE_ERRORS=$E2E_ERRORS"
 
-python3 - "$QUAD_1200" "$QUAD_1024" "$QUAD_1024_DETAIL" "$CAL_1024_DETAIL" "$QUAD_MOBILE" "$CROSS_SEARCH" "$MOBILE_LONG" "$MOBILE_DETAIL" "$STACKED_ESC" "$OVERLAY_ALERT" "$MOBILE_QUAD_TARGETS" "$E2E_ERRORS" <<'PY'
+python3 - "$QUAD_1200" "$QUAD_1024" "$QUAD_1024_DETAIL" "$CAL_1024_DETAIL" "$CAL_WEEK_1200" "$CAL_WEEK_1280" "$SIDEBAR_COLLAPSED" "$SIDEBAR_EXPANDED" "$QUAD_MOBILE" "$CROSS_SEARCH" "$MOBILE_LONG" "$MOBILE_DETAIL" "$STACKED_ESC" "$OVERLAY_ALERT" "$MOBILE_QUAD_TARGETS" "$E2E_ERRORS" <<'PY'
 import json, sys
 
 def parse(raw):
@@ -591,8 +650,8 @@ def parse(raw):
         v = json.loads(v)
     return v
 
-q1200, q1024, q1024d, cal1024d, qmob, csearch, mlong, mdetail, sesc, oalert, mquad_targets = [parse(a) for a in sys.argv[1:12]]
-e2e_errors = sys.argv[12].strip()
+q1200, q1024, q1024d, cal1024d, cal_w1200, cal_w1280, sb_col, sb_exp, qmob, csearch, mlong, mdetail, sesc, oalert, mquad_targets = [parse(a) for a in sys.argv[1:16]]
+e2e_errors = sys.argv[16].strip()
 
 for name, q in [("1200", q1200), ("1024", q1024), ("1024+detail", q1024d), ("mobile390", qmob)]:
     assert q["overflowX"] == 0, f"Quadrant {name} overflow: {q}"
@@ -602,6 +661,10 @@ for name, q in [("1200", q1200), ("1024", q1024), ("1024+detail", q1024d), ("mob
         assert not row["selectClipsRight"], f"Quadrant {name} select clipped: {q}"
 
 assert cal1024d["overflowX"] == 0 and cal1024d["hasDetail"], f"Calendar 1024+detail failed: {cal1024d}"
+assert cal_w1200["overflowX"] == 0 and cal_w1200["hasTimeline"] and cal_w1200["hasRightRail"], f"Calendar Week 1200+detail lost 7-day grid: {cal_w1200}"
+assert cal_w1280["overflowX"] == 0 and cal_w1280["hasTimeline"] and cal_w1280["hasRightRail"], f"Calendar Week 1280+detail lost 7-day grid: {cal_w1280}"
+assert sb_col["expandVisible"] and not sb_col["collapsePresent"], f"Desktop sidebar collapse failed: {sb_col}"
+assert sb_exp["collapsePresent"], f"Desktop sidebar expand failed: {sb_exp}"
 assert csearch["searchVal"] == "架构评审" and csearch["hasMatch"], f"Cross-view search failed: {csearch}"
 assert mlong["overflowX"] == 0, f"Mobile long text overflow: {mlong}"
 assert mdetail["hasDetailDialog"] and mdetail["smallTargetsUnder40px"] == [], f"Mobile detail small targets (<40px): {mdetail}"

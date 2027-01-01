@@ -4,6 +4,7 @@ import { CloseIcon, SparklesIcon, TimerIcon, TrashIcon } from "../../components/
 import { SlidingPill } from "../../components/SlidingIndicator";
 import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import { isIMEComposing } from "../../lib/keyboard";
+import { formatCompletedTimestamp } from "../../lib/taskGrouping";
 import { PRIORITY_LIST, priorityMeta } from "../../lib/taskMeta";
 import { ScheduleRecurrenceSection } from "./ScheduleRecurrenceSection";
 import { SubtaskSection } from "./SubtaskSection";
@@ -15,7 +16,7 @@ interface TaskDetailPaneProps {
   lists: List[];
   tags: Tag[];
   onClose: () => void;
-  onUpdateTask: (id: string, patch: TaskUpdateInput) => Promise<boolean>;
+  onUpdateTask: (id: string, patch: TaskUpdateInput, opts?: { successToast?: string }) => Promise<boolean>;
   onToggleComplete: (id: string) => Promise<void>;
   onRequestDeleteTask: (id: string, title: string, subtaskCount: number) => void;
   onSetTags: (taskId: string, tagIds: string[]) => Promise<boolean>;
@@ -175,7 +176,7 @@ function ListAndPriorityRow({
 }: {
   detail: TaskDetail;
   lists: List[];
-  onUpdateTask: (id: string, patch: TaskUpdateInput) => Promise<boolean>;
+  onUpdateTask: (id: string, patch: TaskUpdateInput, opts?: { successToast?: string }) => Promise<boolean>;
 }) {
   const listSelectId = useId();
   const slider = useSlidingIndicator(String(detail.priority), detail.id);
@@ -286,8 +287,13 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
 
   if (!detail) return null;
 
+  const completedLabel =
+    detail.status !== "todo"
+      ? formatCompletedTimestamp(detail.completedAtMs, detail.updatedAtMs, detail.status)
+      : null;
+
   return (
-    <aside aria-label="任务详情面板" className="flex h-full w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:w-[400px]">
+    <aside aria-label="任务详情面板" className="flex h-full w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:w-[340px] xl:w-[380px]">
       <DetailHeader
         status={detail.status}
         savedNotice={draft.savedNotice}
@@ -306,6 +312,11 @@ export function TaskDetailPane(props: TaskDetailPaneProps) {
 
       <div className="flex-1 space-y-3.5 overflow-y-auto overscroll-contain p-4 pb-6">
         <AutoSizeTitleField value={draft.title} onChange={draft.setTitle} onBlur={draft.handleTitleBlur} />
+        {completedLabel && (
+          <p className="px-1.5 text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+            {completedLabel}
+          </p>
+        )}
 
         <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-3">
           <ListAndPriorityRow detail={detail} lists={props.lists} onUpdateTask={props.onUpdateTask} />

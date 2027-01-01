@@ -44,6 +44,7 @@ export interface WorkspaceState {
   selectTask: (id: string | null) => void;
   detail: TaskDetail | null;
   pomodoro: Snapshot | null;
+  pomodoroTaskDetail: TaskDetail | null;
   focusStats: FocusStats | null;
   syncStatus: SyncStatus | null;
   appInfo: AppInfo | null;
@@ -69,6 +70,7 @@ interface WorkspaceData {
   tasks: TaskView[];
   allActiveTasks: TaskView[];
   pomodoro: Snapshot | null;
+  pomodoroTaskDetail: TaskDetail | null;
   focusStats: FocusStats | null;
   syncStatus: SyncStatus | null;
   appInfo: AppInfo | null;
@@ -81,6 +83,7 @@ const EMPTY_DATA: WorkspaceData = {
   tasks: [],
   allActiveTasks: [],
   pomodoro: null,
+  pomodoroTaskDetail: null,
   focusStats: null,
   syncStatus: null,
   appInfo: null,
@@ -118,7 +121,12 @@ function isSameAsAllActive(filter: TaskFilter): boolean {
   );
 }
 
-async function fetchWorkspaceSnapshot(filter: TaskFilter, nowMs: number, tz: string): Promise<WorkspaceData> {
+async function fetchWorkspaceSnapshot(
+  filter: TaskFilter,
+  nowMs: number,
+  tz: string,
+  navMode: NavMode
+): Promise<WorkspaceData> {
   const allActivePromise = TaskService.query({ view: "all", includeCompleted: false, nowMs, timezone: tz });
   const tasksPromise = isSameAsAllActive(filter) ? allActivePromise : TaskService.query(filter);
   const [ls, ts, cnt, tlist, allActive, pomoSnap, fStats, sStatus, info] = await Promise.all([
@@ -132,6 +140,10 @@ async function fetchWorkspaceSnapshot(filter: TaskFilter, nowMs: number, tz: str
     SyncService.status(),
     AppService.info(),
   ]);
+  const pomodoroTaskDetail =
+    navMode.kind === "pomodoro" && pomoSnap?.taskId
+      ? await TaskService.getDetail(pomoSnap.taskId).catch(() => null)
+      : null;
   return {
     lists: ls ?? [],
     tags: ts ?? [],
@@ -139,6 +151,7 @@ async function fetchWorkspaceSnapshot(filter: TaskFilter, nowMs: number, tz: str
     tasks: tlist ?? [],
     allActiveTasks: allActive ?? [],
     pomodoro: pomoSnap,
+    pomodoroTaskDetail,
     focusStats: fStats,
     syncStatus: sStatus,
     appInfo: info,
@@ -464,7 +477,7 @@ export function useWorkspace(): WorkspaceState {
     const nowMs = Date.now();
     try {
       const filter = buildTaskFilter(ctrl.navMode, "", ctrl.includeCompleted, nowMs, tz);
-      const next = await fetchWorkspaceSnapshot(filter, nowMs, tz);
+      const next = await fetchWorkspaceSnapshot(filter, nowMs, tz, ctrl.navMode);
       if (reqId !== workspaceReqIdRef.current) return;
       setData(next);
       setError(null);

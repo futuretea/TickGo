@@ -5,13 +5,16 @@ import {
   SyncService,
   TagService,
   TaskService,
+  type BatchTaskPatch,
   type Snapshot,
   type Task,
   type TaskStatus,
   type TaskUpdateInput,
+  type TaskView,
 } from "../generated/mygo";
 import { formatUserError } from "../lib/errors";
 import { endOfDayMs, formatDueBadge, localTimezone, msToDateInput } from "../lib/date";
+import { buildOverdueRestorePatch, buildRescheduleWithReminder } from "../lib/schedulePatch";
 import { hasTimeBlock } from "../lib/timeBlock";
 import type { ConfirmRequest, QuickAddContextDefaults } from "../lib/types";
 import type { WorkspaceState } from "./useWorkspace";
@@ -182,7 +185,11 @@ function createUpdateTaskHandler(ws: WorkspaceState, run: RunMutationFn) {
     ws.scheduleRefresh(30);
   };
 
-  return async (id: string, patch: TaskUpdateInput): Promise<boolean> => {
+  return async (
+    id: string,
+    patch: TaskUpdateInput,
+    opts?: { successToast?: string }
+  ): Promise<boolean> => {
     const existing = findWorkspaceTask(ws, id);
     const updated = await run("保存任务失败", () => TaskService.update(id, patch));
     if (!updated) return false;
@@ -196,9 +203,70 @@ function createUpdateTaskHandler(ws: WorkspaceState, run: RunMutationFn) {
       });
     } else if (patch.status === "todo") {
       ws.dismissToast?.();
+    } else if (opts?.successToast) {
+      ws.showToast(opts.successToast);
     }
     ws.scheduleRefresh();
     await ws.refreshDetailIfSelected(id);
+    return true;
+  };
+}
+
+function createPostponeOverdueHandler(ws: WorkspaceState, run: RunMutationFn) {
+  return async (overdueTasks: TaskView[]): Promise<boolean> => {
+    const candidates = overdueTasks.filter((t) => t.status === "todo");
+    if (candidates.length === 0) return false;
+    const todayKey = msToDateInput(Date.now());
+    const patches: BatchTaskPatch[] = [];
+    const restoreById = new Map<string, TaskUpdateInput>();
+
+    for (const task of candidates) {
+      const moved = buildRescheduleWithReminder(task, todayKey);
+      if (!moved) continue;
+      patches.push({ id: task.id, requireTodo: true, patch: moved.patch });
+      restoreById.set(task.id, buildOverdueRestorePatch(task));
+    }
+    if (patches.length === 0) return false;
+
+    const res = await run("顺延过期任务失败", () => TaskService.batchUpdate(patches));
+    if (!res) return false;
+    if (res.updated.length === 0) {
+      ws.showToast("没有需要顺延的待办任务");
+      ws.scheduleRefresh();
+      return false;
+    }
+
+    const undoPatches: BatchTaskPatch[] = res.updated.map((updated) => ({
+      id: updated.id,
+      expectedUpdatedAtMs: updated.updatedAtMs,
+      patch: restoreById.get(updated.id) ?? {},
+    }));
+
+    const undoPostpone = async () => {
+      const undone = await run("撤销顺延失败", () => TaskService.batchUpdate(undoPatches));
+      if (!undone) return;
+      const msg =
+        undone.skippedIds.length > 0
+          ? `已撤销顺延 ${undone.updated.length} 条（${undone.skippedIds.length} 条因后续修改已保留）`
+          : `已撤销顺延，恢复 ${undone.updated.length} 条任务原日期`;
+      ws.showToast(msg);
+      ws.scheduleRefresh(30);
+      if (ws.selectedTaskIdRef.current) void ws.refreshDetailIfSelected(ws.selectedTaskIdRef.current);
+    };
+
+    const skipped = res.skippedIds.length;
+    ws.showToast({
+      message:
+        skipped > 0
+          ? `已将 ${res.updated.length} 条过期任务顺延到今天（${skipped} 条已变更跳过）`
+          : `已将 ${res.updated.length} 条过期任务顺延到今天`,
+      actionLabel: "撤销",
+      onAction: () => {
+        void undoPostpone();
+      },
+    });
+    ws.scheduleRefresh(30);
+    if (ws.selectedTaskIdRef.current) void ws.refreshDetailIfSelected(ws.selectedTaskIdRef.current);
     return true;
   };
 }
@@ -235,6 +303,7 @@ function buildTaskActions(
 
   const toggleComplete = createToggleCompleteHandler(ws, tz, run);
   const updateTask = createUpdateTaskHandler(ws, run);
+  const postponeOverdueTasks = createPostponeOverdueHandler(ws, run);
 
   const deleteTaskConfirmed = (id: string, title: string, subtaskCount = 0) => {
     const extra = subtaskCount > 0 ? `及其 ${subtaskCount} 个子任务` : "";
@@ -256,7 +325,7 @@ function buildTaskActions(
     });
   };
 
-  return { quickAddTask, toggleComplete, updateTask, deleteTaskConfirmed };
+  return { quickAddTask, toggleComplete, updateTask, postponeOverdueTasks, deleteTaskConfirmed };
 }
 
 function buildSubtaskAndTagActions(

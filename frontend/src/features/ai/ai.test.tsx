@@ -1089,4 +1089,108 @@ describe("AICopilotModal & AISettingsPanel invariants", () => {
     expect(isAIConfigError(new Error("AI generation failed: AI response stream ended before completion"))).toBe(false);
     expect(isAIConfigError(new Error("AI generation failed: stream transport error: unexpected EOF"))).toBe(false);
   });
+
+  test("preserves unapplied schedule and review proposals along with partial checkbox selections across close and reopen, reporting pending state", async () => {
+    const pendingStates: boolean[] = [];
+    const onPendingChange = mock((v: boolean) => pendingStates.push(v));
+    const reviewReport: AIReviewReport = {
+      headline: "本周节奏复盘",
+      periodStartDate: "2026-12-20",
+      periodEndDate: "2026-12-27",
+      highlights: ["完成 5 项核心任务"],
+      procrastinationNotes: ["有 1 项延期"],
+      nextActions: ["清理过期任务"],
+      suggestedProposal: sampleReviewProposal,
+    };
+    const { view, client } = renderModal({
+      layout: "docked",
+      initialTab: "schedule",
+      onPendingChange,
+      client: createMockClient({
+        proposeSchedule: mock(async () => sampleScheduleProposal),
+        generateReview: mock(async () => reviewReport),
+      }),
+    });
+
+    fireEvent.click(view.getByRole("button", { name: "生成排期" }));
+    await waitFor(() => expect(view.getByText("AI 日程排期")).toBeTruthy());
+    expect(pendingStates.at(-1)).toBe(true);
+
+    // Uncheck the second item before temporarily closing docked AI to inspect a task detail.
+    const secondBox = view.getByLabelText("选择变更：筹备版本发布") as HTMLInputElement;
+    expect(secondBox.checked).toBe(true);
+    fireEvent.click(secondBox);
+    expect(secondBox.checked).toBe(false);
+
+    // Close and reopen via default entry (initialTab undefined) -> returns to schedule tab with checkbox preserved!
+    view.rerender(
+      <AICopilotModal
+        open={false}
+        layout="docked"
+        config={enabledConfig}
+        lists={[sampleList]}
+        tasks={[sampleTask]}
+        onClose={() => {}}
+        onPendingChange={onPendingChange}
+        client={client}
+      />
+    );
+    expect(pendingStates.at(-1)).toBe(true);
+
+    view.rerender(
+      <AICopilotModal
+        open={true}
+        layout="docked"
+        config={enabledConfig}
+        lists={[sampleList]}
+        tasks={[sampleTask]}
+        onClose={() => {}}
+        onPendingChange={onPendingChange}
+        client={client}
+      />
+    );
+    await waitFor(() => expect(view.getByText("AI 日程排期")).toBeTruthy());
+    expect((view.getByLabelText("选择变更：筹备版本发布") as HTMLInputElement).checked).toBe(false);
+    expect((view.getByLabelText("选择变更：提交发版检查清单") as HTMLInputElement).checked).toBe(true);
+
+    // Discard clears schedule proposal & pending state.
+    fireEvent.click(view.getByRole("button", { name: "放弃" }));
+    await waitFor(() => expect(pendingStates.at(-1)).toBe(false));
+
+    // Now test ReviewTab suggestedProposal survival + checkbox preservation across close/reopen.
+    fireEvent.click(view.getByRole("tab", { name: "周期复盘" }));
+    fireEvent.click(view.getByRole("button", { name: "生成复盘" }));
+    await waitFor(() => expect(view.getByText("复盘后续整理")).toBeTruthy());
+    expect(pendingStates.at(-1)).toBe(true);
+    const reviewSecondBox = view.getByLabelText("选择变更：筹备版本发布") as HTMLInputElement;
+    fireEvent.click(reviewSecondBox);
+    expect(reviewSecondBox.checked).toBe(false);
+
+    view.rerender(
+      <AICopilotModal
+        open={false}
+        layout="docked"
+        config={enabledConfig}
+        lists={[sampleList]}
+        tasks={[sampleTask]}
+        onClose={() => {}}
+        onPendingChange={onPendingChange}
+        client={client}
+      />
+    );
+    view.rerender(
+      <AICopilotModal
+        open={true}
+        layout="docked"
+        config={enabledConfig}
+        lists={[sampleList]}
+        tasks={[sampleTask]}
+        onClose={() => {}}
+        onPendingChange={onPendingChange}
+        client={client}
+      />
+    );
+    await waitFor(() => expect(view.getByText("复盘后续整理")).toBeTruthy());
+    expect((view.getByLabelText("选择变更：筹备版本发布") as HTMLInputElement).checked).toBe(false);
+  });
 });

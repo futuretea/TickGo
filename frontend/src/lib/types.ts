@@ -1,5 +1,7 @@
 import type { Priority, SmartView } from "../generated/mygo";
 
+export type AITab = "capture" | "schedule" | "breakdown" | "review";
+
 export type NavMode =
   | { kind: "tasks"; view: SmartView; listId?: string; tagId?: string }
   | { kind: "calendar" }

@@ -6,7 +6,7 @@
 
 ## 1. 全局标志与数据库路径解析
 
-全局标志必须置于子命令**之前**：
+全局标志（`--db` / `--data-dir` / `--dev` / `--init` / `--tz`）可置于子命令**之前、两级子命令之间或子命令之后**（须位于 `--` 之前；`-v` / `--version` 仅作根级标志）。即使拆分在子命令前后，`--db` / `--data-dir` / `--dev` 仍严格互斥，且保留原有零建库保护与 `--` 透传语义：
 
 | 全局标志 | 说明 |
 |---|---|
@@ -31,22 +31,24 @@
 |---|---|---|
 | `tickgo version [--json]` | 输出版本 | `--json` → `{"version": "..."}` |
 | `tickgo doctor [--json]` | 诊断 DB 路径、SQLite 驱动、统计与 MCP 配置样例 | `--json` |
-| `tickgo context [flags]` | 工作区有界快照（逾期/今日/未排期/日历负载/四象限/近期批次） | `--days <n>`（默认 7）、`--list <id>`、`--max-per-bucket <n>`（默认 30）、`--json` |
+| `tickgo context [flags]` | 工作区有界快照（逾期/今日/未排期/日历负载/四象限/近期批次） | `--days <n>`（默认 7）、`--list <id\|name>`、`--max-per-bucket <n>`（默认 30）、`--json` |
 | `tickgo lists [--json]` | 列出未删除自定义清单及活跃数与收集箱数 | `--json` → `{"inboxCount": n, "lists": [...]}` |
 | `tickgo tags [--json]` | 列出活跃标签及关联任务数 | `--json` → `{"tags": [...]}` |
-| `tickgo tasks list [flags]` | 筛选或全文搜索任务 | `--view today\|next7\|inbox\|all\|completed\|list\|tag`（设了 `--list`/`--tag`/`--query` 默认 `all`，否则 `today`）、`--list`、`--tag`、`--query`、`--include-completed`、`--offset <n>`、`--limit <n>`（默认 50，`0` 不限）、`--json`、`--fields <csv>`（需配 `--json`） |
+| `tickgo tasks list [flags]` | 筛选或全文搜索任务 | `--view today\|next7\|inbox\|all\|completed\|list\|tag`（设了 `--list`/`--tag`/`--query` 默认 `all`，否则 `today`）、`--list <id\|name>`、`--tag`、`--query`、`--include-completed`、`--offset <n>`、`--limit <n>`（默认 50，`0` 不限）、`--json`、`--fields <csv>`（需配 `--json`） |
 | `tickgo tasks view <id> [--json]` | 查看单任务完整备注、排期、时间块、提醒、重复与子任务 | `--json` |
 | `tickgo tasks done <id> [flags]` | 完成或重开任务（生成可撤销批次） | `--reopen`、`--json` |
-| `tickgo tasks update <id> [flags]` | 原子更新任务字段（生成可撤销批次） | `--title`、`--notes`、`--append-notes`、`--priority 0-3`、`--status todo\|wont_do`、`--list`、`--clear-list`、`--due`、`--clear-due`、`--start`、`--duration 15-720`、`--clear-time-block`、`--remind`、`--clear-remind`、`--recurrence`、`--tags <csv>`、`--tag-ids <csv>`、`--clear-tags`、`--json` |
-| `tickgo add [flags] <raw-text \| ->` | 内联语法快录任务（`-` 从 `stdin` 读） | `--list <id>`、`--json` |
+| `tickgo tasks update <id> [flags]` | 原子更新任务字段（生成可撤销批次） | `--title`、`--notes`、`--append-notes`、`--priority 0-3`、`--status todo\|wont_do`、`--list <id\|name>`、`--clear-list`、`--due`、`--clear-due`、`--start`、`--duration 15-720`、`--clear-time-block`、`--remind`、`--clear-remind`、`--recurrence`、`--tags <csv>`、`--tag-ids <csv>`、`--clear-tags`、`--json` |
+| `tickgo add [flags] <raw-text \| ->` | 内联语法快录任务（`-` 从 `stdin` 读） | `--list <id\|name>`、`--json` |
 | `tickgo batch preview` | 事务试算并回滚验证批次 JSON | `--file <path>` 或 `--stdin`、`--json` |
 | `tickgo batch apply` | 原子执行可撤销批次（支持 `--dry-run`） | `--file <path>` 或 `--stdin`、`--dry-run`、`--json` |
 | `tickgo batch history` | 查看近期本地 AI/CLI 批次（滚动保留 50 条） | `--limit <n>`（默认 10）、`--json` |
 | `tickgo batch undo [batch-id]` | 撤销最新或指定批次 | `--force`（覆盖批后修改冲突）、`--json` |
-| `tickgo review [flags]` | 统计完成数、番茄专注与拖延信号 | `--days <n>`（默认 7）、`--list <id>`、`--json` |
+| `tickgo review [flags]` | 统计完成数、番茄专注与拖延信号 | `--days <n>`（默认 7）、`--list <id\|name>`、`--json` |
 | `tickgo export [flags]` | 导出零凭据 JSON 快照（默认 `stdout`） | `--out <path>`、`--force`、`--json`（需配 `--out`） |
 | `tickgo import [flags]` | 非破坏合并导入快照（不删除快照外本地数据） | `--file <path>` 或 `--stdin`、`--overwrite`、`--json` |
 | `tickgo mcp [--read-only]` | 启动 JSON-RPC 2.0 `stdio` MCP Server | `--read-only`（只读开库、仅露 4 只读工具、拦写调用） |
+
+**`--list <id|name>` 解析规则**（适用于 `context`、`tasks list`、`tasks update`、`add`、`review`）：先精确匹配未删除清单 ID（ID 优先于同名清单）；未命中时按大小写不敏感匹配未删除清单名，唯一命中即解析为对应 `listId`；命中多个重名清单时返回退出码 `2` 与 `ambiguous_list_name`（列出全部候选 ID 与名称）；未命中返回退出码 `4` 与 `not_found`。
 
 `tasks list --fields` 允许字段白名单：`id,title,status,priority,quadrant,dueDate,dueAtMs,dueAllDay,dueTz,startAtMs,durationMin,timeBlock,remindAtMs,completedAtMs,createdAtMs,updatedAtMs,recurrenceRule,listId,tagIds,subtaskCount,subtaskDoneCount,notes`。
 
@@ -58,7 +60,7 @@
 |---|---|---|
 | `0` | 成功 | — |
 | `1` | 运行时错误 | `runtime_error` |
-| `2` | 参数/语法/校验/禁止动作错误 | `usage_error`、`unknown_command`、`invalid_db_flags`、`dev_db_exists_hint`、`invalid_view`、`invalid_offset`、`invalid_json`、`input_too_large`、`validation_error`、`forbidden_action`、`invalid_snapshot` |
+| `2` | 参数/语法/校验/禁止动作错误 | `usage_error`、`unknown_command`、`invalid_db_flags`、`dev_db_exists_hint`、`ambiguous_list_name`、`invalid_view`、`invalid_offset`、`invalid_json`、`input_too_large`、`validation_error`、`forbidden_action`、`invalid_snapshot` |
 | `3` | 状态冲突 | `undo_conflict`（附 `batchId` 与 `conflicts[]`）、`already_undone`、`file_exists` |
 | `4` | 资源或数据库不存在 | `db_not_found`、`file_not_found`、`not_found` |
 

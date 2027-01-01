@@ -200,7 +200,7 @@ export function UnscheduledDrawer(props: UnscheduledDrawerProps) {
   return (
     <aside
       aria-label="待排期与已过期任务"
-      className="tg-drawer-responsive-enter flex max-h-72 shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] xl:max-h-none xl:w-72 xl:border-t-0 xl:border-l"
+      className="tg-drawer-responsive-enter flex max-h-72 shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] min-[1160px]:max-h-none min-[1160px]:w-72 min-[1160px]:border-t-0 min-[1160px]:border-l"
     >
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
         <div className="min-w-0">

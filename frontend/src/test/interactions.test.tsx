@@ -534,7 +534,8 @@ describe("Core interactive flows & UX regressions", () => {
 
     // Select 45 min + taskA -> double click startFocus only fires once while busy
     fireEvent.click(view.getByRole("button", { name: "45 分钟" }));
-    fireEvent.change(view.getByLabelText("关联专注任务"), { target: { value: "task-1" } });
+    fireEvent.click(view.getByRole("button", { name: /关联专注任务/ }));
+    fireEvent.click(view.getByRole("option", { name: /完成架构设计/ }));
     const startBtn = view.getByRole("button", { name: "开始专注" }) as HTMLButtonElement;
     fireEvent.click(startBtn);
     fireEvent.click(startBtn);

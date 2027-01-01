@@ -44,8 +44,8 @@ export interface SettingsModalProps {
   copyText?: (text: string) => Promise<void>;
 }
 
-function resolveNextSettingsTabIndex(curIdx: number, key: string): number {
-  const count = SETTINGS_ITEMS.length;
+function resolveNextSettingsTabIndex(curIdx: number, count: number, key: string): number {
+  if (count <= 0) return -1;
   if (key === "ArrowRight" || key === "ArrowDown") return (curIdx + 1) % count;
   if (key === "ArrowLeft" || key === "ArrowUp") return (curIdx - 1 + count) % count;
   if (key === "Home") return 0;
@@ -55,11 +55,13 @@ function resolveNextSettingsTabIndex(curIdx: number, key: string): number {
 
 function SettingsNav({
   baseId,
+  items,
   activeTab,
   busy,
   onSelect,
 }: {
   baseId: string;
+  items: SettingsNavItem[];
   activeTab: SettingsTab;
   busy: boolean;
   onSelect: (tab: SettingsTab) => void;
@@ -67,21 +69,26 @@ function SettingsNav({
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (busy) return;
-    const nextIdx = resolveNextSettingsTabIndex(SETTINGS_ITEMS.findIndex((i) => i.id === activeTab), e.key);
+    const nextIdx = resolveNextSettingsTabIndex(
+      items.findIndex((i) => i.id === activeTab),
+      items.length,
+      e.key
+    );
     if (nextIdx < 0) return;
     e.preventDefault();
-    onSelect(SETTINGS_ITEMS[nextIdx].id);
+    onSelect(items[nextIdx].id);
     tabRefs.current[nextIdx]?.focus();
   };
 
+  const gridCols = items.length === 3 ? "grid-cols-3" : "grid-cols-4";
   return (
     <div
       role="tablist"
       aria-label="设置分类"
       onKeyDown={handleKeyDown}
-      className="grid shrink-0 grid-cols-4 gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-1.5 sm:flex sm:w-48 sm:flex-col sm:border-r sm:border-b-0 sm:p-3"
+      className={`grid shrink-0 ${gridCols} gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-1.5 sm:flex sm:w-48 sm:flex-col sm:border-r sm:border-b-0 sm:p-3`}
     >
-      {SETTINGS_ITEMS.map((item, idx) => {
+      {items.map((item, idx) => {
         const active = activeTab === item.id;
         return (
           <button
@@ -221,16 +228,20 @@ function useSyncSettingsTabOnOpen(
 
 export function SettingsModal(props: SettingsModalProps) {
   const { open, initialTab = "sync", onClose } = props;
-  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const isDesktop = !props.appInfo || (props.appInfo.os !== "ios" && props.appInfo.os !== "android");
+  const visibleItems = isDesktop ? SETTINGS_ITEMS : SETTINGS_ITEMS.filter((item) => item.id !== "agents");
+  const resolvedInitialTab: SettingsTab = !isDesktop && initialTab === "agents" ? "sync" : initialTab;
+  const [tab, setTab] = useState<SettingsTab>(resolvedInitialTab);
   const [busy, setBusy] = useState(false);
-  useSyncSettingsTabOnOpen(open, initialTab, setTab, setBusy);
+  useSyncSettingsTabOnOpen(open, resolvedInitialTab, setTab, setBusy);
   const titleId = useId();
   const baseId = useId();
   const dialogRef = useDialogA11y(open, onClose, undefined, busy);
 
   if (!open) return null;
 
-  const currentMeta = SETTINGS_ITEMS.find((i) => i.id === tab) ?? SETTINGS_ITEMS[0];
+  const activeTab: SettingsTab = !isDesktop && tab === "agents" ? "sync" : tab;
+  const currentMeta = visibleItems.find((i) => i.id === activeTab) ?? visibleItems[0];
 
   return (
     <div
@@ -249,14 +260,14 @@ export function SettingsModal(props: SettingsModalProps) {
       >
         <SettingsModalHeader titleId={titleId} meta={currentMeta} busy={busy} onClose={onClose} />
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-          <SettingsNav baseId={baseId} activeTab={tab} busy={busy} onSelect={setTab} />
+          <SettingsNav baseId={baseId} items={visibleItems} activeTab={activeTab} busy={busy} onSelect={setTab} />
           <div
             role="tabpanel"
-            id={`${baseId}-panel-${tab}`}
-            aria-labelledby={`${baseId}-tab-${tab}`}
+            id={`${baseId}-panel-${activeTab}`}
+            aria-labelledby={`${baseId}-tab-${activeTab}`}
             className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5"
           >
-            <SettingsTabPanel props={props} tab={tab} setBusy={setBusy} />
+            <SettingsTabPanel props={props} tab={activeTab} setBusy={setBusy} />
           </div>
         </div>
       </div>

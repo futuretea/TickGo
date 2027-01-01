@@ -439,7 +439,7 @@ export function WeekTimeGrid(props: WeekTimeGridProps) {
   }, [weekKey, data.startHour, data.earliestBlockTopPx]);
 
   return (
-    <div className="hidden min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] @[640px]:flex">
+    <div className="hidden min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] @[580px]:flex">
       <AllDayHeaderRow {...props} allDayByDate={data.allDayByDate} timedCountByDate={data.timedCountByDate} />
       <div ref={scrollRef} className="flex-1 overflow-y-auto overscroll-contain">
         <div className="grid grid-cols-[54px_repeat(7,minmax(0,1fr))]">

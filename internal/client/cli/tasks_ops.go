@@ -13,7 +13,7 @@ import (
 func cmdVersion(g globalOpts, args []string, env Env) error {
 	fs := newFlagSet("version")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlagsNoArgs(fs, args, g.jsonErr, env.Stdout); err != nil {
+	if err := parseFlagsNoArgs(fs, &g, args, env.Stdout); err != nil {
 		return err
 	}
 	if *asJSON {
@@ -26,7 +26,7 @@ func cmdVersion(g globalOpts, args []string, env Env) error {
 func cmdTags(ctx context.Context, g globalOpts, args []string, env Env) error {
 	fs := newFlagSet("tags")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlagsNoArgs(fs, args, g.jsonErr, env.Stdout); err != nil {
+	if err := parseFlagsNoArgs(fs, &g, args, env.Stdout); err != nil {
 		return err
 	}
 	st, _, err := openReadOnlyDB(ctx, g, env)
@@ -83,7 +83,7 @@ func cmdTasksDone(ctx context.Context, g globalOpts, args []string, env Env) err
 	fs := newFlagSet("tasks done")
 	reopen := fs.Bool("reopen", false, "reopen task back to todo")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlags(fs, args, g.jsonErr, env.Stdout); err != nil {
+	if err := parseFlags(fs, &g, args, env.Stdout); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -149,7 +149,7 @@ func bindTaskUpdateFlags(fs *flag.FlagSet) *taskUpdateFlagValues {
 	fs.StringVar(&v.appendNotes, "append-notes", "", "append text to existing task notes")
 	fs.IntVar(&v.priority, "priority", 0, "task priority (0=none, 1=low, 2=medium, 3=high)")
 	fs.StringVar(&v.status, "status", "", "task status (todo|wont_do; use 'tasks done' to complete)")
-	fs.StringVar(&v.listID, "list", "", "target custom list ID")
+	fs.StringVar(&v.listID, "list", "", "target custom list ID or name")
 	fs.BoolVar(&v.clearList, "clear-list", false, "move task back to Inbox")
 	fs.StringVar(&v.due, "due", "", "due date (YYYY-MM-DD or YYYY-MM-DD HH:MM)")
 	fs.BoolVar(&v.clearDue, "clear-due", false, "clear due date and time block")
@@ -169,7 +169,7 @@ func bindTaskUpdateFlags(fs *flag.FlagSet) *taskUpdateFlagValues {
 func cmdTasksUpdate(ctx context.Context, g globalOpts, args []string, env Env) error {
 	fs := newFlagSet("tasks update")
 	vals := bindTaskUpdateFlags(fs)
-	if err := parseFlags(fs, args, g.jsonErr, env.Stdout); err != nil {
+	if err := parseFlags(fs, &g, args, env.Stdout); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -192,6 +192,14 @@ func cmdTasksUpdate(ctx context.Context, g globalOpts, args []string, env Env) e
 		return err
 	}
 	defer st.Close()
+
+	if !op.ClearList && op.ListID != nil && strings.TrimSpace(*op.ListID) != "" {
+		resolved, err := resolveListID(ctx, st, *op.ListID)
+		if err != nil {
+			return err
+		}
+		op.ListID = &resolved
+	}
 
 	res, err := st.ApplyActionBatch(ctx, store.ActionBatchInput{
 		Source:   "cli",

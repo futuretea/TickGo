@@ -77,6 +77,18 @@ func (s *TaskService) Update(ctx context.Context, id string, in store.TaskUpdate
 	return task, nil
 }
 
+// BatchUpdate applies conditional partial updates to multiple tasks in one atomic transaction.
+func (s *TaskService) BatchUpdate(ctx context.Context, patches []store.BatchTaskPatch) (store.BatchUpdateResult, error) {
+	res, err := s.store.BatchUpdateTasks(ctx, patches)
+	if err != nil {
+		return store.BatchUpdateResult{}, err
+	}
+	if len(res.Updated) > 0 {
+		emitDataChanged("tasks", s.onMutate)
+	}
+	return res, nil
+}
+
 // ToggleComplete marks a task done/todo and spawns the next occurrence when recurring.
 func (s *TaskService) ToggleComplete(ctx context.Context, id, timezone string) (store.ToggleCompleteResult, error) {
 	res, err := s.store.ToggleTaskComplete(ctx, id, timezone)

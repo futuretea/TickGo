@@ -601,4 +601,63 @@ describe("CalendarView interactions, rescheduling, quick-add, and fault invarian
     year2.setFullYear(2);
     expect(toDateKey(year2)).toBe("0002-12-28");
   });
+
+  test("drag rescheduling in CalendarView shifts same-day reminder atomically with toast and preserves cross-day reminder", () => {
+    const onReschedule = mock(async (_id: string, _patch: TaskUpdateInput, _opts?: { successToast?: string }) => true);
+    const sameDayTask = makeTask({
+      id: "task-same",
+      title: "同日提醒任务",
+      startAtMs: new Date(2026, 11, 27, 10, 0, 0, 0).getTime(),
+      durationMin: 60,
+      dueAtMs: new Date(2026, 11, 27, 11, 0, 0, 0).getTime(),
+      dueAllDay: false,
+      remindAtMs: new Date(2026, 11, 27, 9, 45, 0, 0).getTime(),
+    });
+    const crossDayTask = makeTask({
+      id: "task-cross",
+      title: "跨日提醒任务",
+      dueAtMs: localEndMs(2026, 12, 27),
+      dueAllDay: true,
+      remindAtMs: new Date(2026, 11, 26, 9, 0, 0, 0).getTime(),
+    });
+
+    const view = render(
+      <CalendarView
+        tasks={[sameDayTask, crossDayTask]}
+        lists={[workList]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        syncStatus={null}
+        initialDateKey="2026-12-27"
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onToggleIncludeCompleted={() => {}}
+        onRescheduleTask={onReschedule}
+        onQuickAddToDate={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    const targetCell = view.container.querySelector('[data-date-key="2026-12-29"]')!;
+    fireEvent.drop(targetCell, { dataTransfer: { getData: () => "task-same" } });
+    expect(onReschedule).toHaveBeenCalledTimes(1);
+    const sameCall = onReschedule.mock.calls[0];
+    expect(sameCall[0]).toBe("task-same");
+    expect(sameCall[1]).toEqual({
+      startAtMs: new Date(2026, 11, 29, 10, 0, 0, 0).getTime(),
+      durationMin: 60,
+      dueAtMs: new Date(2026, 11, 29, 11, 0, 0, 0).getTime(),
+      dueAllDay: false,
+      remindAtMs: new Date(2026, 11, 29, 9, 45, 0, 0).getTime(),
+    });
+    expect(sameCall[2]?.successToast ?? "").toContain("09:45");
+
+    onReschedule.mockClear();
+    fireEvent.drop(targetCell, { dataTransfer: { getData: () => "task-cross" } });
+    expect(onReschedule).toHaveBeenCalledWith("task-cross", {
+      dueAtMs: localEndMs(2026, 12, 29),
+      dueAllDay: true,
+    });
+  });
 });

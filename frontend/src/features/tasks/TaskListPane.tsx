@@ -1,21 +1,21 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { List, Priority, Status as SyncStatus, Tag, TaskView } from "../../generated/mygo";
-import { CheckCircleIcon, ClockIcon, CloseIcon, MenuIcon, PlusIcon, RepeatIcon } from "../../components/Icons";
+import { CheckCircleIcon, CloseIcon, PlusIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
-import { TaskCheckButton } from "../../components/TaskCheckButton";
-import { formatDueBadge } from "../../lib/date";
-import { formatRecurrenceLabel } from "../../lib/recurrence";
+import { QuickAddPreviewStrip } from "../../components/QuickAddPreviewStrip";
+import { SidebarToggleButton } from "../../components/SidebarToggleButton";
+import { msToDateInput } from "../../lib/date";
 import { preventIMEFormSubmit } from "../../lib/keyboard";
-import { priorityMeta } from "../../lib/taskMeta";
-import { DEFAULT_TIME_BLOCK_MINUTES, formatClockHM, formatTimeRange, hasTimeBlock } from "../../lib/timeBlock";
-import { parseQuickAddPreview } from "../../lib/quickaddPreview";
+import { groupTasksForView, type GroupedTaskView, type TaskGroup } from "../../lib/taskGrouping";
 import type { QuickAddContextDefaults } from "../../lib/types";
 import { buildQuickAddOverrides, QuickAddPickers, type DraftDueMode } from "./QuickAddPickers";
+import { TaskRowList } from "./TaskRow";
 
 interface TaskListPaneProps {
   viewKey?: string;
   title: string;
   subtitle?: string;
+  groupView?: GroupedTaskView | null;
   isTodayView: boolean;
   isCompletedView: boolean;
   searchQuery: string;
@@ -34,7 +34,10 @@ interface TaskListPaneProps {
   onSelectTask: (id: string) => void;
   onToggleComplete: (id: string) => Promise<void>;
   onQuickAddTask: (rawText: string, overrides?: QuickAddContextDefaults) => Promise<boolean>;
+  onPostponeOverdue?: (overdueTasks: TaskView[]) => Promise<boolean>;
   onOpenMobileDrawer: () => void;
+  desktopSidebarCollapsed?: boolean;
+  onExpandDesktopSidebar?: () => void;
   onOpenSync: () => void;
 }
 
@@ -47,6 +50,8 @@ function TaskListHeader({
   includeCompleted,
   syncStatus,
   onOpenMobileDrawer,
+  desktopSidebarCollapsed,
+  onExpandDesktopSidebar,
   onClearSearch,
   onToggleIncludeCompleted,
   onOpenSync,
@@ -59,6 +64,8 @@ function TaskListHeader({
   includeCompleted: boolean;
   syncStatus: SyncStatus | null;
   onOpenMobileDrawer: () => void;
+  desktopSidebarCollapsed?: boolean;
+  onExpandDesktopSidebar?: () => void;
   onClearSearch: () => void;
   onToggleIncludeCompleted: () => void;
   onOpenSync: () => void;
@@ -67,9 +74,11 @@ function TaskListHeader({
     <header className="flex items-center border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:min-h-[70px] md:px-6 md:py-3">
       <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <button type="button" onClick={onOpenMobileDrawer} aria-label="打开侧边栏" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden">
-            <MenuIcon className="h-5 w-5" />
-          </button>
+          <SidebarToggleButton
+            onOpenMobileDrawer={onOpenMobileDrawer}
+            desktopSidebarCollapsed={desktopSidebarCollapsed}
+            onExpandDesktopSidebar={onExpandDesktopSidebar}
+          />
           <div className="min-w-0">
             <div className="flex items-baseline gap-2">
               <h1 className="truncate text-[17px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">{title}</h1>
@@ -104,32 +113,6 @@ function TaskListHeader({
         </div>
       </div>
     </header>
-  );
-}
-
-function QuickAddPreviewStrip({ raw }: { raw: string }) {
-  const parsed = parseQuickAddPreview(raw);
-  const hasAny = parsed.priorityLabel || parsed.dueLabel || parsed.tags.length > 0;
-  if (!hasAny) return null;
-  return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1 text-[11px] text-[var(--text-secondary)]">
-      <span className="text-[var(--text-tertiary)]">识别：</span>
-      {parsed.priorityLabel && (
-        <span className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-primary)]">
-          {parsed.priorityLabel}
-        </span>
-      )}
-      {parsed.dueLabel && (
-        <span className="tg-chip-enter rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">
-          {parsed.dueLabel}
-        </span>
-      )}
-      {parsed.tags.map((t, idx) => (
-        <span key={idx} className="tg-chip-enter rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">
-          #{t}
-        </span>
-      ))}
-    </div>
   );
 }
 
@@ -172,7 +155,7 @@ function InlineQuickAddBar({
   };
 
   return (
-    <form onSubmit={handleCreate} className="px-3 pt-3 pb-2 md:px-6">
+    <form onSubmit={handleCreate} className="hidden px-3 pt-3 pb-2 md:block md:px-6">
       <div className="mx-auto max-w-3xl">
         <div className="flex items-center gap-1.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 py-1 transition-[border-color,background-color,box-shadow] focus-within:border-[var(--accent-focus)] focus-within:bg-[var(--bg-surface)] focus-within:ring-2 focus-within:ring-[var(--accent-soft-hover)]">
           <PlusIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
@@ -200,147 +183,6 @@ function InlineQuickAddBar({
         <QuickAddPreviewStrip raw={draftTitle} />
       </div>
     </form>
-  );
-}
-
-function formatRemindLabel(remindAtMs?: number): string | null {
-  if (!remindAtMs) return null;
-  const d = new Date(remindAtMs);
-  if (Number.isNaN(d.getTime())) return null;
-  return `提醒 ${formatClockHM(d.getHours(), d.getMinutes())}`;
-}
-
-function formatTaskTimeRange(task: TaskView): string | null {
-  if (!hasTimeBlock(task) || !task.startAtMs) return null;
-  return formatTimeRange(task.startAtMs, task.durationMin ?? DEFAULT_TIME_BLOCK_MINUTES);
-}
-
-function TaskScheduleMeta({ task, done }: { task: TaskView; done: boolean }) {
-  const due = formatDueBadge(task.dueAtMs, done);
-  const timeRange = formatTaskTimeRange(task);
-  const remindLabel = done ? null : formatRemindLabel(task.remindAtMs);
-  const recurrenceLabel = formatRecurrenceLabel(task.recurrenceRule);
-  return (
-    <>
-      {due && (
-        <span className={due.overdue ? "font-medium text-[var(--status-danger-text)]" : "text-[var(--text-secondary)]"}>
-          {due.text}
-        </span>
-      )}
-      {timeRange && (
-        <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--accent-text)]">
-          <ClockIcon className="h-3 w-3 shrink-0" />
-          <span>{timeRange}</span>
-        </span>
-      )}
-      {remindLabel && <span className="tabular-nums text-[var(--text-secondary)]">{remindLabel}</span>}
-      {recurrenceLabel && (
-        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-          <RepeatIcon className="h-3 w-3" />
-          <span>{recurrenceLabel}</span>
-        </span>
-      )}
-    </>
-  );
-}
-
-function TaskMetaRow({
-  task,
-  done,
-  list,
-  taskTags,
-}: {
-  task: TaskView;
-  done: boolean;
-  list?: List;
-  taskTags: Tag[];
-}) {
-  const hasSchedule = Boolean(task.dueAtMs || hasTimeBlock(task) || (!done && task.remindAtMs) || task.recurrenceRule);
-  if (!hasSchedule && task.subtaskCount <= 0 && !list && taskTags.length === 0) return null;
-  return (
-    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-      <TaskScheduleMeta task={task} done={done} />
-      {task.subtaskCount > 0 && (
-        <span className="tabular-nums text-[var(--text-secondary)]">
-          {task.subtaskDoneCount}/{task.subtaskCount} 子任务
-        </span>
-      )}
-      {list && (
-        <span className="inline-flex max-w-[140px] items-center gap-1.5 text-[var(--text-secondary)]">
-          <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: list.color || "#1f5fe0" }} />
-          <span className="truncate">{list.name}</span>
-        </span>
-      )}
-      {taskTags.map((tag) => (
-        <span key={tag.id} className="max-w-[120px] truncate rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-          #{tag.name}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-function TaskRow({
-  task,
-  selected,
-  optimisticDone,
-  list,
-  taskTags,
-  onSelect,
-  onToggleComplete,
-}: {
-  task: TaskView;
-  selected: boolean;
-  optimisticDone: boolean;
-  list?: List;
-  taskTags: Tag[];
-  onSelect: () => void;
-  onToggleComplete: () => void;
-}) {
-  const done = task.status === "done" || optimisticDone;
-  const wontDo = !done && task.status === "wont_do";
-  const pMeta = priorityMeta(task.priority);
-
-  return (
-    <li
-      style={{ contentVisibility: "auto", containIntrinsicSize: "58px" }}
-      className={`flex items-start gap-1 rounded-xl border px-1.5 py-1 transition-[background-color,border-color] duration-[var(--duration-fast)] ease-[var(--ease-standard)] ${
-        selected
-          ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-          : "border-transparent hover:bg-[var(--bg-hover)]"
-      }`}
-    >
-      <TaskCheckButton
-        itemId={task.id}
-        done={done}
-        ariaLabel={done ? `标记「${task.title}」为未完成` : `完成任务「${task.title}」`}
-        borderClass={pMeta.border}
-        onToggle={onToggleComplete}
-      />
-
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-current={selected ? "true" : undefined}
-        className="min-h-10 min-w-0 flex-1 rounded-lg px-1.5 py-1.5 text-left transition-colors duration-[var(--duration-fast)]"
-      >
-        <div className="flex min-w-0 flex-wrap items-baseline gap-1.5">
-          <span
-            className={`min-w-0 max-w-full text-sm leading-snug break-words transition-colors duration-[var(--duration-fast)] ${
-              done || wontDo ? "text-[var(--text-tertiary)] line-through" : "font-medium text-[var(--text-primary)]"
-            }`}
-          >
-            {task.title}
-          </span>
-          {wontDo && (
-            <span className="shrink-0 rounded-md bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-              不做了
-            </span>
-          )}
-        </div>
-        <TaskMetaRow task={task} done={done || wontDo} list={list} taskTags={taskTags} />
-      </button>
-    </li>
   );
 }
 
@@ -393,17 +235,170 @@ function EmptyTasksState({
       <CheckCircleIcon className="h-8 w-8 text-[var(--text-tertiary)]/55" />
       <p className="text-sm font-medium text-[var(--text-primary)]">这里还没有任务</p>
       <p className="text-xs text-[var(--text-secondary)]">
-        在上方输入框直接录入（支持 <span translate="no" className="font-medium text-[var(--text-primary)]">!高 #标签 明天</span>）按回车创建
+        <span className="hidden md:inline">
+          在上方输入框直接录入（支持 <span translate="no" className="font-medium text-[var(--text-primary)]">!高 #标签 明天</span>）按回车创建
+        </span>
+        <span className="md:hidden">
+          点击右下角「+」快速录入（支持 <span translate="no" className="font-medium text-[var(--text-primary)]">!高 #标签 明天</span>）
+        </span>
       </p>
     </div>
   );
 }
 
+function GroupedTaskSections({
+  groups,
+  showPostpone,
+  postponing,
+  listMap,
+  tagMap,
+  selectedTaskId,
+  completingIds,
+  onSelectTask,
+  onToggleComplete,
+  onPostponeOverdue,
+}: {
+  groups: TaskGroup[];
+  showPostpone: boolean;
+  postponing: boolean;
+  listMap: Map<string, List>;
+  tagMap: Map<string, Tag>;
+  selectedTaskId: string | null;
+  completingIds?: ReadonlySet<string>;
+  onSelectTask: (id: string) => void;
+  onToggleComplete: (id: string) => Promise<void>;
+  onPostponeOverdue?: (overdueTasks: TaskView[]) => void;
+}) {
+  return (
+    <div className="space-y-4">
+      {groups.map((group) => (
+        <section key={group.key} aria-label={group.label} className="space-y-1">
+          <div className="flex items-center justify-between gap-2 px-2 pt-1.5">
+            <div className="flex items-center gap-1.5">
+              <h2
+                className={`text-xs font-semibold ${
+                  group.kind === "overdue"
+                    ? "text-[var(--status-danger-text)]"
+                    : group.kind === "completed"
+                      ? "text-[var(--text-tertiary)]"
+                      : "text-[var(--text-secondary)]"
+                }`}
+              >
+                {group.label}
+              </h2>
+              <span className="text-[11px] font-medium tabular-nums text-[var(--text-tertiary)]">
+                {group.tasks.length}
+              </span>
+            </div>
+            {group.kind === "overdue" && showPostpone && onPostponeOverdue && (
+              <button
+                type="button"
+                disabled={postponing}
+                onClick={() => onPostponeOverdue(group.tasks)}
+                className="tg-btn-secondary min-h-10 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--accent-text)] disabled:opacity-50 md:min-h-8"
+              >
+                {postponing ? "顺延中…" : "全部顺延到今天"}
+              </button>
+            )}
+          </div>
+          <TaskRowList
+            tasks={group.tasks}
+            listMap={listMap}
+            tagMap={tagMap}
+            selectedTaskId={selectedTaskId}
+            completingIds={completingIds}
+            onSelectTask={onSelectTask}
+            onToggleComplete={onToggleComplete}
+          />
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function TaskListBody({
+  props,
+  isSearching,
+  activeGroupView,
+  postponing,
+  listMap,
+  tagMap,
+  onPostpone,
+}: {
+  props: TaskListPaneProps;
+  isSearching: boolean;
+  activeGroupView: GroupedTaskView | null;
+  postponing: boolean;
+  listMap: Map<string, List>;
+  tagMap: Map<string, Tag>;
+  onPostpone: (overdueTasks: TaskView[]) => void;
+}) {
+  if (props.loading && props.tasks.length === 0) {
+    return (
+      <div role="status" aria-live="polite" className="py-16 text-center text-sm text-[var(--text-secondary)]">
+        {isSearching ? "正在搜索…" : "正在加载任务…"}
+      </div>
+    );
+  }
+  if (props.tasks.length === 0) {
+    return (
+      <EmptyTasksState
+        isSearching={isSearching}
+        searchQuery={props.searchQuery}
+        isCompletedView={props.isCompletedView}
+        includeCompleted={props.includeCompleted}
+        onClearSearch={props.onClearSearch}
+        onIncludeCompleted={props.showCompletedToggle ? props.onToggleIncludeCompleted : undefined}
+      />
+    );
+  }
+  if (activeGroupView) {
+    const groups = groupTasksForView(activeGroupView, props.tasks, msToDateInput(Date.now()));
+    return (
+      <GroupedTaskSections
+        groups={groups}
+        showPostpone={activeGroupView === "today" && Boolean(props.onPostponeOverdue)}
+        postponing={postponing}
+        listMap={listMap}
+        tagMap={tagMap}
+        selectedTaskId={props.selectedTaskId}
+        completingIds={props.completingIds}
+        onSelectTask={props.onSelectTask}
+        onToggleComplete={props.onToggleComplete}
+        onPostponeOverdue={onPostpone}
+      />
+    );
+  }
+  return (
+    <TaskRowList
+      tasks={props.tasks}
+      listMap={listMap}
+      tagMap={tagMap}
+      selectedTaskId={props.selectedTaskId}
+      completingIds={props.completingIds}
+      onSelectTask={props.onSelectTask}
+      onToggleComplete={props.onToggleComplete}
+    />
+  );
+}
+
 export function TaskListPane(props: TaskListPaneProps) {
+  const [postponing, setPostponing] = useState(false);
   const listMap = new Map(props.lists.map((l) => [l.id, l]));
   const tagMap = new Map(props.tags.map((t) => [t.id, t]));
   const isSearching = props.searchQuery.trim().length > 0;
   const showQuickAdd = props.showInlineQuickAdd ?? (!isSearching && props.showCompletedToggle);
+  const activeGroupView = !isSearching && (props.groupView === "today" || props.groupView === "next7") ? props.groupView : null;
+
+  const handlePostpone = async (overdueTasks: TaskView[]) => {
+    if (!props.onPostponeOverdue || postponing) return;
+    setPostponing(true);
+    try {
+      await props.onPostponeOverdue(overdueTasks);
+    } finally {
+      setPostponing(false);
+    }
+  };
 
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-surface)]">
@@ -416,11 +411,12 @@ export function TaskListPane(props: TaskListPaneProps) {
         includeCompleted={props.includeCompleted}
         syncStatus={props.syncStatus}
         onOpenMobileDrawer={props.onOpenMobileDrawer}
+        desktopSidebarCollapsed={props.desktopSidebarCollapsed}
+        onExpandDesktopSidebar={props.onExpandDesktopSidebar}
         onClearSearch={props.onClearSearch}
         onToggleIncludeCompleted={props.onToggleIncludeCompleted}
         onOpenSync={props.onOpenSync}
       />
-
       {showQuickAdd && (
         <InlineQuickAddBar
           viewKey={props.viewKey}
@@ -429,38 +425,17 @@ export function TaskListPane(props: TaskListPaneProps) {
           onQuickAddTask={props.onQuickAddTask}
         />
       )}
-
       <div className="flex-1 overflow-y-auto px-2 py-1.5 pb-24 md:px-6 md:pb-6">
         <div className="mx-auto max-w-3xl">
-          {props.loading && props.tasks.length === 0 ? (
-            <div role="status" aria-live="polite" className="py-16 text-center text-sm text-[var(--text-secondary)]">
-              {isSearching ? "正在搜索…" : "正在加载任务…"}
-            </div>
-          ) : props.tasks.length === 0 ? (
-            <EmptyTasksState
-              isSearching={isSearching}
-              searchQuery={props.searchQuery}
-              isCompletedView={props.isCompletedView}
-              includeCompleted={props.includeCompleted}
-              onClearSearch={props.onClearSearch}
-              onIncludeCompleted={props.showCompletedToggle ? props.onToggleIncludeCompleted : undefined}
-            />
-          ) : (
-            <ul className="divide-y divide-[var(--border-subtle)]">
-              {props.tasks.map((task) => (
-                <TaskRow
-                  key={task.id}
-                  task={task}
-                  selected={task.id === props.selectedTaskId}
-                  optimisticDone={Boolean(props.completingIds?.has(task.id))}
-                  list={task.listId ? listMap.get(task.listId) : undefined}
-                  taskTags={(task.tagIds ?? []).map((id) => tagMap.get(id)).filter((t): t is Tag => Boolean(t))}
-                  onSelect={() => props.onSelectTask(task.id)}
-                  onToggleComplete={() => void props.onToggleComplete(task.id)}
-                />
-              ))}
-            </ul>
-          )}
+          <TaskListBody
+            props={props}
+            isSearching={isSearching}
+            activeGroupView={activeGroupView}
+            postponing={postponing}
+            listMap={listMap}
+            tagMap={tagMap}
+            onPostpone={(items) => void handlePostpone(items)}
+          />
         </div>
       </div>
     </section>

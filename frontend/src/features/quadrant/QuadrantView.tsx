@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { List, Priority, Status as SyncStatus, TaskView } from "../../generated/mygo";
-import { MenuIcon } from "../../components/Icons";
 import { MobileSyncButton } from "../../components/MobileSyncButton";
+import { SidebarToggleButton } from "../../components/SidebarToggleButton";
 import { QuadrantCard, type QuadrantMeta } from "./QuadrantCard";
 
 const QUADRANTS: QuadrantMeta[] = [
@@ -54,6 +54,8 @@ interface QuadrantViewProps {
   onMovePriority: (taskId: string, priority: Priority) => Promise<boolean>;
   onQuickAddToQuadrant: (priority: Priority, rawText: string, listId?: string) => Promise<boolean>;
   onOpenMobileDrawer: () => void;
+  desktopSidebarCollapsed?: boolean;
+  onExpandDesktopSidebar?: () => void;
   onOpenSync: () => void;
 }
 
@@ -72,6 +74,8 @@ function QuadrantHeader({
   syncStatus,
   onFilterChange,
   onOpenMobileDrawer,
+  desktopSidebarCollapsed,
+  onExpandDesktopSidebar,
   onOpenSync,
 }: {
   lists: List[];
@@ -79,14 +83,18 @@ function QuadrantHeader({
   syncStatus: SyncStatus | null;
   onFilterChange: (v: string) => void;
   onOpenMobileDrawer: () => void;
+  desktopSidebarCollapsed?: boolean;
+  onExpandDesktopSidebar?: () => void;
   onOpenSync: () => void;
 }) {
   return (
     <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 md:min-h-[70px] md:px-6 md:py-3">
       <div className="flex min-w-0 items-center gap-2">
-        <button type="button" onClick={onOpenMobileDrawer} aria-label="打开侧边栏" className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden">
-          <MenuIcon className="h-5 w-5" />
-        </button>
+        <SidebarToggleButton
+          onOpenMobileDrawer={onOpenMobileDrawer}
+          desktopSidebarCollapsed={desktopSidebarCollapsed}
+          onExpandDesktopSidebar={onExpandDesktopSidebar}
+        />
         <div className="min-w-0">
           <h1 className="truncate text-[17px] font-semibold tracking-tight text-[var(--text-primary)] text-balance">四象限</h1>
           <p className="truncate text-xs text-[var(--text-secondary)]">
@@ -134,7 +142,16 @@ export function QuadrantView(props: QuadrantViewProps) {
 
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
-      <QuadrantHeader lists={props.lists} listFilter={effectiveFilter} syncStatus={props.syncStatus} onFilterChange={setListFilter} onOpenMobileDrawer={props.onOpenMobileDrawer} onOpenSync={props.onOpenSync} />
+      <QuadrantHeader
+        lists={props.lists}
+        listFilter={effectiveFilter}
+        syncStatus={props.syncStatus}
+        onFilterChange={setListFilter}
+        onOpenMobileDrawer={props.onOpenMobileDrawer}
+        desktopSidebarCollapsed={props.desktopSidebarCollapsed}
+        onExpandDesktopSidebar={props.onExpandDesktopSidebar}
+        onOpenSync={props.onOpenSync}
+      />
 
       <div className="@container flex-1 overflow-y-auto p-3 pb-6 md:p-5">
         <div className="grid grid-cols-1 gap-3.5 @[640px]:grid-cols-2">

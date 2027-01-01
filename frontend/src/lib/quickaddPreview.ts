@@ -1,4 +1,57 @@
 import type { Priority } from "../generated/mygo";
+import { endOfDayMs } from "./date";
+import type { QuickAddContextDefaults } from "./types";
+
+export type DraftDueMode = "default" | "today" | "tomorrow" | "nextWeek" | "none";
+
+export const PRIORITY_DOT: Record<Priority, string> = {
+  3: "bg-rose-500",
+  2: "bg-amber-500",
+  1: "bg-sky-500",
+  0: "bg-[var(--text-tertiary)]",
+};
+
+export const DUE_OPTIONS: Array<{ mode: Exclude<DraftDueMode, "default">; label: string; hint?: string }> = [
+  { mode: "today", label: "今天" },
+  { mode: "tomorrow", label: "明天" },
+  { mode: "nextWeek", label: "下周", hint: "7 天后" },
+  { mode: "none", label: "不设日期" },
+];
+
+export function buildQuickAddOverrides(
+  priority: Priority,
+  dueMode: DraftDueMode,
+  defaultListId?: string
+): QuickAddContextDefaults {
+  const overrides: QuickAddContextDefaults = { defaultPriority: priority };
+  if (defaultListId !== undefined) {
+    overrides.defaultListId = defaultListId || undefined;
+  }
+  if (dueMode === "today") return { ...overrides, defaultDueAtMs: endOfDayMs(0), defaultDueAllDay: true };
+  if (dueMode === "tomorrow") return { ...overrides, defaultDueAtMs: endOfDayMs(1), defaultDueAllDay: true };
+  if (dueMode === "nextWeek") return { ...overrides, defaultDueAtMs: endOfDayMs(7), defaultDueAllDay: true };
+  if (dueMode === "none") return { ...overrides, defaultDueAtMs: undefined, defaultDueAllDay: false };
+  return overrides;
+}
+
+export function resolveEffectiveDueMode(
+  dueMode: DraftDueMode,
+  isTodayView: boolean
+): Exclude<DraftDueMode, "default"> {
+  if (dueMode !== "default") return dueMode;
+  return isTodayView ? "today" : "none";
+}
+
+export function resolveDueChip(
+  dueMode: DraftDueMode,
+  isTodayView: boolean
+): { label: string; active: boolean } {
+  const effective = resolveEffectiveDueMode(dueMode, isTodayView);
+  if (effective === "today") return { label: "今天", active: true };
+  if (effective === "tomorrow") return { label: "明天", active: true };
+  if (effective === "nextWeek") return { label: "下周", active: true };
+  return { label: "日期", active: false };
+}
 
 export interface QuickAddPreview {
   priority?: Priority;

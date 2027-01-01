@@ -28,6 +28,7 @@ function ReviewBulletSection({ title, items }: { title: string; items: string[] 
 export interface ReviewTabProps {
   days: number;
   report: AIReviewReport | null;
+  suggestedSelected?: ReadonlySet<number>;
   generating: boolean;
   busy: boolean;
   applying: boolean;
@@ -35,18 +36,23 @@ export interface ReviewTabProps {
   onDaysChange: (days: number) => void;
   onGenerate: () => void;
   onCancel: () => void;
+  onSuggestedSelectedChange?: (next: Set<number>) => void;
   onApplySuggested: (proposal: AIProposal, filteredPlan?: ActionBatchInput) => void;
   onDiscardSuggested: () => void;
 }
 
 function ReviewReportCard({
   report,
+  suggestedSelected,
   applying,
+  onSuggestedSelectedChange,
   onApplySuggested,
   onDiscardSuggested,
 }: {
   report: AIReviewReport;
+  suggestedSelected?: ReadonlySet<number>;
   applying: boolean;
+  onSuggestedSelectedChange?: (next: Set<number>) => void;
   onApplySuggested: (proposal: AIProposal, filteredPlan?: ActionBatchInput) => void;
   onDiscardSuggested: () => void;
 }) {
@@ -83,6 +89,8 @@ function ReviewReportCard({
         <AIProposalPreview
           proposal={report.suggestedProposal}
           applying={applying}
+          selectedIndices={suggestedSelected}
+          onSelectedChange={onSuggestedSelectedChange}
           onApply={(filteredPlan) => onApplySuggested(report.suggestedProposal!, filteredPlan)}
           onDiscard={onDiscardSuggested}
         />
@@ -129,7 +137,9 @@ export function ReviewTab(props: ReviewTabProps) {
       {props.report && !props.generating && (
         <ReviewReportCard
           report={props.report}
+          suggestedSelected={props.suggestedSelected}
           applying={props.applying || props.busy}
+          onSuggestedSelectedChange={props.onSuggestedSelectedChange}
           onApplySuggested={props.onApplySuggested}
           onDiscardSuggested={props.onDiscardSuggested}
         />

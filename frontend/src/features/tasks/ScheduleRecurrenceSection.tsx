@@ -18,6 +18,12 @@ import {
   type RecurrenceRuleObj,
 } from "../../lib/recurrence";
 import {
+  applySameDayReminderShift,
+  buildReminderQuickPresets,
+  computeReminderSyncState,
+  formatReminderShiftToast,
+} from "../../lib/schedulePatch";
+import {
   buildTimeBlockPatch,
   DEFAULT_TIME_BLOCK_MINUTES,
   formatDurationLabel,
@@ -26,9 +32,25 @@ import {
   TIME_BLOCK_DURATION_OPTIONS,
 } from "../../lib/timeBlock";
 
+type UpdateTaskFn = (id: string, patch: TaskUpdateInput, opts?: { successToast?: string }) => Promise<boolean>;
+
 interface ScheduleRecurrenceSectionProps {
   detail: TaskDetail;
-  onUpdateTask: (id: string, patch: TaskUpdateInput) => Promise<boolean>;
+  onUpdateTask: UpdateTaskFn;
+}
+
+function submitWithSameDayReminder(
+  detail: TaskDetail,
+  basePatch: TaskUpdateInput,
+  onUpdateTask: UpdateTaskFn
+): Promise<boolean> {
+  const shifted = applySameDayReminderShift(detail, basePatch);
+  if (shifted.reminderShiftedToMs) {
+    return onUpdateTask(detail.id, shifted.patch, {
+      successToast: formatReminderShiftToast(shifted.reminderShiftedToMs),
+    });
+  }
+  return onUpdateTask(detail.id, shifted.patch);
 }
 
 const QUICK_DATES = [
@@ -98,14 +120,14 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
     onCommit: (raw) => {
       if (!raw) return onUpdateTask(detail.id, { clearDue: true });
       const patch = buildDueDateChangePatch(detail, raw);
-      return patch ? onUpdateTask(detail.id, patch) : false;
+      return patch ? submitWithSameDayReminder(detail, patch, onUpdateTask) : false;
     },
   });
 
   const handlePickOffset = (offset: number) => {
     dueInput.reset();
     const patch = buildDueDateChangePatch(detail, msToDateInput(endOfDayMs(offset)));
-    if (patch) void onUpdateTask(detail.id, patch);
+    if (patch) void submitWithSameDayReminder(detail, patch, onUpdateTask);
   };
 
   return (
@@ -152,8 +174,69 @@ function DueDateField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) 
   );
 }
 
+function ReminderPresetChips({
+  presets,
+  onPick,
+}: {
+  presets: ReturnType<typeof buildReminderQuickPresets>;
+  onPick: (ms: number) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {presets.map((preset) => (
+        <button
+          key={preset.id}
+          type="button"
+          onClick={() => onPick(preset.remindAtMs)}
+          className="tg-btn-secondary min-h-10 rounded-lg px-2.5 py-1 text-[11px] font-medium lg:min-h-7 lg:px-2"
+        >
+          {preset.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ReminderSyncNotice({
+  syncState,
+  onSync,
+}: {
+  syncState: ReturnType<typeof computeReminderSyncState>;
+  onSync: (ms: number) => void;
+}) {
+  if (syncState.status === "out_of_sync") {
+    return (
+      <div
+        role="status"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-[var(--status-warning-soft)] px-2.5 py-1.5 text-[11px] text-[var(--status-warning-text)]"
+      >
+        <span>{syncState.isExpired ? "提醒日期与当前排期不一致（该提醒时间已过）" : "提醒日期与当前排期不一致"}</span>
+        {syncState.suggestedMs && syncState.suggestedLabel && (
+          <button
+            type="button"
+            onClick={() => onSync(syncState.suggestedMs!)}
+            className="min-h-10 rounded-md bg-[var(--bg-surface)] px-2.5 py-0.5 font-medium text-[var(--accent-text)] shadow-[var(--shadow-control)] hover:bg-[var(--bg-hover)] lg:min-h-8 lg:px-2"
+          >
+            同步至 {syncState.suggestedLabel}
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (syncState.status === "expired") {
+    return <p className="text-[11px] text-[var(--status-warning-text)]">该提醒时间已过，可点击上方预设重新设定。</p>;
+  }
+  return (
+    <p className="text-[11px] text-[var(--text-tertiary)]">
+      应用运行时按本机时间触发系统通知，独立于日历时间块。
+    </p>
+  );
+}
+
 function RemindField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
   const remindId = useId();
+  const presets = buildReminderQuickPresets(detail);
+  const syncState = computeReminderSyncState(detail);
   const remindInput = useBufferedTemporalInput({
     committedValue: msToDateTimeLocal(detail.remindAtMs),
     syncKey: `${detail.id}:${detail.remindAtMs ?? ""}`,
@@ -164,6 +247,11 @@ function RemindField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
       return ms !== undefined ? onUpdateTask(detail.id, { remindAtMs: ms }) : false;
     },
   });
+
+  const applyReminderMs = (ms: number) => {
+    remindInput.reset();
+    void onUpdateTask(detail.id, { remindAtMs: ms });
+  };
 
   return (
     <div className="space-y-1.5">
@@ -184,6 +272,7 @@ function RemindField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
           </button>
         )}
       </div>
+      <ReminderPresetChips presets={presets} onPick={applyReminderMs} />
       <input
         id={remindId}
         type="datetime-local"
@@ -195,9 +284,7 @@ function RemindField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
         onBlur={remindInput.onBlur}
         className="tg-input min-h-10 w-full rounded-lg px-2.5 py-1.5 text-xs tabular-nums lg:min-h-9"
       />
-      <p className="text-[11px] text-[var(--text-tertiary)]">
-        应用运行时按本机时间触发系统通知，独立于日历时间块。
-      </p>
+      <ReminderSyncNotice syncState={syncState} onSync={applyReminderMs} />
     </div>
   );
 }
@@ -312,18 +399,18 @@ function buildClearTimeBlockPatch(dateKey: string): TaskUpdateInput {
 }
 
 function commitTimeBlockChange(
-  detailId: string,
+  detail: TaskDetail,
   activeBlock: boolean,
   dateKey: string,
   durationMin: number,
   raw: string,
-  onUpdateTask: ScheduleRecurrenceSectionProps["onUpdateTask"]
+  onUpdateTask: UpdateTaskFn
 ): Promise<boolean> | boolean {
   if (!raw) {
-    return activeBlock ? onUpdateTask(detailId, buildClearTimeBlockPatch(dateKey)) : true;
+    return activeBlock ? onUpdateTask(detail.id, buildClearTimeBlockPatch(dateKey)) : true;
   }
   const patch = buildDetailTimeBlockPatch(dateKey, raw, durationMin);
-  return patch ? onUpdateTask(detailId, patch) : false;
+  return patch ? submitWithSameDayReminder(detail, patch, onUpdateTask) : false;
 }
 
 function TimeBlockField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
@@ -338,7 +425,7 @@ function TimeBlockField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps
     committedValue: timeValue,
     syncKey: `${detail.id}:${activeBlock ? (detail.startAtMs ?? "") : ""}`,
     isValid: (raw) => buildDetailTimeBlockPatch(dateKey, raw, currentDur) !== null,
-    onCommit: (raw) => commitTimeBlockChange(detail.id, activeBlock, dateKey, currentDur, raw, onUpdateTask),
+    onCommit: (raw) => commitTimeBlockChange(detail, activeBlock, dateKey, currentDur, raw, onUpdateTask),
   });
 
   const handleDurationChange = (raw: string) => {
@@ -403,13 +490,65 @@ function TimeBlockField({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps
   );
 }
 
+type DisclosureField = "timeBlock" | "remind" | "recurrence";
+
+const DISCLOSURE_TRIGGERS: Array<{ key: DisclosureField; label: string }> = [
+  { key: "timeBlock", label: "+ 时间块" },
+  { key: "remind", label: "+ 提醒" },
+  { key: "recurrence", label: "+ 重复" },
+];
+
+function CollapsedScheduleTriggers({
+  visible,
+  onOpen,
+}: {
+  visible: Record<DisclosureField, boolean>;
+  onOpen: (field: DisclosureField) => void;
+}) {
+  const collapsed = DISCLOSURE_TRIGGERS.filter((item) => !visible[item.key]);
+  if (collapsed.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+      {collapsed.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          onClick={() => onOpen(item.key)}
+          className="tg-btn-secondary min-h-10 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] lg:min-h-7"
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function ScheduleRecurrenceSection({ detail, onUpdateTask }: ScheduleRecurrenceSectionProps) {
+  const [expanded, setExpanded] = useState<{ taskId: string; fields: Record<DisclosureField, boolean> }>({
+    taskId: detail.id,
+    fields: { timeBlock: false, remind: false, recurrence: false },
+  });
+  const activeExpanded = expanded.taskId === detail.id ? expanded.fields : null;
+  const visible: Record<DisclosureField, boolean> = {
+    timeBlock: hasTimeBlock(detail) || Boolean(activeExpanded?.timeBlock),
+    remind: Boolean(detail.remindAtMs) || Boolean(activeExpanded?.remind),
+    recurrence: Boolean(detail.recurrenceRule) || Boolean(activeExpanded?.recurrence),
+  };
+
+  const openField = (field: DisclosureField) => {
+    setExpanded((prev) => {
+      const base = prev.taskId === detail.id ? prev.fields : { timeBlock: false, remind: false, recurrence: false };
+      return { taskId: detail.id, fields: { ...base, [field]: true } };
+    });
+  };
+
   return (
     <div className="space-y-2.5">
       <DueDateField detail={detail} onUpdateTask={onUpdateTask} />
-      <TimeBlockField detail={detail} onUpdateTask={onUpdateTask} />
-      <RemindField detail={detail} onUpdateTask={onUpdateTask} />
-      <RecurrenceField detail={detail} onUpdateTask={onUpdateTask} />
+      <CollapsedScheduleTriggers visible={visible} onOpen={openField} />
+      {visible.timeBlock && <TimeBlockField detail={detail} onUpdateTask={onUpdateTask} />}
+      {visible.remind && <RemindField detail={detail} onUpdateTask={onUpdateTask} />}
+      {visible.recurrence && <RecurrenceField detail={detail} onUpdateTask={onUpdateTask} />}
     </div>
   );
 }

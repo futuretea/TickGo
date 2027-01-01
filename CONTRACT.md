@@ -143,7 +143,7 @@ graph TB
   - 单 SQLite 事务内按父先于子顺序非破坏合并（不删除无关本地记录、复用 `domain.ValidateTagName` 重映射同规范名标签防 UNIQUE 冲突），全部写入行经 `enqueueOutboxTx` 进入同步队列。
   - **禁止**：将 `sync_meta`、token、AI API Key 或 `ai_action_batches` 写入导出快照；未校验直接落库或让超限记录毒化 `sync_outbox`；在导入时删除快照外本地数据或绕过 `enqueueOutboxTx`。
 
-- **客户端本地写、时间块与全量快照裁剪**（`internal/client/store/sync.go`：`enqueueOutboxTx`；各实体写入事务 `s.db.TransactionFunc`：`lists.go`/`tasks.go`/`tasks_undo.go`/`tags.go`/`subtasks.go`/`focus.go`/`quickadd.go`/`portability_import.go`；`internal/client/store/sync_apply.go`：`pruneMissingSnapshotRowsTx`、`applyRemoteTagTx`）
+- **客户端本地写、时间块与全量快照裁剪**（`internal/client/store/sync.go`：`enqueueOutboxTx`；各实体写入事务 `s.db.TransactionFunc`：`lists.go`/`tasks.go`/`tasks_batch.go`/`tasks_undo.go`/`tags.go`/`subtasks.go`/`focus.go`/`quickadd.go`/`portability_import.go`；`internal/client/store/sync_apply.go`：`pruneMissingSnapshotRowsTx`、`applyRemoteTagTx`）
   - 本地变更与 `tasks_fts`、`sync_outbox` 在同一 SQLite 事务内原子提交；重复任务单步撤销（`Store.UndoTaskComplete` / `TaskService.UndoComplete`）在单事务内以单调递增 `updated_at_ms` 恢复原任务（仅允许 `todo`/`wont_do`），`spawnNextOccurrenceTx` 将派生任务及其克隆 `subtasks`/`task_tags` 统一打上派生时间戳与本机 `deviceID`，撤销时仅当派生周期任务仍为 `todo`、`updated_at_ms` 严格匹配、其 `subtasks` 与 `task_tags` 均无任何新增/编辑/勾选/删除或异机变更、且无活跃关联 `focus_sessions` 时才经 `softDeleteTaskCascadeTx` 级联软删并入 `sync_outbox`，否则保留派生任务不静默覆盖。
   - `Task` 可选时间块（`StartAtMs`/`DurationMin`，v4 迁移，经 `domain.ValidateTimeBlock` 校验 15–720 分钟并与 `DueAtMs`/`DueAllDay` 保持一致）向后兼容旧客户端与服务端透明 JSON 同步；`OpenReadOnly` 探测列存在性对未迁移旧库零写兼容。
   - 远端标签写入统一走 `domain.ValidateTagName`（畸形名称安全降级至 `item.ID` 不阻塞拉取）并分配无冲突 `normalized_name`，槽位释放后按 `id ASC` 确定性本地自愈（不改 `updated_at_ms`、不入 `sync_outbox`）。

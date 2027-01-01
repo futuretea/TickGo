@@ -1,22 +1,13 @@
-import { useMemo, type KeyboardEvent, type RefObject } from "react";
+import type { RefObject } from "react";
 import type { Priority, TaskView } from "../../generated/mygo";
-import { SearchIcon } from "../../components/Icons";
-import { isIMEComposing } from "../../lib/keyboard";
-import { truncateLabel } from "./aiDisplay";
+import { SearchableTaskPicker, type SearchableTaskOption } from "../../components/SearchableTaskPicker";
 
-export interface BreakdownChoice {
+export interface BreakdownChoice extends SearchableTaskOption {
   id: string;
   title: string;
   priority?: Priority;
   subtaskCount?: number;
 }
-
-const PRIORITY_DOT: Record<Priority, string> = {
-  3: "bg-rose-500",
-  2: "bg-amber-500",
-  1: "bg-sky-500",
-  0: "bg-[var(--text-tertiary)]",
-};
 
 export function resolveBreakdownChoices(
   tasks: TaskView[],
@@ -94,111 +85,6 @@ function LockedBreakdownCard({
   );
 }
 
-function BreakdownChoiceList({
-  items,
-  selectedId,
-  busy,
-  onSelect,
-}: {
-  items: BreakdownChoice[];
-  selectedId?: string;
-  busy: boolean;
-  onSelect: (id: string) => void;
-}) {
-  if (items.length === 0) {
-    return <p className="px-1 py-2 text-center text-xs text-[var(--text-tertiary)]">没有匹配的未完成任务</p>;
-  }
-  return (
-    <div role="listbox" aria-label="可选拆解任务" className="max-h-40 space-y-1 overflow-y-auto">
-      {items.map((item) => {
-        const active = selectedId === item.id;
-        const dotCls = PRIORITY_DOT[item.priority ?? 0] ?? PRIORITY_DOT[0];
-        return (
-          <button
-            key={item.id}
-            type="button"
-            role="option"
-            aria-selected={active}
-            disabled={busy}
-            onClick={() => onSelect(item.id)}
-            className={`flex min-h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-              active
-                ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]"
-                : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            }`}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} />
-              <span className="truncate">{truncateLabel(item.title, 44)}</span>
-            </span>
-            {Boolean(item.subtaskCount && item.subtaskCount > 0) && (
-              <span className="shrink-0 rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-tertiary)]">
-                已有 {item.subtaskCount} 条子任务
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function BreakdownSearchRow({
-  query,
-  busy,
-  canCancel,
-  searchRef,
-  onQueryChange,
-  onCancel,
-}: {
-  query: string;
-  busy: boolean;
-  canCancel: boolean;
-  searchRef?: RefObject<HTMLInputElement | null>;
-  onQueryChange: (v: string) => void;
-  onCancel: () => void;
-}) {
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      return;
-    }
-    if (e.key === "Escape" && canCancel && !isIMEComposing(e)) {
-      e.preventDefault();
-      e.stopPropagation();
-      onCancel();
-    }
-  };
-  return (
-    <div className="flex items-center gap-1.5">
-      <div className="relative min-w-0 flex-1">
-        <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-tertiary)]" />
-        <input
-          ref={searchRef}
-          type="search"
-          aria-label="搜索要拆解的任务"
-          value={query}
-          disabled={busy}
-          onChange={(e) => onQueryChange(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="搜索未完成任务标题…"
-          className="tg-input min-h-9 w-full rounded-lg py-1.5 pr-3 pl-8 text-xs"
-        />
-      </div>
-      {canCancel && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onCancel}
-          className="tg-btn-secondary min-h-9 shrink-0 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50"
-        >
-          取消
-        </button>
-      )}
-    </div>
-  );
-}
-
 export function BreakdownTaskPicker({
   choices,
   selectedTask,
@@ -222,12 +108,6 @@ export function BreakdownTaskPicker({
   onCancelPicking: () => void;
   onSelectTask: (id: string) => void;
 }) {
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return choices.slice(0, 8);
-    return choices.filter((item) => item.title.toLowerCase().includes(q)).slice(0, 8);
-  }, [choices, query]);
-
   if (selectedTask && !picking) {
     return (
       <LockedBreakdownCard
@@ -242,15 +122,21 @@ export function BreakdownTaskPicker({
   return (
     <div className="space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
       <div className="px-0.5 text-[11px] font-medium text-[var(--text-secondary)]">选择要拆解的任务</div>
-      <BreakdownSearchRow
+      <SearchableTaskPicker
+        options={choices}
+        selectedId={selectedTask?.id}
         query={query}
-        busy={busy}
+        disabled={busy}
         canCancel={Boolean(selectedTask)}
+        maxVisible={8}
+        searchPlaceholder="搜索未完成任务标题…"
+        searchAriaLabel="搜索要拆解的任务"
+        listboxAriaLabel="可选拆解任务"
         searchRef={searchRef}
         onQueryChange={onQueryChange}
+        onSelect={onSelectTask}
         onCancel={onCancelPicking}
       />
-      <BreakdownChoiceList items={filtered} selectedId={selectedTask?.id} busy={busy} onSelect={onSelectTask} />
     </div>
   );
 }

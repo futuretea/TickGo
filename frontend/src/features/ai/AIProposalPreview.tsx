@@ -134,6 +134,8 @@ export interface AIProposalPreviewProps {
   proposal: AIProposal;
   applying: boolean;
   breakdownTaskId?: string;
+  selectedIndices?: ReadonlySet<number>;
+  onSelectedChange?: (next: Set<number>) => void;
   onApply: (filteredPlan?: ActionBatchInput) => void;
   onDiscard: () => void;
   onStartFocus?: (taskId: string, minutes: number) => void | Promise<void>;
@@ -321,20 +323,26 @@ function ProposalHeader({
   );
 }
 
-function useProposalSelection(proposal: AIProposal) {
+function useProposalSelection(
+  proposal: AIProposal,
+  controlled?: ReadonlySet<number>,
+  onChange?: (next: Set<number>) => void
+) {
   const initialSelected = useMemo(() => createInitialSelection(proposal), [proposal]);
   const [state, setState] = useState<{ proposal: AIProposal; selected: Set<number> }>(() => ({
     proposal,
     selected: initialSelected,
   }));
-  const selected = state.proposal === proposal ? state.selected : initialSelected;
+  const localSelected = state.proposal === proposal ? state.selected : initialSelected;
+  const selected = controlled ?? localSelected;
 
-  const setSelected = (next: Set<number> | ((prev: Set<number>) => Set<number>)) => {
-    setState((cur) => {
-      const base = cur.proposal === proposal ? cur.selected : initialSelected;
-      const resolved = typeof next === "function" ? next(base) : next;
-      return { proposal, selected: resolved };
-    });
+  const setSelected = (next: Set<number> | ((prev: ReadonlySet<number>) => Set<number>)) => {
+    const resolved = typeof next === "function" ? next(selected) : next;
+    if (onChange) {
+      onChange(resolved);
+    } else {
+      setState({ proposal, selected: resolved });
+    }
   };
 
   return [selected, setSelected] as const;
@@ -344,13 +352,15 @@ export function AIProposalPreview({
   proposal,
   applying,
   breakdownTaskId,
+  selectedIndices,
+  onSelectedChange,
   onApply,
   onDiscard,
   onStartFocus,
   onApplyAndStartFocus,
 }: AIProposalPreviewProps) {
   const sectionRef = useRef<HTMLElement>(null);
-  const [selected, setSelected] = useProposalSelection(proposal);
+  const [selected, setSelected] = useProposalSelection(proposal, selectedIndices, onSelectedChange);
   const depGraph = useMemo(() => buildProposalDependencyGraph(proposal.plan.ops), [proposal]);
 
   useEffect(() => {

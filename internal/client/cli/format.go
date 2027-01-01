@@ -101,7 +101,10 @@ func printRootUsage(w io.Writer) {
 
 Usage:
   tickgo [--db <path> | --data-dir <dir> | --dev] [--init] [--tz <IANA>] <command>
+  tickgo <command> [command flags] [--db <path> | --data-dir <dir> | --dev] [--init] [--tz <IANA>]
   tickgo --version | -v
+
+Global flags are accepted before or after subcommands (anywhere before '--').
 
 Commands:
   version       Show CLI/MCP build version (--json)

@@ -34,6 +34,8 @@ export interface AICopilotModalProps {
   onApplied?: (message: string) => void;
   onStartFocus?: (taskId: string, minutes: number) => void | Promise<void>;
   onBusyChange?: (busy: boolean) => void;
+  onPendingChange?: (hasPending: boolean) => void;
+  allowExternalAgents?: boolean;
   client?: AIClient;
 }
 
@@ -346,11 +348,13 @@ function ActiveWorkflowTab({
   return (
     <ReviewTab
       days={d.reviewDays} report={ctrl.reviewReport}
+      suggestedSelected={ctrl.reviewProposalSelected}
       generating={r.generating} busy={ctrl.busy} applying={ctrl.mutations.mutating}
       selectRef={primaryFocusRef as RefObject<HTMLButtonElement | null>}
       onDaysChange={d.setReviewDays} onGenerate={ctrl.generateReview} onCancel={r.cancel}
+      onSuggestedSelectedChange={ctrl.setReviewProposalSelected}
       onApplySuggested={(p, plan) => void ctrl.mutations.applyProposal(p, plan)}
-      onDiscardSuggested={() => ctrl.setReviewReport((prev) => (prev ? { ...prev, suggestedProposal: undefined } : prev))}
+      onDiscardSuggested={ctrl.discardReviewProposal}
     />
   );
 }
@@ -384,6 +388,8 @@ function DrawerProposalSection({
         proposal={prop}
         applying={ctrl.mutations.mutating}
         breakdownTaskId={boundTaskId}
+        selectedIndices={ctrl.proposalSelected}
+        onSelectedChange={ctrl.setProposalSelected}
         onApply={(filteredPlan) => void ctrl.mutations.applyProposal(prop, filteredPlan)}
         onDiscard={() => ctrl.setProposal(null)}
         onStartFocus={props.onStartFocus}
@@ -427,7 +433,11 @@ function DrawerBody({
         <DisabledOnboarding
           ctaRef={primaryFocusRef as RefObject<HTMLButtonElement | null>}
           onOpenSettings={() => props.onOpenSettings?.("ai")}
-          onOpenAgents={props.onOpenSettings ? () => props.onOpenSettings?.("agents") : undefined}
+          onOpenAgents={
+            props.allowExternalAgents !== false && props.onOpenSettings
+              ? () => props.onOpenSettings?.("agents")
+              : undefined
+          }
         />
       ) : (
         <div
@@ -465,7 +475,7 @@ function DrawerShell({
     return (
       <aside
         aria-labelledby={titleId}
-        className="flex h-full w-[380px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-floating)] xl:w-[420px]"
+        className="flex h-full w-[340px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-floating)] xl:w-[380px]"
       >
         {children}
       </aside>
@@ -512,12 +522,15 @@ export function AICopilotModal(props: AICopilotModalProps) {
   useEffect(() => { if (!props.open) setHistoryOpen(false); }, [props.open]);
   useEffect(() => { props.onBusyChange?.(props.open && ctrl.busy); }, [props.open, ctrl.busy, props.onBusyChange]);
   useEffect(() => {
+    props.onPendingChange?.(props.config.enabled && ctrl.hasPendingProposal);
+  }, [props.config.enabled, ctrl.hasPendingProposal, props.onPendingChange]);
+  useEffect(() => {
     if (props.open && layout === "docked") primaryFocusRef.current?.focus();
   }, [props.open, layout, props.activationKey, props.initialTab, props.config.enabled]);
 
   if (!props.open) return null;
 
-  const pendingTab = props.config.enabled && ctrl.proposal ? ctrl.proposal.kind : null;
+  const pendingTab = props.config.enabled ? ctrl.pendingProposalTab : null;
   const activeBatchCount = ctrl.history.batches.filter((b) => !b.undoneAtMs).length;
   const openAISettings = props.onOpenSettings ? () => props.onOpenSettings?.("ai") : undefined;
 

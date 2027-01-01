@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { List, SidebarCounts, SmartView, Snapshot, Status as SyncStatus, Tag } from "../../generated/mygo";
 import {
-  ArchiveBoxIcon,
   CalendarIcon,
   CheckCircleIcon,
   CloseIcon,
   CloudIcon,
   InboxIcon,
   ListIcon,
+  PanelLeftIcon,
   QuadrantIcon,
   SearchIcon,
   SettingsIcon,
@@ -36,6 +36,7 @@ interface SidebarProps {
   onOpenBackup?: () => void;
   aiEnabled?: boolean;
   aiOpen?: boolean;
+  aiHasPending?: boolean;
   onOpenAI?: () => void;
   onCreateList: (name: string, color: string) => Promise<boolean>;
   onUpdateList: (id: string, name: string, color: string) => Promise<boolean>;
@@ -43,6 +44,7 @@ interface SidebarProps {
   onCreateTag: (name: string) => Promise<Tag | undefined>;
   onUpdateTag: (id: string, name: string) => Promise<boolean>;
   onRequestDeleteTag: (id: string, name: string, count: number) => void;
+  onCollapseDesktop?: () => void;
   onCloseMobile?: () => void;
 }
 
@@ -99,10 +101,12 @@ function ActiveNavRail({ active }: { active: boolean }) {
 function SidebarHeader({
   syncStatus,
   onClickStatus,
+  onCollapseDesktop,
   onCloseMobile,
 }: {
   syncStatus: SyncStatus | null;
   onClickStatus?: () => void;
+  onCollapseDesktop?: () => void;
   onCloseMobile?: () => void;
 }) {
   const pill = resolveStatusPill(syncStatus);
@@ -124,7 +128,7 @@ function SidebarHeader({
           TickGo
         </span>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1">
         {onClickStatus ? (
           <button
             type="button"
@@ -136,6 +140,17 @@ function SidebarHeader({
           </button>
         ) : (
           <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${pill.tone}`}>{pill.text}</span>
+        )}
+        {onCollapseDesktop && (
+          <button
+            type="button"
+            onClick={onCollapseDesktop}
+            aria-label="收起侧边栏"
+            title="收起侧边栏 (⌘\)"
+            className="tg-btn-ghost hidden h-7 w-7 items-center justify-center rounded-lg text-[var(--text-tertiary)] hover:text-[var(--text-primary)] md:flex"
+          >
+            <PanelLeftIcon className="h-4 w-4" />
+          </button>
         )}
         {onCloseMobile && (
           <button
@@ -315,10 +330,12 @@ function SmartViewsNav({
 function SidebarAIButton({
   aiEnabled,
   aiOpen,
+  aiHasPending,
   onClick,
 }: {
   aiEnabled?: boolean;
   aiOpen?: boolean;
+  aiHasPending?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -338,7 +355,12 @@ function SidebarAIButton({
         <span className="truncate">AI 助手</span>
       </span>
       <span className="flex shrink-0 items-center gap-1.5">
-        {!aiEnabled && !aiOpen && (
+        {aiHasPending && !aiOpen && (
+          <span className="rounded bg-[var(--status-warning-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-warning-text)]">
+            待确认
+          </span>
+        )}
+        {!aiEnabled && !aiOpen && !aiHasPending && (
           <span className="rounded bg-[var(--bg-active)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-tertiary)]">
             未开启
           </span>
@@ -346,7 +368,7 @@ function SidebarAIButton({
         <kbd className="hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[11px] leading-none font-medium text-[var(--text-secondary)] md:inline">
           ⌘J
         </kbd>
-        {aiEnabled && !aiOpen && (
+        {aiEnabled && !aiOpen && !aiHasPending && (
           <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" aria-hidden="true" />
         )}
       </span>
@@ -358,64 +380,40 @@ function SidebarSyncFooter({
   syncStatus,
   aiEnabled,
   aiOpen,
+  aiHasPending,
   onOpenAI,
-  onOpenBackup,
-  onOpenSettings,
   onClick,
 }: {
   syncStatus: SyncStatus | null;
   aiEnabled?: boolean;
   aiOpen?: boolean;
+  aiHasPending?: boolean;
   onOpenAI?: () => void;
-  onOpenBackup?: () => void;
-  onOpenSettings?: () => void;
   onClick: () => void;
 }) {
   const showPending = Boolean(syncStatus?.loggedIn && syncStatus.pendingCount > 0);
   return (
     <div className="space-y-1 border-t border-[var(--border-subtle)] p-2">
-      {onOpenAI && <SidebarAIButton aiEnabled={aiEnabled} aiOpen={aiOpen} onClick={onOpenAI} />}
-      {onOpenBackup && (
-        <button
-          type="button"
-          onClick={onOpenBackup}
-          className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] md:min-h-9"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <ArchiveBoxIcon className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
-            <span className="truncate">本地备份</span>
-          </span>
-          <span className="shrink-0 text-[11px] text-[var(--text-tertiary)]">JSON</span>
-        </button>
-      )}
-      <div className="flex items-center gap-1">
-        <button
-          type="button"
-          onClick={onClick}
-          className="tg-btn-ghost flex min-h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] md:min-h-9"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <CloudIcon className={`h-4 w-4 shrink-0 ${syncIconColorClass(syncStatus)} ${syncStatus?.state === "syncing" ? "tg-sync-breathe" : ""}`} />
-            <span className="truncate">{resolveSyncFooterLabel(syncStatus)}</span>
-          </span>
+      {onOpenAI && <SidebarAIButton aiEnabled={aiEnabled} aiOpen={aiOpen} aiHasPending={aiHasPending} onClick={onOpenAI} />}
+      <button
+        type="button"
+        onClick={onClick}
+        title="设置（云同步、AI 模型、本地备份）"
+        className="tg-btn-ghost flex min-h-10 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] md:min-h-9"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <CloudIcon className={`h-4 w-4 shrink-0 ${syncIconColorClass(syncStatus)} ${syncStatus?.state === "syncing" ? "tg-sync-breathe" : ""}`} />
+          <span className="truncate">{resolveSyncFooterLabel(syncStatus)}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5 text-[var(--text-tertiary)]">
           {showPending && syncStatus && (
-            <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--accent-text)]">
+            <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--accent-text)]">
               {syncStatus.pendingCount}
             </span>
           )}
-        </button>
-        {onOpenSettings && (
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            aria-label="打开设置"
-            title="设置（云同步、AI 模型、外部 Agent、本地备份）"
-            className="tg-btn-ghost flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] md:h-9 md:w-9"
-          >
-            <SettingsIcon className="h-4 w-4" />
-          </button>
-        )}
-      </div>
+          <SettingsIcon className="h-3.5 w-3.5" />
+        </span>
+      </button>
     </div>
   );
 }
@@ -536,18 +534,22 @@ export function Sidebar(props: SidebarProps) {
 
   return (
     <aside aria-label="侧边导航栏" className="flex h-full w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] md:w-64">
-      <SidebarHeader syncStatus={props.syncStatus} onClickStatus={handleStatusPillClick} onCloseMobile={props.onCloseMobile} />
+      <SidebarHeader
+        syncStatus={props.syncStatus}
+        onClickStatus={handleStatusPillClick}
+        onCollapseDesktop={props.onCollapseDesktop}
+        onCloseMobile={props.onCloseMobile}
+      />
       <SidebarSearchBox value={props.searchQuery} onChange={props.onSearchChange} onSubmit={handleSearchSubmit} />
       <SidebarNavBody props={props} selectAndClose={selectAndClose} />
       <SidebarSyncFooter
         syncStatus={props.syncStatus}
         aiEnabled={props.aiEnabled}
         aiOpen={props.aiOpen}
+        aiHasPending={props.aiHasPending}
         onOpenAI={closeAndCall(props.onOpenAI)}
-        onOpenBackup={closeAndCall(props.onOpenBackup)}
-        onOpenSettings={closeAndCall(props.onOpenSettings)}
         onClick={() => {
-          props.onOpenSync();
+          (props.onOpenSettings ?? props.onOpenSync)();
           props.onCloseMobile?.();
         }}
       />

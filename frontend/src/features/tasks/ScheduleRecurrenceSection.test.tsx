@@ -35,7 +35,8 @@ describe("ScheduleRecurrenceSection time block editing", () => {
 
     const view = render(<ScheduleRecurrenceSection detail={makeDetail()} onUpdateTask={onUpdate} />);
 
-    // Duration selector is disabled until a start time is set.
+    // Unset time-block opens via compact trigger; duration selector stays disabled until start time is set.
+    fireEvent.click(view.getByRole("button", { name: "+ 时间块" }));
     const durSelect = view.getByLabelText("时间块时长") as HTMLSelectElement;
     expect(durSelect.disabled).toBe(true);
 
@@ -109,6 +110,7 @@ describe("ScheduleRecurrenceSection time block editing", () => {
   test("explains disabled duration selector and default today behavior when no time block is set", () => {
     const inboxDetail = makeDetail({ dueAtMs: undefined, dueAllDay: false, startAtMs: undefined, durationMin: 0 });
     const view = render(<ScheduleRecurrenceSection detail={inboxDetail} onUpdateTask={async () => true} />);
+    fireEvent.click(view.getByRole("button", { name: "+ 时间块" }));
     expect(view.getByText(/先选择开始时间/)).toBeTruthy();
   });
 
@@ -154,12 +156,16 @@ describe("ScheduleRecurrenceSection time block editing", () => {
     });
     const wantStart = new Date(2027, 11, 28, 10, 30, 0, 0).getTime();
     expect(onUpdate).toHaveBeenCalledTimes(1);
-    expect(onUpdate).toHaveBeenCalledWith("task-1", {
+    const shiftCall = onUpdate.mock.calls[0] as [string, TaskUpdateInput, { successToast?: string }?];
+    expect(shiftCall[0]).toBe("task-1");
+    expect(shiftCall[1]).toEqual({
       startAtMs: wantStart,
       durationMin: 60,
       dueAtMs: wantStart + 60 * 60_000,
       dueAllDay: false,
+      remindAtMs: new Date(2027, 11, 28, 9, 0, 0, 0).getTime(),
     });
+    expect(shiftCall[2]?.successToast ?? "").toContain("09:00");
 
     // RemindField rejects partial year '0002-12-28T09:00' without persisting Year-2 AD and commits valid 2027.
     onUpdate.mockClear();
@@ -301,5 +307,78 @@ describe("ScheduleRecurrenceSection time block editing", () => {
       await Promise.resolve();
     });
     expect(dueInput.value).toBe("2026-12-28");
+  });
+
+  test("collapses unset time-block, reminder, and recurrence into compact triggers, provides quick reminder presets, and couples same-day vs cross-day reminders", () => {
+    const onUpdate = mock(async (_id: string, _patch: TaskUpdateInput, _opts?: { successToast?: string }) => true);
+    const plain = makeDetail({
+      dueAtMs: new Date(2026, 11, 28, 23, 59, 59, 999).getTime(),
+      dueAllDay: true,
+      startAtMs: undefined,
+      durationMin: 0,
+      remindAtMs: undefined,
+      recurrenceRule: "",
+    });
+    const view = render(<ScheduleRecurrenceSection detail={plain} onUpdateTask={onUpdate} />);
+
+    // Unset secondary fields stay collapsed behind compact triggers above the fold.
+    expect(view.queryByLabelText("时间块开始时间")).toBeNull();
+    expect(view.queryByLabelText("本地提醒时间")).toBeNull();
+    expect(view.queryByLabelText("重复规则")).toBeNull();
+
+    // Expanding reminder reveals quick preset "当天 09:00" and immediately commits on click.
+    fireEvent.click(view.getByRole("button", { name: "+ 提醒" }));
+    expect(view.getByLabelText("本地提醒时间")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "当天 09:00" }));
+    expect(onUpdate).toHaveBeenCalledWith("task-1", {
+      remindAtMs: new Date(2026, 11, 28, 9, 0, 0, 0).getTime(),
+    });
+
+    // Same-day reminder shifts automatically with toast notice when due date moves forward 2 days.
+    onUpdate.mockClear();
+    const taskA = makeDetail({
+      startAtMs: new Date(2026, 11, 28, 10, 0, 0, 0).getTime(),
+      durationMin: 60,
+      dueAtMs: new Date(2026, 11, 28, 11, 0, 0, 0).getTime(),
+      dueAllDay: false,
+      remindAtMs: new Date(2026, 11, 28, 9, 45, 0, 0).getTime(),
+    });
+    view.rerender(<ScheduleRecurrenceSection detail={taskA} onUpdateTask={onUpdate} />);
+    fireEvent.change(view.getByLabelText("截止日期"), { target: { value: "2026-12-30" } });
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    const movedCall = onUpdate.mock.calls[0];
+    expect(movedCall[0]).toBe("task-1");
+    expect(movedCall[1]).toEqual({
+      startAtMs: new Date(2026, 11, 30, 10, 0, 0, 0).getTime(),
+      durationMin: 60,
+      dueAtMs: new Date(2026, 11, 30, 11, 0, 0, 0).getTime(),
+      dueAllDay: false,
+      remindAtMs: new Date(2026, 11, 30, 9, 45, 0, 0).getTime(),
+    });
+    expect(movedCall[2]?.successToast ?? "").toContain("09:45");
+
+    // Cross-day independent reminder is untouched on reschedule and shows out-of-sync warning + one-click sync.
+    onUpdate.mockClear();
+    const taskB = makeDetail({
+      id: "task-b",
+      dueAtMs: new Date(2026, 11, 29, 23, 59, 59, 999).getTime(),
+      dueAllDay: true,
+      remindAtMs: new Date(2026, 11, 28, 9, 0, 0, 0).getTime(),
+    });
+    view.rerender(<ScheduleRecurrenceSection detail={taskB} onUpdateTask={onUpdate} />);
+    fireEvent.change(view.getByLabelText("截止日期"), { target: { value: "2026-12-31" } });
+    expect(onUpdate).toHaveBeenCalledWith("task-b", {
+      dueAtMs: new Date(2026, 11, 31, 23, 59, 59, 999).getTime(),
+      dueAllDay: true,
+    });
+
+    const taskBAfter = { ...taskB, dueAtMs: new Date(2026, 11, 31, 23, 59, 59, 999).getTime() };
+    view.rerender(<ScheduleRecurrenceSection detail={taskBAfter} onUpdateTask={onUpdate} />);
+    expect(view.getByText(/提醒日期与当前排期不一致/)).toBeTruthy();
+    onUpdate.mockClear();
+    fireEvent.click(view.getByRole("button", { name: /同步至/ }));
+    expect(onUpdate).toHaveBeenCalledWith("task-b", {
+      remindAtMs: new Date(2026, 11, 31, 9, 0, 0, 0).getTime(),
+    });
   });
 });

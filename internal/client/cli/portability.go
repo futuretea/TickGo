@@ -26,7 +26,7 @@ func cmdExport(ctx context.Context, g globalOpts, args []string, env Env) error 
 	outPath := fs.String("out", "", "write backup JSON to file path instead of stdout")
 	force := fs.Bool("force", false, "overwrite existing --out file")
 	asJSON := fs.Bool("json", false, "output JSON summary when --out is set")
-	if err := parseFlagsNoArgs(fs, args, g.jsonErr, env.Stdout); err != nil {
+	if err := parseFlagsNoArgs(fs, &g, args, env.Stdout); err != nil {
 		return err
 	}
 	st, _, err := openReadOnlyDB(ctx, g, env)
@@ -100,7 +100,7 @@ func cmdImport(ctx context.Context, g globalOpts, args []string, env Env) error 
 	fromStdin := fs.Bool("stdin", false, "read backup JSON from stdin")
 	overwrite := fs.Bool("overwrite", false, "overwrite existing local records with matching IDs")
 	asJSON := fs.Bool("json", false, "output JSON")
-	if err := parseFlagsNoArgs(fs, args, g.jsonErr, env.Stdout); err != nil {
+	if err := parseFlagsNoArgs(fs, &g, args, env.Stdout); err != nil {
 		return err
 	}
 	if (*filePath == "" && !*fromStdin) || (*filePath != "" && *fromStdin) {

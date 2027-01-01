@@ -166,6 +166,20 @@ export interface BatchResult {
   effects: ActionEffect[];
 }
 
+/** BatchTaskPatch describes a single conditional task update inside BatchUpdateTasks. */
+export interface BatchTaskPatch {
+  id: string;
+  patch: TaskUpdateInput;
+  requireTodo?: boolean;
+  expectedUpdatedAtMs?: number;
+}
+
+/** BatchUpdateResult reports tasks updated in a batch and task IDs skipped by conditional guards. */
+export interface BatchUpdateResult {
+  updated: Task[];
+  skippedIds: string[];
+}
+
 /** BreakdownAdvice provides bounded Pomodoro duration guidance for ProposeBreakdown. */
 export interface BreakdownAdvice {
   recommendedFocusMinutes: number;
@@ -686,6 +700,8 @@ export const AppService = {
 
 /** TaskService exposes task, subtask, tag-assignment, quick-add, and sidebar count operations to the WebView. */
 export const TaskService = {
+  /** BatchUpdate applies conditional partial updates to multiple tasks in one atomic transaction. */
+  batchUpdate: bind<[BatchTaskPatch[]], BatchUpdateResult>("TaskService.BatchUpdate", (patches: BatchTaskPatch[]) => [patches]),
   /** Create creates a new local task and broadcasts a data change event. */
   create: bind<[TaskCreateInput], Task>("TaskService.Create", (in_: TaskCreateInput) => [in_]),
   /** CreateSubtask adds a checklist item under taskID. */

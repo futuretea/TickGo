@@ -161,8 +161,8 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
 
     const input = view.getByLabelText("快速添加任务内容") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "写周报" } });
-    fireEvent.click(view.getByRole("button", { name: "!高" }));
-    expect(input.value).toContain("写周报 !高");
+    fireEvent.click(view.getByRole("button", { name: "高优先级" }));
+    expect(input.value).toBe("写周报");
 
     fireEvent.click(view.getByRole("button", { name: "保存任务" }));
     await waitFor(() => {
@@ -280,8 +280,9 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
       />
     );
 
-    // Accessible labels exist for primary fields
+    // Accessible labels exist for primary fields (and expanded reminder field)
     expect(view.getByLabelText("任务标题")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "+ 提醒" }));
     expect(view.getByLabelText("本地提醒时间")).toBeTruthy();
     expect(view.getByLabelText("重复规则")).toBeTruthy();
     expect(view.getByLabelText("备注")).toBeTruthy();
@@ -634,5 +635,414 @@ describe("UX, accessibility, keyboard & dialog regressions", () => {
     view.rerender(<TaskDetailPane {...baseProps} detail={{ ...sampleDetail, status: "wont_do" }} />);
     expect(view.queryByRole("button", { name: "不做了" })).toBeNull();
     expect(view.getByRole("button", { name: "不做了（恢复待办）" })).toBeTruthy();
+  });
+
+  test("TaskListPane groups Today and Next 7 Days chronologically, isolates completed tasks, and triggers overdue postpone", async () => {
+    const now = new Date();
+    const dayEnd = (delta: number) =>
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta, 23, 59, 59, 999).getTime();
+    const overdueA = { ...sampleDetail, id: "over-a", title: "昨日逾期A", priority: 1 as const, dueAtMs: dayEnd(-1) };
+    const overdueB = { ...sampleDetail, id: "over-b", title: "前日逾期B", priority: 3 as const, dueAtMs: dayEnd(-2) };
+    const todayLow = { ...sampleDetail, id: "today-low", title: "今天低优", priority: 1 as const, dueAtMs: dayEnd(0) };
+    const day4High = { ...sampleDetail, id: "day4-high", title: "4天后高优", priority: 3 as const, dueAtMs: dayEnd(4) };
+    const doneOld = { ...sampleDetail, id: "done-old", title: "历史已完成", status: "done" as const, priority: 3 as const, dueAtMs: dayEnd(-5), completedAtMs: dayEnd(-1) };
+    const onPostponeOverdue = mock(async () => true);
+
+    const view = render(
+      <TaskListPane
+        title="今天"
+        groupView="today"
+        isTodayView={true}
+        isCompletedView={false}
+        searchQuery=""
+        onClearSearch={() => {}}
+        tasks={[doneOld, todayLow, overdueA, overdueB]}
+        lists={[sampleList]}
+        tags={[sampleTag]}
+        selectedTaskId={null}
+        includeCompleted={true}
+        showCompletedToggle={true}
+        loading={false}
+        syncStatus={null}
+        onToggleIncludeCompleted={() => {}}
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onQuickAddTask={async () => true}
+        onPostponeOverdue={onPostponeOverdue}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    expect(view.getByText("已过期")).toBeTruthy();
+    const postponeBtn = view.getByRole("button", { name: "全部顺延到今天" });
+    fireEvent.click(postponeBtn);
+    await waitFor(() => expect(onPostponeOverdue).toHaveBeenCalledTimes(1));
+    // Must only postpone active todo overdue tasks (never completed historical tasks!)
+    const passedTasks = (onPostponeOverdue.mock.calls[0] as unknown[])[0] as Array<{ id: string }>;
+    expect(passedTasks.map((t) => t.id)).toEqual(["over-b", "over-a"]);
+
+    // Next 7 Days orders Today ahead of Day+4 high-priority task
+    view.rerender(
+      <TaskListPane
+        title="最近 7 天"
+        groupView="next7"
+        isTodayView={true}
+        isCompletedView={false}
+        searchQuery=""
+        onClearSearch={() => {}}
+        tasks={[day4High, todayLow, overdueA]}
+        lists={[sampleList]}
+        tags={[sampleTag]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        showCompletedToggle={true}
+        loading={false}
+        syncStatus={null}
+        onToggleIncludeCompleted={() => {}}
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onQuickAddTask={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    const items = view.getAllByRole("listitem").map((el) => el.textContent ?? "");
+    const idxOverdue = items.findIndex((t) => t.includes("昨日逾期A"));
+    const idxToday = items.findIndex((t) => t.includes("今天低优"));
+    const idxDay4 = items.findIndex((t) => t.includes("4天后高优"));
+    expect(idxOverdue >= 0 && idxOverdue < idxToday).toBe(true);
+    expect(idxToday < idxDay4).toBe(true);
+  });
+
+  test("Completed view rows and non-todo TaskDetailPane display completion and archive timestamps even without due dates", () => {
+    const now = new Date();
+    const doneAt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 14, 30, 0, 0).getTime();
+    const archivedAt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 11, 15, 0, 0).getTime();
+    const doneNoDue = {
+      ...sampleDetail,
+      id: "done-nodue",
+      title: "无截止已完成任务",
+      status: "done" as const,
+      dueAtMs: undefined,
+      completedAtMs: doneAt,
+      updatedAtMs: doneAt,
+    };
+    const wontNoDue = {
+      ...sampleDetail,
+      id: "wont-nodue",
+      title: "无截止不做了任务",
+      status: "wont_do" as const,
+      dueAtMs: undefined,
+      completedAtMs: undefined,
+      updatedAtMs: archivedAt,
+    };
+
+    const listView = render(
+      <TaskListPane
+        title="已完成"
+        isTodayView={false}
+        isCompletedView={true}
+        searchQuery=""
+        onClearSearch={() => {}}
+        tasks={[doneNoDue, wontNoDue]}
+        lists={[sampleList]}
+        tags={[sampleTag]}
+        selectedTaskId={null}
+        includeCompleted={true}
+        showCompletedToggle={false}
+        loading={false}
+        syncStatus={null}
+        onToggleIncludeCompleted={() => {}}
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onQuickAddTask={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    expect(listView.getByText("完成于 今天 14:30")).toBeTruthy();
+    expect(listView.getByText("归档于 今天 11:15")).toBeTruthy();
+    listView.unmount();
+
+    const detailView = render(
+      <TaskDetailPane
+        detail={doneNoDue}
+        lists={[sampleList]}
+        tags={[sampleTag]}
+        onClose={() => {}}
+        onUpdateTask={async () => true}
+        onToggleComplete={async () => {}}
+        onRequestDeleteTask={() => {}}
+        onSetTags={async () => true}
+        onCreateTag={async () => undefined}
+        onCreateSubtask={async () => true}
+        onToggleSubtask={async () => {}}
+        onUpdateSubtaskTitle={async () => true}
+        onRequestDeleteSubtask={() => {}}
+        onStartFocus={() => {}}
+      />
+    );
+    expect(detailView.getByText("完成于 今天 14:30")).toBeTruthy();
+  });
+
+  test("PomodoroView shows persistent todayCount, Today-first searchable picker, and interactive LinkedFocusTaskCard without killing active timer", async () => {
+    const now = new Date();
+    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+    const laterEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 5, 23, 59, 59, 999).getTime();
+    const todayTask: TaskView = { ...sampleTask, id: "t-today", title: "今日重点复盘", priority: 1, dueAtMs: todayEnd };
+    const futureHigh: TaskView = { ...sampleTask, id: "t-future", title: "下周高优规划", priority: 3, dueAtMs: laterEnd };
+    const linkedDetail: TaskDetail = {
+      ...sampleDetail,
+      id: "t-today",
+      title: "今日重点复盘",
+      subtaskCount: 2,
+      subtaskDoneCount: 0,
+      subtasks: [
+        { id: "sub-a", taskId: "t-today", title: "核对关键指标", done: false, sortOrder: 1, updatedAtMs: 1, updatedByDevice: "d", serverSeq: 0 },
+        { id: "sub-b", taskId: "t-today", title: "整理结论", done: false, sortOrder: 2, updatedAtMs: 1, updatedByDevice: "d", serverSeq: 0 },
+      ],
+    };
+
+    const onStartFocus = mock(async () => {});
+    const onStop = mock(async () => {});
+    const onToggleComplete = mock(async () => {});
+    const onToggleSubtask = mock(async () => {});
+
+    const sampleStats = {
+      todayCount: 2,
+      todaySec: 3000,
+      weekCount: 5,
+      weekSec: 7500,
+      totalCount: 10,
+      totalSec: 15000,
+      recentSessions: [],
+    };
+    const view = render(
+      <PomodoroView
+        snapshot={{ phase: "focus", state: "idle", plannedSec: 1500, remainingSec: 1500, completedCycles: 0, trayText: "" }}
+        stats={sampleStats}
+        tasks={[futureHigh, todayTask]}
+        syncStatus={null}
+        onStartFocus={onStartFocus}
+        onStartBreak={async () => {}}
+        onPause={async () => {}}
+        onResume={async () => {}}
+        onStop={onStop}
+        onToggleComplete={onToggleComplete}
+        onToggleSubtask={onToggleSubtask}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+
+    // Header uses persistent stats.todayCount (2), not volatile completedCycles (0).
+    expect(view.getByText(/今日已完成/)).toBeTruthy();
+    expect(view.queryByText(/本次运行已完成/)).toBeNull();
+
+    // Open searchable picker: Today task ranks ahead of future high-priority task and filters by query.
+    fireEvent.click(view.getByRole("button", { name: /关联专注任务/ }));
+    const opts = view.getAllByRole("option").map((el) => el.textContent ?? "");
+    const idxToday = opts.findIndex((t) => t.includes("今日重点复盘"));
+    const idxFuture = opts.findIndex((t) => t.includes("下周高优规划"));
+    expect(idxToday >= 0 && idxToday < idxFuture).toBe(true);
+
+    fireEvent.change(view.getByLabelText("搜索专注任务"), { target: { value: "复盘" } });
+    fireEvent.click(view.getByRole("option", { name: /今日重点复盘/ }));
+    fireEvent.click(view.getByRole("button", { name: "开始专注" }));
+    expect(onStartFocus).toHaveBeenCalledWith("t-today", 25);
+
+    // During running focus, LinkedFocusTaskCard lets user toggle subtasks and mark task done without calling onStop.
+    view.rerender(
+      <PomodoroView
+        snapshot={{ phase: "focus", state: "running", taskId: "t-today", taskTitle: "今日重点复盘", plannedSec: 1500, remainingSec: 1200, completedCycles: 0, trayText: "20:00" }}
+        stats={sampleStats}
+        tasks={[futureHigh, todayTask]}
+        linkedDetail={linkedDetail}
+        syncStatus={null}
+        onStartFocus={onStartFocus}
+        onStartBreak={async () => {}}
+        onPause={async () => {}}
+        onResume={async () => {}}
+        onStop={onStop}
+        onToggleComplete={onToggleComplete}
+        onToggleSubtask={onToggleSubtask}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    fireEvent.click(view.getByRole("button", { name: "完成子任务「核对关键指标」" }));
+    expect(onToggleSubtask).toHaveBeenCalledWith("t-today", "sub-a");
+    fireEvent.click(view.getByRole("button", { name: "完成任务「今日重点复盘」" }));
+    expect(onToggleComplete).toHaveBeenCalledWith("t-today");
+    expect(onStop).toHaveBeenCalledTimes(0);
+
+    // Even after task becomes done and is removed from active tasks, card stays visible via linkedDetail.
+    view.rerender(
+      <PomodoroView
+        snapshot={{ phase: "focus", state: "running", taskId: "t-today", taskTitle: "今日重点复盘", plannedSec: 1500, remainingSec: 1180, completedCycles: 0, trayText: "19:40" }}
+        stats={sampleStats}
+        tasks={[futureHigh]}
+        linkedDetail={{ ...linkedDetail, status: "done" }}
+        syncStatus={null}
+        onStartFocus={onStartFocus}
+        onStartBreak={async () => {}}
+        onPause={async () => {}}
+        onResume={async () => {}}
+        onStop={onStop}
+        onToggleComplete={onToggleComplete}
+        onToggleSubtask={onToggleSubtask}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    expect(view.getByText("今日重点复盘")).toBeTruthy();
+    expect(view.getByText("已完成")).toBeTruthy();
+
+    // P1-1a: After manual Stop ("结束并记录"), Engine.Stop returns phase=focus, state=idle while retaining taskId.
+    // LinkedFocusTaskCard must remain interactive so the user can check off subtasks/task on the Pomodoro view.
+    view.rerender(
+      <PomodoroView
+        snapshot={{ phase: "focus", state: "idle", taskId: "t-today", taskTitle: "今日重点复盘", plannedSec: 1500, remainingSec: 1500, completedCycles: 0, trayText: "" }}
+        stats={sampleStats}
+        tasks={[futureHigh, todayTask]}
+        linkedDetail={linkedDetail}
+        syncStatus={null}
+        onStartFocus={onStartFocus}
+        onStartBreak={async () => {}}
+        onPause={async () => {}}
+        onResume={async () => {}}
+        onStop={onStop}
+        onToggleComplete={onToggleComplete}
+        onToggleSubtask={onToggleSubtask}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    fireEvent.click(view.getByRole("button", { name: "完成子任务「整理结论」" }));
+    expect(onToggleSubtask).toHaveBeenCalledWith("t-today", "sub-b");
+
+    // P1-1b: External focus switch while PomodoroView stays mounted resets stale selectedTaskOverride.
+    // Select futureHigh manually while idle, then external focus runs on t-today and finishes into short_break idle.
+    fireEvent.click(view.getByRole("button", { name: /关联专注任务/ }));
+    fireEvent.click(view.getByRole("option", { name: /下周高优规划/ }));
+    view.rerender(
+      <PomodoroView
+        snapshot={{ phase: "focus", state: "running", taskId: "t-today", taskTitle: "今日重点复盘", plannedSec: 1500, remainingSec: 1400, completedCycles: 0, trayText: "23:20" }}
+        stats={sampleStats}
+        tasks={[futureHigh, todayTask]}
+        linkedDetail={linkedDetail}
+        syncStatus={null}
+        onStartFocus={onStartFocus}
+        onStartBreak={async () => {}}
+        onPause={async () => {}}
+        onResume={async () => {}}
+        onStop={onStop}
+        onToggleComplete={onToggleComplete}
+        onToggleSubtask={onToggleSubtask}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    view.rerender(
+      <PomodoroView
+        snapshot={{ phase: "short_break", state: "idle", taskId: "t-today", taskTitle: "今日重点复盘", plannedSec: 300, remainingSec: 300, completedCycles: 1, trayText: "" }}
+        stats={sampleStats}
+        tasks={[futureHigh, todayTask]}
+        linkedDetail={linkedDetail}
+        syncStatus={null}
+        onStartFocus={onStartFocus}
+        onStartBreak={async () => {}}
+        onPause={async () => {}}
+        onResume={async () => {}}
+        onStop={onStop}
+        onToggleComplete={onToggleComplete}
+        onToggleSubtask={onToggleSubtask}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    expect(view.getByLabelText("当前专注关联任务")).toBeTruthy();
+    expect(view.getByRole("button", { name: "完成任务「今日重点复盘」" })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "跳过休息，开始专注" }));
+    expect(onStartFocus.mock.calls.at(-1) as unknown[]).toEqual(["t-today", 25]);
+  });
+
+  test("MobileQuickAddSheet uses mutually exclusive priority/due/list selectors with live preview and TaskListPane hides inline bar on mobile", async () => {
+    const onQuickAdd = mock(async (_raw: string, _overrides?: unknown) => true);
+    const onClose = mock(() => {});
+    const sheet = render(
+      <MobileQuickAddSheet
+        open={true}
+        contextLabel="收集箱"
+        lists={[sampleList]}
+        onClose={onClose}
+        onQuickAdd={onQuickAdd}
+      />
+    );
+
+    const input = sheet.getByLabelText("快速添加任务内容") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "整理报销单 #财务" } });
+    expect(sheet.getByText("#财务")).toBeTruthy();
+
+    // Switching high -> low priority is mutually exclusive and does not append duplicate tokens into input.
+    fireEvent.click(sheet.getByRole("button", { name: "高优先级" }));
+    fireEvent.click(sheet.getByRole("button", { name: "低优先级" }));
+    fireEvent.click(sheet.getByRole("button", { name: "明天" }));
+    fireEvent.change(sheet.getByLabelText("归属清单"), { target: { value: "list-1" } });
+    expect(input.value).toBe("整理报销单 #财务");
+
+    fireEvent.click(sheet.getByRole("button", { name: "保存任务" }));
+    await waitFor(() => expect(onQuickAdd).toHaveBeenCalledTimes(1));
+    const call = onQuickAdd.mock.calls[0] as [string, { defaultPriority?: number; defaultListId?: string; defaultDueAllDay?: boolean }];
+    expect(call[0]).toBe("整理报销单 #财务");
+    expect(call[1]?.defaultPriority).toBe(1);
+    expect(call[1]?.defaultListId).toBe("list-1");
+    expect(call[1]?.defaultDueAllDay).toBe(true);
+    sheet.unmount();
+
+    // P1-2: Switching from a custom list back to Inbox ("") must update the sheet header destination to "收集箱".
+    const listSheet = render(
+      <MobileQuickAddSheet
+        open={true}
+        contextLabel="工作"
+        lists={[sampleList]}
+        defaultListId="list-1"
+        onClose={onClose}
+        onQuickAdd={onQuickAdd}
+      />
+    );
+    expect(listSheet.getByText("将添加到：工作")).toBeTruthy();
+    fireEvent.change(listSheet.getByLabelText("归属清单"), { target: { value: "" } });
+    expect(listSheet.getByText("将添加到：收集箱")).toBeTruthy();
+    listSheet.unmount();
+
+    // InlineQuickAddBar is hidden on mobile (< md) in TaskListPane.
+    const listView = render(
+      <TaskListPane
+        title="今天"
+        isTodayView={true}
+        isCompletedView={false}
+        searchQuery=""
+        onClearSearch={() => {}}
+        tasks={[]}
+        lists={[sampleList]}
+        tags={[sampleTag]}
+        selectedTaskId={null}
+        includeCompleted={false}
+        showCompletedToggle={true}
+        loading={false}
+        syncStatus={null}
+        onToggleIncludeCompleted={() => {}}
+        onSelectTask={() => {}}
+        onToggleComplete={async () => {}}
+        onQuickAddTask={async () => true}
+        onOpenMobileDrawer={() => {}}
+        onOpenSync={() => {}}
+      />
+    );
+    const form = listView.getByLabelText("添加任务到今天").closest("form")!;
+    expect(form.className).toContain("hidden");
+    expect(form.className).toContain("md:block");
   });
 });

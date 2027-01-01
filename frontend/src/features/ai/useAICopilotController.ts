@@ -21,6 +21,7 @@ import {
   type StreamCallback,
   type StreamProgressState,
 } from "./aiClient";
+import { createInitialSelection } from "./proposalSelection";
 
 export type { AIClient, AITab, AppliedFocusReady, StreamCallback, StreamProgressState };
 export { defaultAIClient, reduceStreamEvent };
@@ -367,11 +368,12 @@ function useSyncTargetTabOnOpen(
   initialTab: AITab | undefined,
   breakdownId: string | undefined,
   activationKey: number | undefined,
+  pendingProposalTab: AITab | null,
   tab: AITab,
   setTab: (t: AITab) => void
 ) {
   const [prev, setPrev] = useState({ open, initialTab, breakdownId, activationKey });
-  const target: AITab | null = breakdownId ? "breakdown" : initialTab ?? null;
+  const target: AITab | null = breakdownId ? "breakdown" : initialTab ?? pendingProposalTab;
   if (
     open &&
     (!prev.open ||
@@ -386,16 +388,58 @@ function useSyncTargetTabOnOpen(
   }
 }
 
+function usePendingProposals() {
+  const [proposal, setProposalRaw] = useState<AIProposal | null>(null);
+  const [proposalSelected, setProposalSelected] = useState<Set<number>>(() => new Set());
+  const [reviewReport, setReviewReportRaw] = useState<AIReviewReport | null>(null);
+  const [reviewProposalSelected, setReviewProposalSelected] = useState<Set<number>>(() => new Set());
+
+  const setProposal = useCallback((next: AIProposal | null) => {
+    setProposalRaw(next);
+    setProposalSelected(next ? createInitialSelection(next) : new Set());
+  }, []);
+
+  const setReviewReport = useCallback((next: AIReviewReport | null) => {
+    setReviewReportRaw(next);
+    setReviewProposalSelected(next?.suggestedProposal ? createInitialSelection(next.suggestedProposal) : new Set());
+  }, []);
+
+  const discardReviewProposal = useCallback(() => {
+    setReviewReportRaw((prev) => (prev ? { ...prev, suggestedProposal: undefined } : prev));
+    setReviewProposalSelected(new Set());
+  }, []);
+
+  const pendingProposalTab: AITab | null = proposal
+    ? (proposal.kind as AITab)
+    : reviewReport?.suggestedProposal
+      ? "review"
+      : null;
+
+  return {
+    proposal, setProposal, proposalSelected, setProposalSelected,
+    reviewReport, setReviewReport, reviewProposalSelected, setReviewProposalSelected,
+    discardReviewProposal, pendingProposalTab, hasPendingProposal: pendingProposalTab !== null,
+  };
+}
+
 export function useAICopilotController(args: ControllerArgs) {
   const client = args.client ?? defaultAIClient;
-  const [tab, setTab] = useState<AITab>(args.initialBreakdownTask?.id ? "breakdown" : args.initialTab ?? "capture");
-  useSyncTargetTabOnOpen(args.open, args.initialTab, args.initialBreakdownTask?.id, args.activationKey, tab, setTab);
-  const [proposal, setProposal] = useState<AIProposal | null>(null);
+  const pending = usePendingProposals();
   const [appliedFocusReady, setAppliedFocusReady] = useState<AppliedFocusReady | null>(null);
-  const [reviewReport, setReviewReport] = useState<AIReviewReport | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [errNeedsSettings, setErrNeedsSettings] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const [tab, setTab] = useState<AITab>(args.initialBreakdownTask?.id ? "breakdown" : args.initialTab ?? "capture");
+  useSyncTargetTabOnOpen(
+    args.open,
+    args.initialTab,
+    args.initialBreakdownTask?.id,
+    args.activationKey,
+    pending.pendingProposalTab,
+    tab,
+    setTab
+  );
 
   const setErrState = useCallback((msg: string | null, needsSettings = false) => {
     setErr(msg);
@@ -409,8 +453,8 @@ export function useAICopilotController(args: ControllerArgs) {
     client,
     onApplied: args.onApplied,
     onAppliedProposal: (target) => {
-      setProposal(null);
-      setReviewReport((prev) => (prev ? { ...prev, suggestedProposal: undefined } : prev));
+      if (target.kind === "review") pending.discardReviewProposal();
+      else pending.setProposal(null);
       if (target.kind === "capture") drafts.setCaptureText("");
       const ready = buildAppliedFocusReady(target, drafts.breakdownTaskId);
       if (ready) setAppliedFocusReady(ready);
@@ -433,9 +477,6 @@ export function useAICopilotController(args: ControllerArgs) {
       resetView: () => {
         setErrState(null, false);
         setNotice(null);
-        setProposal(null);
-        setAppliedFocusReady(null);
-        setReviewReport((prev) => (prev ? { ...prev, suggestedProposal: undefined } : prev));
         history.setUndoConflict(null);
       },
       setTab,
@@ -444,11 +485,11 @@ export function useAICopilotController(args: ControllerArgs) {
     }
   );
 
-  const generators = createGenerators(client, drafts, runner, setProposal, setReviewReport, () => setAppliedFocusReady(null));
+  const generators = createGenerators(client, drafts, runner, pending.setProposal, pending.setReviewReport, () => setAppliedFocusReady(null));
 
   return {
-    tab, setTab, proposal, setProposal, appliedFocusReady, setAppliedFocusReady,
-    reviewReport, setReviewReport, err, errNeedsSettings, clearErr: () => setErrState(null, false),
+    tab, setTab, ...pending, appliedFocusReady, setAppliedFocusReady,
+    err, errNeedsSettings, clearErr: () => setErrState(null, false),
     notice, clearNotice: () => setNotice(null),
     drafts, runner, history, mutations, busy: runner.generating || mutations.mutating, ...generators,
   };

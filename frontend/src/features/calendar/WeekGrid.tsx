@@ -226,8 +226,9 @@ export function WeekGrid(props: WeekGridProps) {
   const selectedOverdue = props.selectedDateKey < props.todayKey;
 
   return (
-    <div className={`@container flex min-h-0 flex-1 flex-col overflow-hidden p-2.5 pb-20 md:p-4 md:pb-4 ${props.isDraggingAny ? "select-none" : ""}`}>
-      <WeekTimeGrid
+    <div className={`@container flex min-h-0 flex-1 flex-col overflow-hidden ${props.isDraggingAny ? "select-none" : ""}`}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2.5 pb-20 md:p-4 md:pb-4">
+        <WeekTimeGrid
         cells={props.cells}
         byDate={props.byDate}
         listMap={props.listMap}
@@ -250,7 +251,7 @@ export function WeekGrid(props: WeekGridProps) {
         onDropOnTimeSlot={props.onDropOnTimeSlot}
       />
 
-      <div className="flex-1 space-y-3 overflow-y-auto @[640px]:hidden">
+      <div className="flex-1 space-y-3 overflow-y-auto @[580px]:hidden">
         <CompactWeekStrip cells={props.cells} byDate={props.byDate} selectedDateKey={props.selectedDateKey} onSelectDate={props.onSelectDate} />
         <CompactWeekList
           label={props.selectedDateLabel}
@@ -262,6 +263,7 @@ export function WeekGrid(props: WeekGridProps) {
           onSelectTask={props.onSelectTask}
           onToggleComplete={(id) => void props.onToggleComplete(id)}
         />
+      </div>
       </div>
     </div>
   );
